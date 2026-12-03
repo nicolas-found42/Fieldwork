@@ -373,6 +373,28 @@ textarea {
 .table td {
   border-top: 1px solid var(--line);
 }
+.task-preview {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  margin: 12px 0;
+}
+.task-preview th,
+.task-preview td {
+  padding: 8px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.task-preview th {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.task-preview td {
+  border-top: 1px solid var(--line);
+}
+.task-preview th:first-child {
+  width: 55%;
+}
 .linkbtn {
   padding: 0;
   border: 0;

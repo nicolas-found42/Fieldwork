@@ -1060,8 +1060,16 @@ function emailMetadata(output) {
 }
 
 function taskList(tasks) {
-  return tasks?.length ? `<details><summary>Follow-up tasks · ${tasks.length}</summary>
-    <ul>${tasks.map((item) => `<li>${esc(item.title || item.body || item)}${item.due ? ` · ${esc(item.due)}` : ""}</li>`).join("")}</ul></details>` : "";
+  if (!tasks?.length) return "";
+  const rows = tasks.map((item) => {
+    const owner = item.owner === "self" ? "You" : item.owner || "Unassigned";
+    return `<tr><td>${esc(item.title || item.body || item)}</td>
+      <td>${esc(owner)}</td><td>${esc(item.due || "No date recorded")}</td></tr>`;
+  });
+  return `<details><summary>Follow-up tasks · ${tasks.length}</summary>
+    <table class="task-preview" aria-label="Follow-up tasks"><thead><tr>
+      <th scope="col">Task</th><th scope="col">Owner</th><th scope="col">Due</th>
+    </tr></thead><tbody>${rows.join("")}</tbody></table></details>`;
 }
 
 function fileLinks(job) {

@@ -14,5 +14,6 @@ The installed personal workspace kept its nine saved account setups across a cle
 | Office exports | [Word brief and references](15-word-partner-brief.jpg) · [PowerPoint workflow slide](16-powerpoint-current-workflow.jpg) |
 | Editing and evaluation | [Saved private review set](17-private-review-set.jpg) · [Initial citation picker](18-editor-with-evidence.jpg) · [Numbered references in the editor](19-readable-citation-editor.jpg) |
 | Historical source import | [Offline Dragon task and project](21-dragon-offline-history.jpg) · [Vault updates in another open tab](22-live-vault-refresh.jpg) |
+| Task owners and dates | [Earlier task preview](24-offline-task-owners.jpg) · [Three named owners, two due dates, and one undated task](25-reviewed-task-owners.jpg) |
 
 The offline report includes the requests, failed cases, coverage audits, and edit measurements for each frozen model run. [Acceptance report](offline-acceptance.md) · [Replay archive](offline-evaluation.zip)
