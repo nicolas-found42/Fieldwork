@@ -1,5 +1,19 @@
 # Offline drafting acceptance
 
+## Current signed release qualification
+
+The installed Fieldwork 0.1.0 build passed strict signature checks, and its native binary matched the signed staging build. All 50 shipped source files matched the checkout. Both delivery-package evaluations ran offline with the selected local Gemma and generated all 21 expected exports. The two delivery runs reused cases exposed during earlier development. [Package and evaluation receipts](offline-evaluation.zip)
+
+| Independent development review | Offline ready | Light edits | Words edited | Context-complete | Missing facts | Unsupported claims |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Delivery package, eight exposed cases](#delivery-package-replay-of-the-exposed-eight) | 8/8 | 1/8 | 468/858 (54.5%) | 7/8 | 1/45 | 0 |
+| [Delivery package, repeat of the original three](#remediation-package-replay-of-the-original-three) | 3/3 | 0/3 | 332/518 (64.1%) | 3/3 | 0/29 | 1 |
+| [Original held-out three-case first look](#first-look-on-three-fresh-signed-package-cases) | 3/3 | 0/3 | 390/294 (132.7%) | 1/3 | 12/29 | 0 |
+
+Neither delivery run met the proposed synthetic quality targets. Actual seller acceptance, authenticated provider operations, long-haul battery and cabin performance, and commercial pilot acceptance remain unmeasured.
+
+## Evaluation method
+
 The multi-output cohorts each used eight fictional requests, one per PRD output kind, with source records and references frozen before generation. The number of source records varies by cohort. The separate Phase 0 qualification replayed the original 15 fictional emails and their 44 source records. Development reviews compared drafts with their supplied evidence and recorded any edits needed for approval. Seller acceptance remains unmeasured. [Evaluation instructions](../golden-evaluation.md)
 
 The normal golden evaluator created a new workspace per request, imported its evidence, disabled source networking, started a session, and ran the normal job queue. The evaluator process denied DNS, datagrams, and connections other than numeric loopback Ollama. Model traces were checked for the existing `gemma4:26b` revision `48eb98ec778c163d87f69d735fcdd79e345063af9af4685613fd018ae5debf5e`.
@@ -364,3 +378,27 @@ All three requests reached offline review with six exports and empty outboxes. R
 | Cases with material unsupported claims | 0/3 |
 
 The follow-up was context-complete. The brief omitted six groups, including the mock-board authorization and evaluation rules and the two gates on the live-ticket decision. The white paper omitted six groups, including the exact historical comparison set, both success measures, and the initial approval vote. The three-case first look passed offline completion and missed its synthetic quality gate. A higher-than-100% word-edit rate reflects insertions and other edits relative to the shorter original draft. [Offline evaluation archive](offline-evaluation.zip)
+
+## Scoped release controls
+
+The later H02 transcript and correspondence replay reached offline review in 67.2 seconds with a Markdown export and a passing final Gemma and deterministic verification. The source-based draft retained the keyboard-only demonstration purpose, the two separate files, WebVTT, and the advisor-first sharing condition. Four warnings remained, including the critic’s attribution concern about unsigned correspondence and a fallback notice about the rejected local candidate. This was a previously reviewed email. [Offline evaluation archive](offline-evaluation.zip)
+
+The deterministic presentation control completed the retained installed-case section checkpoints and compared the notes against exported PowerPoint XML. All slide bullets matched the baseline. The three slides had separate presenter notes and the final deterministic verifier passed. This receipt covers the generated PowerPoint artifact and source citations. [Offline evaluation archive](offline-evaluation.zip)
+
+Both recorded internal-brief runs reached review and exported Markdown and Word. The revised body kept the trial dates, mock-ticket workflow, existing register, named handoff-error tally, separate decision point, and the two approval gates. Both recorded runs passed deterministic verification. A separate recorded white-paper control used the exact previously reviewed input and checked six missing fact groups against the source evidence, including the replacement-file trigger, matched record set, two measures, absent baseline, and first authorization. The original independent first-look scores remain the historical measurements. [Offline evaluation archive](offline-evaluation.zip)
+
+## Delivery package replay of the exposed eight
+
+The final signed Fieldwork 0.1.0 build finished this replay at 13:10 UTC on December 3, 2026. It used the same eight fictional requests and evidence projection as the earlier packaged runs. Its packaged Python fingerprint was `eb5a4b7fc106b326aeeec08645dd7c2c40a739ad83b5837b00048c1171863cd2`. The checkout fingerprint was `b56a77a9df429a1371e7611d81a970735c0636bcf7075be4b56dd8dbb653351a`. Signature checks passed for the evaluator's staging app and per-user installation. The signed copies shared the native binary and signature resources, and the 50 shipped source files matched the checkout. Both delivery runs used the existing pinned Gemma revision. [Offline evaluation archive](offline-evaluation.zip)
+
+All eight requests reached offline review, produced their 15 expected exports, and left the outbox empty. Ready jobs took 14.1–52.7 seconds, with a median of 30.5 seconds. All eight passed final model-assisted and deterministic verification. The model returned 74 of 92 structured critic responses. Twelve of 23 batches completed all four axes, and 18 calls timed out or hit the deadline. The jobs carried 50 review warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+The independent editor accepted all eight after editing. The task list was the sole light edit at 4 of 38 original words. Across accepted drafts, the editor made 468 edits for 858 original words (54.5%). Seven drafts were context-complete. The partner brief's one missing fact group was the decision to use the call to choose the bilingual layout and whom to propose as city reviewers. The independent audit checked 45 required groups and found zero materially unsupported claims. The run passed offline completion and missed the overall synthetic quality gate. [Offline evaluation archive](offline-evaluation.zip)
+
+## Remediation package replay of the original three
+
+The delivery build completed the same three cases as the earlier held-out test at 13:06 UTC on December 3, 2026. The package received the exact frozen follow-up, internal brief, and white-paper requests and evidence. They had since been reviewed and used in development, so this is an exposed replay. An independent reader reviewed its own shuffled packet and recorded separate results. [Offline evaluation archive](offline-evaluation.zip)
+
+All three requests reached offline review with six exports and empty outboxes. Ready jobs took 33.9–58.1 seconds, with a median of 56.2 seconds. The email used writer fallback and passed a follow-up-specific model check and deterministic verification. The brief passed deterministic verification when the final model was unavailable. The white paper passed both. The model returned 32 of 40 structured critic responses, with all four axes completed in four of ten batches. Eight calls timed out or hit the deadline. The three jobs carried 25 warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+The editor accepted all three after editing and judged each context-complete. No draft met the light-edit threshold. The editor made 332 edits across 518 original words (64.1%). The audit found all 29 required groups present and one unsupported claim in the follow-up. Its opening described the service door as the demonstration site. The source specified the door for entry and the receiving station for the demonstration. The run passed offline completion and context recovery and missed the editorial and factual targets. The [original first-look results](#first-look-on-three-fresh-signed-package-cases) record the independent review before those requests were exposed to development. [Offline evaluation archive](offline-evaluation.zip)
