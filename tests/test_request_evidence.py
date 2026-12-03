@@ -8,6 +8,41 @@ from outputs import task_items
 
 
 class RequestEvidenceTests(unittest.TestCase):
+    def test_email_verifier_receives_cited_unsigned_request_with_no_speaker(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = {
+            "prompt": "Write a follow-up about the map export.",
+            "body": "Your note requested a GeoJSON file. [[reply]]",
+            "profile": {"person": "Kai Hart", "org": "Larch Museum"},
+            "pack": [
+                {
+                    "id": "reply",
+                    "source": "Gmail",
+                    "folder": "email",
+                    "body": "Please provide the map export as GeoJSON.",
+                },
+                {
+                    "id": "other",
+                    "source": "Gmail",
+                    "folder": "email",
+                    "body": "Please provide the map export as KML.",
+                },
+            ],
+        }
+        with patch.object(harness, "decide", return_value={"issues": []}) as decide:
+            harness.model_issues("verifier", "email", data, 3, {})
+        payload = decide.call_args.args[2]
+        self.assertEqual(
+            payload["unsigned_correspondence"],
+            [
+                {
+                    "source_id": "reply",
+                    "text": "Please provide the map export as GeoJSON.",
+                    "speaker": None,
+                }
+            ],
+        )
+
     def test_partner_brief_keeps_exception_and_limit_to_this_decision(self):
         harness = Harness(writer_mode="recorded", workspace=True)
         data = {

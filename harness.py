@@ -522,7 +522,7 @@ DEFAULT_ROLES = {
     "editor": "extractive-v1",
 }
 WORKSPACE_DECISIONS = ("planner", "retriever", "critics", "verifier")
-VERIFICATION_CONTRACT = 5
+VERIFICATION_CONTRACT = 6
 TASK_REVIEW_INSTRUCTION = (
     "Compare the draft's task, owner and any stated due date with current_tasks. "
     "Those rows reflect cancellations and later deadline corrections. A null due_date "
@@ -3239,9 +3239,12 @@ class Harness:
                     )
                 return issues, attested
         headings, allowed = self.allowances(account, kind, data)
-        style = style_issues(body, headings, voice)
         if support := self.narrative_sources(kind, data, body):
-            return style, support
+            plain = "\n".join(
+                narrative_prose.cited_line(line)[0] for line in body.splitlines()
+            )
+            return style_issues(plain, headings, voice), support
+        style = style_issues(body, headings, voice)
         pack = self.customer_evidence(kind, data)
         contact = contact_name(account, data)
         candidates = (
@@ -3378,6 +3381,29 @@ class Harness:
         )
         return scores
 
+    def unsigned_email_evidence(self, data):
+        """Supply literal spans from cited correspondence without inventing a sender."""
+        cited = set(narrative_prose.cited_sources(data.get("body", "")))
+        correspondence = {
+            record["id"]
+            for record in data.get("pack", [])
+            if record.get("source") in ("Gmail", "Outlook", "Email")
+        }
+        notes = []
+        for row in self.workspace_followup("", data):
+            line = row.line
+            if line.role == "neutral" and line.source_id in cited & correspondence:
+                note = {
+                    "source_id": line.source_id,
+                    "text": line.source_text,
+                    "speaker": None,
+                }
+                if note not in notes:
+                    notes.append(note)
+                if len(notes) == 12:
+                    break
+        return notes
+
     def workspace_critics(self, kind, data, section, remaining, trace):
         # Leave room for the final local verifier even when the model queues calls.
         deadline = monotonic() + min(5 if section else 9, max(0, remaining - 6))
@@ -3391,6 +3417,8 @@ class Harness:
             if task_contract
             else {"evidence": [asdict(fact) for fact in evidence_from(pack)[:40]]}
         )
+        if kind == "email":
+            evidence["unsigned_correspondence"] = self.unsigned_email_evidence(data)
         axes = (
             (
                 "Factual accuracy",
@@ -3546,12 +3574,26 @@ class Harness:
         else:
             payload["evidence"] = [asdict(fact) for fact in evidence_from(pack)[:48]]
         if verify_facts:
+            if kind == "email":
+                payload["unsigned_correspondence"] = self.unsigned_email_evidence(data)
+                instruction += (
+                    " A literal request in unsigned correspondence can establish a requested detail, such as a file format. "
+                    "It does not identify a speaker or establish who promised to fulfill it."
+                )
             payload["draft"] = re.sub(r"\s+\[\[[\w.:/-]+\]\]", "", data["body"])
             payload["citations"] = [
-                {"line": number, "claim": text, "source_id": source}
+                {"line": number, "claim": claim, "source_id": identity}
                 for number, text, source, _ in document_lines(data["body"])
                 if source
+                for claim, other_sources in [narrative_prose.cited_line(text)]
+                for identity in (*other_sources, source)
             ]
+            if len({row["line"] for row in payload["citations"]}) < len(
+                payload["citations"]
+            ):
+                instruction += (
+                    " When a sentence has two source keys, assess them together."
+                )
         response = self.decide(
             role,
             instruction,
