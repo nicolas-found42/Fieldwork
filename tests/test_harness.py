@@ -1205,6 +1205,89 @@ class HarnessTests(unittest.TestCase):
         self.assertNotIn("recorded context", body)
         self.harness.verify("intake", "deck", {**data, "body": body})
 
+    def test_short_walkthrough_preserves_causes_steps_and_the_persons_decision(self):
+        data = {
+            "prompt": (
+                "Create a deck with a brief walkthrough of the equipment return trial. "
+                "Start with why the instruments go missing and end with the decision."
+            ),
+            "pack": [
+                {
+                    "id": "instrument-trial",
+                    "folder": "meetings",
+                    "body": (
+                        "Instruments are packed together after the survey.\n"
+                        "Some labels list only the survey team.\n"
+                        "The technician cannot identify the missing instrument without checking every case.\n"
+                        "For the demo, set up two loan cases on the practice bench.\n"
+                        "The technician marks one returned and leaves the other open.\n"
+                        "Then display the open loan case on the register.\n"
+                        "Elena Wood: Please ask me to nominate the technician who should review the practice run.\n"
+                        "The technician must review it before the live process changes."
+                    ),
+                }
+            ],
+        }
+        body = self.harness.draft("survey", "deck", data)
+        opening, approach, closing = [
+            text.split("\n", 1)[1] for text in body.split("## ")[1:]
+        ]
+        self.assertIn("cannot identify the missing instrument", opening)
+        self.assertIn("packed together", opening)
+        self.assertIn("labels list only", opening)
+        self.assertLess(
+            approach.index("set up two loan cases"),
+            approach.index("marks one returned"),
+        )
+        self.assertLess(
+            approach.index("marks one returned"),
+            approach.index("display the open loan case"),
+        )
+        self.assertIn("ask me to nominate", closing)
+        self.assertIn("must review it before", closing)
+        self.harness.verify("survey", "deck", {**data, "body": body})
+
+    def test_messaging_reply_uses_the_concern_and_proofs_cover_distinct_rules(self):
+        data = {
+            "prompt": (
+                "Write a positioning sentence and three points for the exhibit badge system. "
+                "Add a reply for a coordinator worried volunteers cannot help a visitor."
+            ),
+            "pack": [
+                {
+                    "id": "exhibit-badges",
+                    "folder": "docs",
+                    "body": (
+                        "The first audience is volunteer coordinators in the exhibition halls.\n"
+                        "The exhibit badge means a staffed entrance for advance group bookings.\n"
+                        "The exhibit badge gives advance groups a visible entrance beside the courtyard.\n"
+                        "Volunteers set the staffed entrance hours.\n"
+                        "Booking code checks remain required.\n"
+                        "Every admission needs staff to match the booking code.\n"
+                        "Accessible arrival requests can still be paid at reception.\n"
+                        "Staff can help a visitor at the information desk.\n"
+                        "The trial has not measured queue duration."
+                    ),
+                }
+            ],
+        }
+        body = self.harness.draft("exhibit", "messaging", data)
+        self.assertIn("## Positioning\n\n- The exhibit badge means", body)
+        self.assertIn(
+            "visible entrance beside the courtyard",
+            body.split("## Positioning")[1].split("## Proof points")[0],
+        )
+        proof, response = body.split("## Proof points")[1].split(
+            "## Objection response"
+        )
+        self.assertEqual(proof.count("\n- "), 3)
+        self.assertEqual(proof.casefold().count("booking code"), 1)
+        self.assertIn("staffed entrance hours", proof)
+        self.assertIn("paid at reception", proof)
+        self.assertIn("help a visitor at the information desk", response)
+        self.assertNotIn("queue duration", proof)
+        self.harness.verify("exhibit", "messaging", {**data, "body": body})
+
     def test_section_editor_revises_completed_plan_but_cannot_remove_required_scope(
         self,
     ):

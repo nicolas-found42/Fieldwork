@@ -15,6 +15,36 @@ def source(body, *, identity="provider-report"):
 
 
 class EvidenceClauseTest(unittest.TestCase):
+    def test_paper_distinguishes_operating_conditions_estimates_and_authority(self):
+        pack = [
+            source(
+                "Mel Tate: Crates occasionally arrive without a seal. We don't know how often. "
+                "We discussed sharing a loading bay only if both vans arrive together. "
+                "The carriers stay unchanged during the trial. No contract change is authorized. "
+                "If mileage falls in the simulation, report that as an estimate."
+            )
+        ]
+        data = {
+            "pack": pack,
+            "prompt": "Prepare a white paper on this logistics study.",
+        }
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data["body"] = harness.draft("logistics", "white_paper", data)
+        for wording in (
+            "occasionally arrive",
+            "know how often",
+            "only if both vans arrive together",
+            "unchanged during the trial",
+            "No contract change is authorized",
+            "If mileage falls in the simulation, the result is an estimate.",
+        ):
+            self.assertIn(wording, data["body"])
+        harness.verify("logistics", "white_paper", data)
+        overstatement = "Mileage fell in the simulation. [[provider-report]]"
+        self.assertTrue(
+            verify_lines(overstatement, pack, "white_paper", set(), set())[0]
+        )
+
     def test_intact_bounded_statement_keeps_conditions_actor_and_list(self):
         statement = (
             "For the two-week review at Spruce Road and Elm Street, intake staff would record "

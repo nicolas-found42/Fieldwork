@@ -725,6 +725,48 @@ def _later_record(new, old):
         return False
 
 
+BRIEF_PARTIAL_FALLBACK = re.compile(
+    r"^(?:if|when)\s+[^,.!?]{0,85}\b(?:fewer|less than|only some|some but not all|"
+    r"a subset|partially|not (?:all|every))\b[^,.!?]{0,85},\s*"
+    r"(?:(?:[\w’'-]+ ){1,7}(?:may|can|should|must|will)\s+)?"
+    r"(?:send|share|submit|publish|release|process|ship|order|prepare|proceed(?: with)?)\s+"
+    r"only\s+(?!(?:it|them|that|this)\b)[^.!?]{4,100}[.]?$",
+    re.IGNORECASE,
+)
+_BRIEF_RECORDED_HOLD = re.compile(
+    r"^(?P<authority>(?:the |a )?[\w’'-]+(?:[ \t]+[\w’'-]+){0,5})\s+"
+    r"(?P<request>asked|requested) (?:us|me|you|them) to keep "
+    r"(?P<item>(?:the |a |an )[\w’'-]+(?:[ \t]+[\w’'-]+){0,9}) "
+    r"(?P<state>unscheduled|unbooked|on hold|on pause|paused|deferred) "
+    r"(?P<boundary>(?:until|pending|while) [^.!?]{4,112})[.]?$",
+    re.IGNORECASE,
+)
+AMBIGUOUS_BRIEF_REFERENCE = re.compile(
+    r"\b(?:i|me|my|we|us|our|you|your|they|them|their|it|its|this|that|these|those)\b",
+    re.IGNORECASE,
+)
+
+
+def _decision_brief_copy(fact):
+    if (
+        fact.owner
+        and BRIEF_PARTIAL_FALLBACK.fullmatch(fact.text)
+        and not AMBIGUOUS_BRIEF_REFERENCE.search(fact.text)
+    ):
+        return fact.claim()
+    if hold := _BRIEF_RECORDED_HOLD.fullmatch(fact.text):
+        if any(
+            AMBIGUOUS_BRIEF_REFERENCE.search(hold[field])
+            for field in ("authority", "item", "boundary")
+        ):
+            return None
+        return (
+            f"{hold['authority']} {hold['request']} that {hold['item']} stay "
+            f"{hold['state']} {hold['boundary']}."
+        )
+    return None
+
+
 def evidence_forms(fact, kind):
     """Constrain rephrasing to transformations that preserve the factual text and actor."""
     forms = [fact.claim()]
@@ -774,6 +816,21 @@ def evidence_forms(fact, kind):
         forms.append(task)
     if kind == "crm_note" and fact.owner and fact.owner_role:
         forms.append(f"{fact.owner} ({fact.owner_role}) reported: “{fact.text}”")
+    if kind == "brief" and (brief_copy := _decision_brief_copy(fact)):
+        forms.append(brief_copy)
+    if (
+        kind == "white_paper"
+        and (
+            limit := re.fullmatch(
+                r"(If [^,;.!?]{4,110}), (?:describe|report|treat) (?:that|it|the result) as "
+                r"(an? (?:estimate|projection|forecast))[.!]?",
+                fact.text,
+                re.IGNORECASE,
+            )
+        )
+        and not ATTRIBUTION_RISK.search(limit[1])
+    ):
+        forms.append(f"{limit[1]}, the result is {limit[2]}.")
     return forms
 
 

@@ -7,8 +7,101 @@ THREE_SLIDES = re.compile(r"\b(?:three|3)[\s-]+slides?\b", re.IGNORECASE)
 PROBLEM_FIRST = re.compile(
     r"\b(?:open|start|begin|lead)\s+with\b[^.!?]{0,70}\b"
     r"(?:problem|pain point|current workflow|current challenge)\b|"
+    r"\b(?:open|start|begin|lead)\s+with\s+(?:what goes wrong|what causes|why\b"
+    r"[^.!?]{0,48}\b(?:miss(?:ing|es|ed)?|lost|loses?|fails?|breaks?|stalls?|slow))\b|"
     r"\b(?:problem|pain point|current challenge)[\s-]+first\b",
     re.IGNORECASE,
+)
+WALKTHROUGH_REQUEST = re.compile(r"\bwalk[\s-]*through\b", re.IGNORECASE)
+SHORT_WALKTHROUGH = re.compile(
+    r"\b(?:brief|short|compact|concise|quick)\b[^.!?]{0,20}\bwalk[\s-]*through\b",
+    re.IGNORECASE,
+)
+DEMO_PREPARATION = re.compile(
+    r"\b(?:for|during|in) the (?:demo(?:nstration)?|walk[\s-]*through|exercise)\b"
+    r"[^.!?]{0,70}\b(?:give|use|prepare|start|set up|take|choose|select|lay out|assign)\b",
+    re.IGNORECASE,
+)
+DEMO_STEP = re.compile(
+    r"^(?:then|next|finally) (?:show|open|scan|look up|check|record|share|select|compare|"
+    r"display|read|repeat|mark|send)\b|"
+    r"\b(?:mark(?:s|ed)?|log(?:s|ged)?|record(?:s|ed)?|set(?:s)?)\b[^.!?]{0,50}"
+    r"\b(?:one|first)\b[^.!?]{0,40}\b(?:other|second)\b",
+    re.IGNORECASE,
+)
+CAUSE_DETAIL = re.compile(
+    r"\b(?:come(?:s)? back|returned|stored|packed|mixed|grouped|stacked|filed)\b"
+    r"[^.!?]{0,45}\b(?:together|mixed|in the same|without)\b|"
+    r"\b(?:labels?|forms?|records?|tags?)\b[^.!?]{0,24}\b(?:say|show|list|give)s? only\b",
+    re.IGNORECASE,
+)
+OBSERVED_OBSTACLE = re.compile(
+    r"\b(?:cannot|can['’]t|are unable to|has no way to)\s+"
+    r"(?:tell|find|identify|see|trace|distinguish|locate|track)\b",
+    re.IGNORECASE,
+)
+POSITIONING_DEFINITION = re.compile(
+    r"^.{1,85}\b(?:means|serves as|provides?|gives?|offers?)\s+(?!up\b|away\b)"
+    r"[^.?!]{5,180}$",
+    re.IGNORECASE,
+)
+POSITIONING_HOW = re.compile(
+    r"\b(?:visible|searchable|accessible|at a glance|in one place|"
+    r"next to|near|beside|within reach|directly from)\b",
+    re.IGNORECASE,
+)
+OPERATING_HOURS = re.compile(
+    r"\b(?:set|pick|choose|decide|control|schedule|publish|confirm)s?\b[^.!?]{0,38}\b"
+    r"(?:hours|shift(?:s)?|times?|staffing|schedule)\b",
+    re.IGNORECASE,
+)
+ASSISTANCE = re.compile(
+    r"\b(?:staff|team|agent|rep|employee|associate|operator)\w*\b[^.!?]{0,75}\b"
+    r"(?:help|assistance|assist|accommodat\w*|support)\b",
+    re.IGNORECASE,
+)
+PROOF_ACTIONS = {
+    "verification": re.compile(
+        r"\b(?:check|match|confirm|validate|verify)\w*\b", re.IGNORECASE
+    ),
+    "hours": OPERATING_HOURS,
+    "payments": re.compile(r"\b(?:pay(?:s|ing|ment)?|paid|charges?)\b", re.IGNORECASE),
+    "assistance": ASSISTANCE,
+}
+PROOF_FUNCTION_WORDS = frozenset(
+    [
+        "after",
+        "also",
+        "are",
+        "before",
+        "can",
+        "does",
+        "each",
+        "every",
+        "from",
+        "have",
+        "into",
+        "just",
+        "more",
+        "must",
+        "needs",
+        "only",
+        "remains",
+        "required",
+        "should",
+        "still",
+        "than",
+        "that",
+        "their",
+        "then",
+        "they",
+        "this",
+        "when",
+        "while",
+        "with",
+        "will",
+        "would",
+    ]
 )
 NON_ACTIONABLE_CRITIC = re.compile(
     r"^(?:the )?local (?:model|(?:section )?critic(?:s|ique)?)\b[^.]*"
@@ -40,8 +133,8 @@ ROLE_SIGNALS = {
     "status": r"\b(?:stage|pipeline|qualification|discovery|evaluation|negotiation|deal status|opportunity status)\b",
     "owner": r"\b(?:owns?|owned|owner|responsible|contact|leads?|assigned|sponsor|account manager)\b",
     "decision": r"\b(?:approved|approval|decided|decision|confirmed|declined|accepted|agreed|confirmed)\b",
-    "decision gate": r"\b(?:(?:approval|authorization|permission|sign.off) (?:is required|is needed|must be recorded)|must (?:each |both )?(?:approve|authorize|sign off)|(?:only |not )?(?:start|begin|launch|publish) (?:until|after)|(?:required|needed) before\b)",
-    "decision ask": r"\b(?:ask (?:me|us|the team|the audience) (?:who|which|whether|what) (?:should |can |will )?|(?:decides?|chooses?|determine|select) (?:who|which|whether)|(?:who|which role) should (?:act|approve|serve|review|own))\b",
+    "decision gate": r"\b(?:(?:approval|authorization|permission|sign.off) (?:is required|is needed|must be recorded)|must (?:each |both )?(?:approve|authorize|sign off)|(?:must review|need (?:that|this|the) (?:review|approval))\b[^.!?]{0,38}\bbefore|(?:only |not )?(?:start|begin|launch|publish) (?:until|after)|(?:required|needed) before\b)",
+    "decision ask": r"\b(?:ask (?:me|us|the team|the audience) (?:(?:who|which|whether|what)(?: (?:should|can|will))?|to (?:name|nominate|appoint|choose|select))|(?:decides?|chooses?|determine|select) (?:who|which|whether)|(?:who|which role) should (?:act|approve|serve|review|own))\b",
     "next": r"\b(?:next|pending|awaiting|waiting|follow.up|still|unresolved|need to|to be confirmed|not yet|(?:will|shall) (?:send|share|confirm|review|arrange|collect|check|schedule|decide|choose|approve|assess))\b",
 }
 ROLE_SIGNALS = {
@@ -122,11 +215,14 @@ def planned(kind, request):
 
 def deck_headings(request, *, collect_evidence):
     headings = ("Current workflow", "Proposed approach", "Next steps")
-    if THREE_SLIDES.search(request):
+    problem_first = bool(PROBLEM_FIRST.search(request))
+    if THREE_SLIDES.search(request) or (
+        problem_first and SHORT_WALKTHROUGH.search(request)
+    ):
         return headings
     if collect_evidence:
         headings = (*headings[:-1], "Evidence to collect", headings[-1])
-    if PROBLEM_FIRST.search(request):
+    if problem_first:
         return (headings[0], "Opportunity", *headings[1:])
     return ("Opportunity", *headings)
 
@@ -161,7 +257,53 @@ def verified_revision(previous, current):
 
 
 def roles(statement):
-    return {name for name, pattern in ROLE_SIGNALS.items() if pattern.search(statement)}
+    matches = {
+        name for name, pattern in ROLE_SIGNALS.items() if pattern.search(statement)
+    }
+    if OBSERVED_OBSTACLE.search(statement):
+        matches.add("problem")
+    if CAUSE_DETAIL.search(statement):
+        matches.add("workflow cause")
+    if DEMO_PREPARATION.search(statement) or DEMO_STEP.search(statement):
+        matches.add("demo step")
+    return matches
+
+
+def deck_requirement(text, request):
+    matches = roles(text)
+    if "decision ask" in matches:
+        return "review choice", "Next steps"
+    if "decision gate" in matches:
+        return "review gate", "Next steps"
+    if (
+        PROBLEM_FIRST.search(request)
+        and "problem" in matches
+        and "evidence collection" not in matches
+    ):
+        return "workflow problem", "Current workflow"
+    if PROBLEM_FIRST.search(request) and "workflow cause" in matches:
+        return "workflow cause", "Current workflow"
+    if WALKTHROUGH_REQUEST.search(request) and "demo step" in matches:
+        return "walkthrough step", "Proposed approach"
+    return None
+
+
+def proof_overlap(left, right):
+    """Keep paraphrases of the same check or operating rule out of one proof list."""
+    left_terms, right_terms = (
+        {word.removesuffix("s") for word in TOPIC.findall(text.casefold())}
+        - PROOF_FUNCTION_WORDS
+        for text in (left, right)
+    )
+    shared = left_terms & right_terms
+    if len(shared) < 2:
+        return False
+    if len(shared) * 3 >= len(left_terms | right_terms) * 2:
+        return True
+    return any(
+        pattern.search(left) and pattern.search(right)
+        for pattern in PROOF_ACTIONS.values()
+    )
 
 
 def rank(heading, row):
@@ -194,12 +336,24 @@ def rank(heading, row):
         return 1
     if heading == "Objection response" and OBJECTION_SAFEGUARD.search(row["text"]):
         return 13
+    if heading == "Objection response" and ASSISTANCE.search(row["text"]):
+        return 11
     if heading == "Proof points" and base and "audience" in matches:
         return 0
     if heading == "Proof points" and PRESERVED_CONTROL.search(row["text"]):
         return 13
     if heading == "Positioning" and "audience" in matches:
         return -1
+    if heading == "Positioning" and POSITIONING_DEFINITION.search(
+        row["text"].rstrip(".")
+    ):
+        return (
+            16
+            if re.search(r"\b(?:means|serves as)\b", row["text"], re.IGNORECASE)
+            else 15
+        )
+    if heading == "Proof points" and OPERATING_HOURS.search(row["text"]):
+        return 12
     if heading == "Positioning" and "approach" in matches and "proof" in matches:
         return 10
     if heading == "Positioning" and BOUNDED_CAPABILITY.search(row["text"]):
@@ -237,6 +391,10 @@ def rank(heading, row):
     ):
         return 0
     if heading == "Current workflow" and "problem" in matches:
+        return 12
+    if heading == "Current workflow" and "workflow cause" in matches:
+        return 11
+    if heading == "Proposed approach" and "demo step" in matches:
         return 12
     if (
         heading == "Next steps"
@@ -300,7 +458,9 @@ def describe(statement):
     )
 
 
-def allocations(kind, headings, statements, selected, requirements, proof_count):
+def allocations(
+    kind, headings, statements, selected, requirements, proof_count, *, request=""
+):
     """Keep requirements, then distribute distinct support across multiple headings."""
     table = {row["id"]: row for row in statements}
     required = {heading: [] for heading in headings}
@@ -420,9 +580,20 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
                 for concern in concerns
                 for word in TOPIC.findall(concern["text"].casefold())
             }
+            request_concern = re.search(
+                r"\b(?:worr(?:y|ies|ied)|concern(?:ed)?|hesitat\w*|question)\b([^.!?]{0,180})",
+                request,
+                re.IGNORECASE,
+            )
+            if request_concern:
+                terms.update(TOPIC.findall(request_concern[1].casefold()))
             qualified.sort(
                 key=lambda identity: (
-                    not bool(OBJECTION_SAFEGUARD.search(table[identity]["text"])),
+                    not (
+                        OBJECTION_SAFEGUARD.search(table[identity]["text"])
+                        or ASSISTANCE.search(table[identity]["text"])
+                        or PRESERVED_CONTROL.search(table[identity]["text"])
+                    ),
                     -len(
                         terms & set(TOPIC.findall(table[identity]["text"].casefold()))
                     ),
@@ -430,25 +601,32 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
                     identity not in desired,
                 )
             )
-        elif heading == "Proof points" and target > 1:
-            capability = next(
-                (
-                    identity
-                    for identity in qualified
-                    if "proof" in table[identity]["roles"]
-                    and not PRESERVED_CONTROL.search(table[identity]["text"])
-                ),
-                None,
-            )
-            if capability is not None:
-                take(heading, capability)
         candidates = qualified or (
             [] if heading in strict or required[heading] else available
         )
         for identity in candidates:
             if len(result[heading]["statements"]) >= target:
                 break
+            if heading == "Proof points" and any(
+                proof_overlap(table[identity]["text"], table[earlier]["text"])
+                for earlier in result[heading]["statements"]
+            ):
+                continue
             take(heading, identity)
+        if heading == "Positioning" and len(result[heading]["statements"]) == 1:
+            lead = table[result[heading]["statements"][0]]["text"].casefold()
+            core_terms = set(TOPIC.findall(lead)) - PROOF_FUNCTION_WORDS
+            core_benefits = set(POSITIONING_HOW.findall(lead))
+            for identity in qualified:
+                text = table[identity]["text"].casefold()
+                if (
+                    identity not in used
+                    and POSITIONING_DEFINITION.search(text.rstrip("."))
+                    and set(POSITIONING_HOW.findall(text)) - core_benefits
+                    and len(core_terms & set(TOPIC.findall(text))) >= 2
+                ):
+                    take(heading, identity)
+                    break
         if heading == "Objection response" and result[heading]["statements"]:
             response = table[result[heading]["statements"][0]]
             if re.search(

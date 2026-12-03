@@ -1,6 +1,7 @@
 """Select bounded, source-backed roles for a customer white paper."""
 
 import re
+from itertools import pairwise
 
 _EDITORIAL = re.compile(
     r"^(?:please\s+|if asked[, ]+)?(?:describe|write|say|claim|present|tell|prompt|"
@@ -49,6 +50,16 @@ ROLES = tuple(
             ),
         ),
         (
+            "operating precondition",
+            "Approach",
+            (
+                (
+                    r"\b(?:propos(?:e|ed)|discuss(?:ed|ing)|talked about|would (?:use|share|combine|split))\b"
+                    r"[^.?!]{3,140}\b(?:when|only if|provided that)\b[^.?!]{4,90}"
+                ),
+            ),
+        ),
+        (
             "start authorization",
             "Approach",
             (
@@ -77,6 +88,22 @@ ROLES = tuple(
                     r"(?:the )?(?:current|existing|established|same)\s+"
                     r"(?:register|ledger|log|system|database|tracker|queue|record|workflow|form|directory)\b"
                 ),
+            ),
+        ),
+        (
+            "unchanged operations",
+            "Approach",
+            (
+                r"\b(?:keep|leave|retain|preserve)\b[^.?!]{4,95}\b(?:unchanged|as (?:they|it) (?:are|is)|in (?:place|effect))\b",
+                r"\b(?:remain|stay) (?:unchanged|in (?:place|effect))\b[^.?!]{0,45}\b(?:during|throughout)\b",
+            ),
+        ),
+        (
+            "authority boundary",
+            "Approach",
+            (
+                r"\bno\b[^.?!]{3,100}\b(?:is|are|has been|have been) (?:authorized|approved|agreed)\b",
+                r"\b(?:does not|will not|cannot) authorize\b[^.?!]{2,85}",
             ),
         ),
         (
@@ -155,6 +182,14 @@ ROLES = tuple(
             ),
         ),
         (
+            "interpretation of estimates",
+            "Evaluation",
+            (
+                r"\b(?:estimate|projection|forecast)(?:s)?\b[^.?!]{0,55}\b(?:only|rather than|subject to|depends? on)\b",
+                r"\b(?:if|would be|treated as|reported as|described as|regarded as)\b[^.?!]{0,100}\b(?:an? )?(?:estimate|projection|forecast)\b",
+            ),
+        ),
+        (
             "review choice",
             "Next steps",
             (
@@ -190,4 +225,27 @@ def nominate(facts):
         if best is not None:
             selected.append((best, category, heading))
             used.add(best)
+    for observation, uncertainty in pairwise(pool):
+        if (
+            uncertainty.source_id == observation.source_id
+            and uncertainty.owner == observation.owner
+            and re.match(
+                r"^(?:we|I) (?:do not|don['’]t) know how (?:often|frequently)\b",
+                uncertainty.text,
+                re.IGNORECASE,
+            )
+            and re.search(
+                r"\b(?:sometimes|occasionally|at times|can (?:leave|cause|lead to))\b",
+                observation.text,
+                re.IGNORECASE,
+            )
+        ):
+            for fact, category in (
+                (observation, "operating observation"),
+                (uncertainty, "unknown frequency"),
+            ):
+                if fact not in used:
+                    selected.append((fact, category, "Problem"))
+                    used.add(fact)
+            break
     return selected

@@ -23,6 +23,8 @@ import white_paper_plan
 from harness_checkpoint import StageCheckpoint, fingerprint
 from inference_trace import InferenceArchive
 from judgments import (
+    AMBIGUOUS_BRIEF_REFERENCE,
+    BRIEF_PARTIAL_FALLBACK,
     COMMITMENT,
     DECK_GUIDANCE,
     NeedsJudgment,
@@ -358,7 +360,7 @@ PROOF_COUNT = re.compile(
 OBJECTION_REQUEST = re.compile(
     r"\bobjections?\b|"
     r"\b(?:answers?|response|reply|respond|address|what (?:to|should (?:we|i)) say)\b"
-    r"[^.!?]{0,80}\b(?:ask(?:s|ed)?|worr(?:y|ies)|concerns?|pushback|questions?)\b",
+    r"[^.!?]{0,80}\b(?:ask(?:s|ed)?|worr(?:y|ies|ied)|concern(?:s|ed)?|pushback|questions?)\b",
     re.IGNORECASE,
 )
 BRIEF_EVIDENCE = re.compile(
@@ -399,6 +401,23 @@ BRIEF_UNMET = re.compile(
     r"(?:alone|by itself)\b[^.!?]{0,35}\b(?:won['’]t|will not|isn['’]t|is not))\b",
     re.IGNORECASE,
 )
+BRIEF_SCHEDULE_HOLD = re.compile(
+    r"\b(?:unscheduled|unbooked|(?:remain|stay|keep)\w*[^.!?]{0,70}\b(?:on hold|on pause|paused|deferred)|"
+    r"(?:do not|don['’]t|must not|cannot|can['’]t)\s+(?:book|schedule|reserve|calendar))\b"
+    r"[^.!?]{0,80}\b(?:until|pending|before|while)\b",
+    re.IGNORECASE,
+)
+BRIEF_BLOCKED_ACTION = re.compile(
+    r"\b(?:cannot|can['’]t|must not|may not)\s+"
+    r"(?:place|raise|order|book|submit|publish|send|share|ship|release|execute|start|launch|deploy)\b"
+    r"[^.!?]{0,82}\b(?:until|before|pending)\b",
+    re.IGNORECASE,
+)
+BRIEF_CONDITIONAL_ROLES = {
+    "scheduling hold",
+    "blocked action",
+    "partial-clearance fallback",
+}
 BRIEF_FOLLOWUP = re.compile(
     r"\b(?:will|shall|must|['’]ll)\s+(?:report(?: back)?|follow up|return|"
     r"come back|send|share|confirm|check|verify|review|reconvene)\b",
@@ -2134,6 +2153,7 @@ class Harness:
                 checked,
                 self.coverage_plan(account, kind, data),
                 proof_count,
+                request=self.prompt(data),
             )
             binding = key(
                 [
@@ -2414,6 +2434,16 @@ class Harness:
             size = len((text + row["source_id"]).encode()) + 8
             if identity in seen or size > room or GUIDANCE_ONLY.search(text):
                 continue
+            if (
+                kind == "messaging"
+                and heading == "Proof points"
+                and any(
+                    prior["heading"] == heading
+                    and document_plan.proof_overlap(text, prior["text"])
+                    for prior in (*required, *retained)
+                )
+            ):
+                continue
             # These headings specifically assert a problem or a future decision.
             if (
                 heading in ("Problem", "Next steps", "Objection response")
@@ -2544,11 +2574,12 @@ class Harness:
                 if role is None:
                     continue
                 category, heading = role
-            elif kind == "deck" and {
-                "decision gate",
-                "decision ask",
-            } & document_plan.roles(fact.text):
-                category, heading = "review decision", "Next steps"
+            elif kind == "deck" and (
+                deck_role := document_plan.deck_requirement(
+                    fact.text, self.prompt(data)
+                )
+            ):
+                category, heading = deck_role
             elif scope_heading and (
                 SCOPE_LIMIT.search(fact.text)
                 or kind == "messaging"
@@ -2635,6 +2666,17 @@ class Harness:
                 continue
             if not (statement := eligible_copy(fact)):
                 continue
+            if decision_brief and category in BRIEF_CONDITIONAL_ROLES:
+                # The row must stand alone even if the source uses shorthand.
+                statement_body = statement.partition(" reported: “")[2] or statement
+                statement_body = re.sub(
+                    r"\b(asked|requested) that\b",
+                    r"\1",
+                    statement_body,
+                    flags=re.IGNORECASE,
+                )
+                if AMBIGUOUS_BRIEF_REFERENCE.search(statement_body):
+                    continue
             used.add(fact.text)
             requirements.append(
                 {
@@ -2656,9 +2698,12 @@ class Harness:
                 "scope constraint",
                 "unmet condition",
                 "approval gate",
+                "blocked action",
+                "scheduling hold",
                 "failure contingency",
                 "passing contingency",
                 "confirmed follow-up",
+                "partial-clearance fallback",
                 "open question",
             )
             first_by_category = {}
@@ -2669,9 +2714,25 @@ class Harness:
                 for category in categories
                 if category in first_by_category
             ]
+        if kind == "deck":
+            return [
+                row
+                for category, maximum in (
+                    ("workflow problem", 1),
+                    ("workflow cause", 2),
+                    ("walkthrough step", 3),
+                    ("review choice", 1),
+                    ("review gate", 1),
+                    ("scope constraint", 3),
+                    ("included scope", 2),
+                    ("open question", 1),
+                )
+                for row in [
+                    item for item in requirements if item["category"] == category
+                ][:maximum]
+            ][:11]
         categories = (
             "open question",
-            "review decision",
             "previous deal stage",
             "deal stage",
             "response owner",
@@ -2716,12 +2777,18 @@ class Harness:
             "decision ask" in document_plan.roles(text)
         ):
             return "decision choice", "Context"
+        if BRIEF_PARTIAL_FALLBACK.fullmatch(text):
+            return "partial-clearance fallback", "Next step"
+        if BRIEF_SCHEDULE_HOLD.search(text) and not text.endswith("?"):
+            return "scheduling hold", "Discussion"
         if BRIEF_FAIL.search(text):
             return "failure contingency", "Next step"
         if BRIEF_AUTHORITY_LIMIT.search(text):
             return "approval authority limit", "Discussion"
         if "decision gate" in document_plan.roles(text):
             return "approval gate", "Discussion"
+        if BRIEF_BLOCKED_ACTION.search(text) and not text.endswith("?"):
+            return "blocked action", "Discussion"
         if BRIEF_EVIDENCE.search(text):
             return "approval evidence", "Discussion"
         if BRIEF_AUTHORITY.search(text):
@@ -2864,6 +2931,7 @@ class Harness:
                 {},
                 self.coverage_plan(account, kind, data),
                 proof_count,
+                request=self.prompt(data),
             )
             body = self.render_selection(
                 {"sections": allocated},
