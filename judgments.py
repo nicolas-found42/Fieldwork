@@ -745,9 +745,32 @@ AMBIGUOUS_BRIEF_REFERENCE = re.compile(
     r"\b(?:i|me|my|we|us|our|you|your|they|them|their|it|its|this|that|these|those)\b",
     re.IGNORECASE,
 )
+_BRIEF_READY_ACTION = re.compile(
+    r"^I can (?P<action>(?:submit|send|place|order|sign|approve|schedule|book|reserve|"
+    r"release|publish|ship|process|start|open|dispatch|transfer|file|prepare|deliver) "
+    r"[^,.;!?]{3,110} \b(?:right now|now|today|immediately))[.]?$",
+    re.IGNORECASE,
+)
+_BRIEF_ACTION_CONDITION = re.compile(
+    r"\b(?:if|unless|until|after|once|assuming|provided|pending|subject to|as long as|"
+    r"depending on|not yet|not|never)\b",
+    re.IGNORECASE,
+)
+
+
+def brief_ready_action(text):
+    """Read a present-tense ability without converting a condition to permission."""
+    if (match := _BRIEF_READY_ACTION.fullmatch(text)) and not (
+        _BRIEF_ACTION_CONDITION.search(match["action"])
+        or AMBIGUOUS_BRIEF_REFERENCE.search(match["action"])
+    ):
+        return match["action"]
+    return ""
 
 
 def _decision_brief_copy(fact):
+    if fact.owner and (action := brief_ready_action(fact.text)):
+        return f"{fact.owner} can {action}."
     if (
         fact.owner
         and BRIEF_PARTIAL_FALLBACK.fullmatch(fact.text)

@@ -28,6 +28,7 @@ from judgments import (
     COMMITMENT,
     DECK_GUIDANCE,
     NeedsJudgment,
+    brief_ready_action,
     confirmed_task,
     current_task_rows,
     document_lines,
@@ -2570,7 +2571,7 @@ class Harness:
             if fact.source_id in historical or fact.text in used:
                 continue
             if decision_brief:
-                role = self.brief_requirement(fact.text)
+                role = self.brief_requirement(fact.text, owner=fact.owner)
                 if role is None:
                     continue
                 category, heading = role
@@ -2702,6 +2703,7 @@ class Harness:
                 "scheduling hold",
                 "failure contingency",
                 "passing contingency",
+                "immediate action",
                 "confirmed follow-up",
                 "partial-clearance fallback",
                 "open question",
@@ -2772,11 +2774,13 @@ class Harness:
         return prioritized[:6]
 
     @staticmethod
-    def brief_requirement(text):
+    def brief_requirement(text, *, owner=""):
         if re.match(r"^(?:working |pending )?decision\b", text, re.IGNORECASE) or (
             "decision ask" in document_plan.roles(text)
         ):
             return "decision choice", "Context"
+        if owner and brief_ready_action(text):
+            return "immediate action", "Next step"
         if BRIEF_PARTIAL_FALLBACK.fullmatch(text):
             return "partial-clearance fallback", "Next step"
         if BRIEF_SCHEDULE_HOLD.search(text) and not text.endswith("?"):

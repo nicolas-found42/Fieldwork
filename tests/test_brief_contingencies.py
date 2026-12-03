@@ -5,6 +5,62 @@ from judgments import NeedsJudgment
 
 
 class DecisionBriefContingencyTest(unittest.TestCase):
+    def test_immediate_ability_has_a_named_owner_and_does_not_make_a_promise(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": "Write a decision brief for the records shipment and explain what we can send today.",
+            "pack": [
+                {
+                    "id": "shipment-permission",
+                    "folder": "docs",
+                    "body": "Facilities approved releasing 12 empty archive boxes.",
+                },
+                {
+                    "id": "coordinator",
+                    "folder": "meetings",
+                    "body": "Nora Jean: I can release the sealed folders today if compliance signs off.\n"
+                    "Pablo Orr: I cannot release the checked folders now.\n"
+                    "Mina Cole: We can release the spare labels today.\n"
+                    "Ravi Kapoor: I can release the 12 empty archive boxes today.",
+                },
+            ],
+        }
+        requirement = "Ravi Kapoor can release the 12 empty archive boxes today."
+        self.assertEqual(
+            [
+                row
+                for row in harness.coverage_plan("records", "brief", data)
+                if row["category"] == "immediate action"
+            ],
+            [
+                {
+                    "category": "immediate action",
+                    "heading": "Next step",
+                    "source_id": "coordinator",
+                    "text": requirement,
+                }
+            ],
+        )
+        body = harness.draft("records", "brief", data)
+        self.assertIn(requirement + " [[coordinator]]", body)
+        harness.verify("records", "brief", {**data, "body": body})
+        for invalid in (
+            "Ravi Kapoor will release the 12 empty archive boxes today.",
+            "Ravi Kapoor can release the 21 empty archive boxes today.",
+            "Nora Jean can release the sealed folders today.",
+            "Pablo Orr can release the checked folders now.",
+            "Mina Cole can release the spare labels today.",
+        ):
+            with (
+                self.subTest(copy=invalid),
+                self.assertRaisesRegex(NeedsJudgment, "unsupported"),
+            ):
+                harness.verify(
+                    "records",
+                    "brief",
+                    {**data, "body": body.replace(requirement, invalid)},
+                )
+
     def test_operational_hold_and_partial_release_survive_initial_copy_and_revision(
         self,
     ):
