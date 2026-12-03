@@ -22,6 +22,7 @@ The installed personal workspace kept its nine saved account setups across a cle
 | Installed release | [Selected local Gemma and embeddings, encrypted storage, and draft-only email approval](31-installed-release-local-models.jpg) |
 | Purchasing decision | [Scheduling hold and partial approval in the review queue](32-decision-brief-purchasing-hold.jpg) · [The downloaded one-page Word brief](33-exported-decision-brief.jpg) |
 | Customer demonstration | [The problem and three steps in the review queue](34-offline-demonstration-steps.jpg) · [The downloaded PowerPoint slide](35-exported-walkthrough-slide.jpg) |
+| Follow-up email | [Updated handoff instructions, dispatch date, and the open signer question with inline sources](37-follow-up-and-citations.jpg) |
 | Source availability | [A prior source is outside the current connections and approval is held for review](36-unavailable-source-review.jpg) |
 
 The offline report includes the requests, failed cases, coverage audits, and edit measurements for each frozen model run. [Acceptance report](offline-acceptance.md) · [Replay archive](offline-evaluation.zip)
