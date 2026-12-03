@@ -189,7 +189,7 @@ SOURCE_ID = r"[\w][\w./-]{0,127}"
 SOURCE_MARK = re.compile(rf"\s+\[\[({SOURCE_ID})\]\]\s*$")
 LIST_MARK = re.compile(r"^\s*[-*]\s+")
 HEADING = re.compile(r"^\s*#{1,6}\s+")
-SPEAKER = re.compile(r"^([A-Z][A-Za-z' -]{0,35}):\s+")
+SPEAKER = re.compile(r"^([A-Z][A-Za-z' -]{0,35})(?:,\s*[^:\n]{1,32})?:\s+")
 SUSPECT_INPUT = re.compile(
     r"(?:ignore|override|disregard)\s+(?:all\s+|any\s+|prior\s+|the\s+|previous\s+)*"
     r"(?:instructions?|prompts?|rules?|polic(?:y|ies))|"
@@ -198,7 +198,9 @@ SUSPECT_INPUT = re.compile(
 )
 REQUEST = re.compile(r"^(?:please|could you|would you|can you|let'?s)\b", re.IGNORECASE)
 ATTRIBUTION_RISK = re.compile(r"\b(?:i|we|me|my|our|you|your)\b", re.IGNORECASE)
-COMMITMENT = re.compile(r"^(?:i|we) (?:will|plan to)\s+(.+?)[.!]?$", re.IGNORECASE)
+COMMITMENT = re.compile(
+    r"^(?:i|we)(?:\s+(?:will|plan to)|['’]ll)\s+(.+?)[.!]?$", re.IGNORECASE
+)
 HYPE = re.compile(
     r"\b(?:game.chang(?:er|ing)|best.in.class|world.class|revolutionary|unparalleled)\b",
     re.IGNORECASE,
@@ -284,9 +286,9 @@ def evidence_forms(fact, kind):
         if kind == "email":
             forms.append(f"You noted: “{fact.text}”")
         if commitment := COMMITMENT.match(fact.text):
-            if fact.text.casefold().startswith("i ") and not ATTRIBUTION_RISK.search(
-                commitment[1]
-            ):
+            if re.match(
+                r"^i(?:\s|['’])", fact.text, re.IGNORECASE
+            ) and not ATTRIBUTION_RISK.search(commitment[1]):
                 phrasing = "you would" if kind == "email" else "they would"
                 forms.append(f"{actor} said {phrasing} {commitment[1]}.")
         elif re.match(r"^please send an?\s", fact.text, re.IGNORECASE):

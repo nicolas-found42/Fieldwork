@@ -11,6 +11,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from time import monotonic
 
+import followup_writer
 from judgments import (
     COMMITMENT,
     NeedsJudgment,
@@ -83,7 +84,11 @@ PLANNER_RULES = {
     "deck": r"\b(?:sales\s+)?(?:decks?|presentations?)\b|\bslide\s+(?:outlines?|decks?)\b",
     "messaging": r"\b(?:messaging|positioning)\b",
     "task": r"\b(?:tasks?|to.dos?|action items)\b",
-    "email": r"\b(?:e[ -]?mails?|follow[ -]?ups?|replies|reply to|respond to)\b",
+    "email": (
+        r"\b(?:e[ -]?mails?|follow[ -]?ups?|replies|reply to|respond to|post[ -]call thank[ -]you)\b"
+        r"|\b(?:write|draft|prepare|compose)\b[^.!?\n]{0,50}\b(?:note|message)\s+(?:"
+        r"(?:to|for)\s+\w+|i can send|after (?:the|our)\b)"
+    ),
     "brief": r"\b(?:account\s+|internal\s+)?briefs?\b",
 }
 COMMANDS = {
@@ -97,7 +102,7 @@ ACTION = re.compile(
     re.IGNORECASE,
 )
 CONTEXT_TAIL = re.compile(
-    r"\b(?:based on|using|from|about|regarding)\b|\b(?:tasks?|action items)\s+to\b",
+    r"\b(?:based on|using|from|about|regarding|after|now that)\b|\b(?:tasks?|action items)\s+to\b",
     re.IGNORECASE,
 )
 TASK_REQUEST = re.compile(
@@ -390,6 +395,7 @@ class Harness:
     ):
         self.config = config if config is not None else job_config(directory)
         self.adapters = adapters or {}
+        self.writer_mode = writer_mode
         self.roles = {**DEFAULT_ROLES, **self.config.get("roles", {})}
         if writer_mode == "local" and "writer" not in self.config.get("roles", {}):
             self.roles["writer"] = "ollama:" + WRITER_MODEL
@@ -511,6 +517,8 @@ class Harness:
         if data and "budget" in data:
             return Budget(**data["budget"])
         baseline = asdict(TEMPLATES[kind].budget)
+        if kind == "email" and self.followup_model("writer"):
+            baseline["seconds"] = followup_writer.SECONDS
         overrides = self.config.get("budgets", {}).get(kind, {})
         values = {**baseline, **overrides}
         if (
@@ -569,8 +577,42 @@ class Harness:
     def requires_local_model(self, role):
         return self.roles[role].startswith("ollama:")
 
-    def local_call(self, role, instruction, content, timeout, tokens, schema=None):
-        name = self.roles[role].partition(":")[2]
+    def followup_model(self, role):
+        model = self.roles[role]
+        if (role, model) in self.adapters:
+            return None
+        if self.requires_local_model(role):
+            name = model.partition(":")[2]
+            if (
+                role == "writer"
+                and self.writer_mode == "local"
+                and "writer" not in self.config.get("roles", {})
+            ):
+                return followup_writer.MODEL
+            return name
+        if (
+            role == "writer"
+            and self.writer_mode == "auto"
+            and "writer" not in self.config.get("roles", {})
+        ):
+            return followup_writer.MODEL
+        if role == "editor" and "editor" not in self.config.get("roles", {}):
+            return self.followup_model("writer")
+        return None
+
+    def local_call(
+        self,
+        role,
+        instruction,
+        content,
+        timeout,
+        tokens,
+        schema=None,
+        *,
+        name=None,
+        num_ctx=None,
+    ):
+        name = name or self.roles[role].partition(":")[2]
         configured_pins = self.config.get("model_digests", {})
         payload = {
             "model": name,
@@ -581,6 +623,8 @@ class Harness:
             "think": False,
             "options": {"temperature": 0, "seed": 42, "num_predict": tokens},
         }
+        if num_ctx:
+            payload["options"]["num_ctx"] = num_ctx
         if schema is not None:
             payload["format"] = schema
         return generate(
@@ -719,6 +763,47 @@ class Harness:
         attempt = None
         if adapter := self.adapters.get((role, model)):
             attempt = adapter(account, kind, data, limits)
+        elif kind == "email" and (followup_model := self.followup_model(role)):
+            model = "ollama:" + followup_model
+            previous_copy = data.get("body", "")
+            remaining = limits.seconds - data.get("elapsed", 0)
+            verifier = self.followup_model("verifier") or followup_model
+
+            def call_as(selected):
+                def call(instruction, content, timeout, tokens, schema):
+                    return self.local_call(
+                        role,
+                        instruction,
+                        content,
+                        timeout,
+                        tokens,
+                        schema,
+                        name=selected,
+                        num_ctx=12288,
+                    )
+
+                return call
+
+            try:
+                attempt = followup_writer.compose(
+                    call_as(followup_model),
+                    contact_name(account, data),
+                    self.voice(data),
+                    data,
+                    self.prompt(data),
+                    remaining,
+                    limits.tokens,
+                    verification_call=call_as(verifier),
+                    plan_evidence=followup_model != WRITER_MODEL,
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                data.setdefault("trace", []).append(
+                    {"stage": f"{role} fallback", "model": model, "detail": str(exc)}
+                )
+                if role == "editor" and followup_writer.verified_sources(
+                    data, contact_name(account, data), previous_copy
+                ):
+                    draft_text = previous_copy
         elif self.requires_local_model(role):
             try:
                 attempt = self.local_model(template, data, limits, role)
@@ -867,9 +952,13 @@ class Harness:
             lines.extend(cite(fact) for fact in select("meetings", 1 if concise else 2))
             if not concise:
                 lines.extend(cite(fact) for fact in select("action"))
-            lines.extend(
-                ("Could you confirm the next step?", f"{voice['closing']}\nAlex")
-            )
+            if not re.search(
+                r"\b(?:no (?:new )?ask|no (?:calendar|meeting) nudge|without an ask)\b",
+                self.prompt(data),
+                re.IGNORECASE,
+            ):
+                lines.append("Could you confirm the next step?")
+            lines.append(f"{voice['closing']}\nAlex")
             return self.fit("\n\n".join(lines), limits.tokens)
 
         if kind == "task" and (personal_action := self.personal_task(account, data)):
@@ -994,6 +1083,12 @@ class Harness:
         return headings, allowed
 
     def issues(self, account, kind, data, body):
+        if kind == "email":
+            attested = followup_writer.verified_sources(
+                data, contact_name(account, data), body
+            )
+            if attested:
+                return [], attested
         headings, allowed = self.allowances(account, kind, data)
         style = style_issues(body, headings, self.voice(data))
         grounding, support = verify_lines(
@@ -1071,7 +1166,13 @@ class Harness:
         fragments = re.split(r"(?m)^## (.+)$", body)
         actual_sections = tuple(fragments[1::2])
 
+        attested = kind == "email" and followup_writer.verified_sources(
+            data, contact, body
+        )
+
         def evidence_check(fragment):
+            if attested:
+                return []
             return verify_lines(fragment, pack, kind, allowed, headings, contact)[0]
 
         def audience_check(fragment):
@@ -1095,7 +1196,12 @@ class Harness:
         checks = (
             ("Evidence", evidence_check),
             ("Audience", audience_check),
-            ("Voice", lambda fragment: style_issues(fragment, headings, voice)),
+            (
+                "Voice",
+                lambda fragment: (
+                    [] if attested else style_issues(fragment, headings, voice)
+                ),
+            ),
             ("Structure", structure_check),
         )
         sections = tuple(zip(actual_sections, fragments[2::2])) or ((None, body),)
@@ -1118,7 +1224,7 @@ class Harness:
         issue = []
         if template.sections and actual_sections != template.sections:
             issue.append("Restore the template sections and their order.")
-        if kind == "email" and "?" not in body:
+        if kind == "email" and not attested and "?" not in body:
             issue.append("Finish with a clear question for the recipient.")
         supports = re.findall(r"(?m)^(.+?)\s+\[\[[\w./-]+\]\]\s*$", body)
         if len(supports) != len(set(supports)):
@@ -1140,7 +1246,17 @@ class Harness:
             issues.extend(adapter(account, kind, data))
         report = {"stage": "verifier", "model": model}
         remaining = self.budget(kind, data).seconds - data.get("elapsed", 0)
-        if trace and not issues and self.requires_local_model("verifier"):
+        reviewed_followup = kind == "email" and followup_writer.verified_sources(
+            data, contact_name(account, data), body
+        )
+        if reviewed_followup:
+            report["model"] = "local follow-up evidence review"
+        if (
+            trace
+            and not issues
+            and not reviewed_followup
+            and self.requires_local_model("verifier")
+        ):
             if remaining > 0:
                 issues.extend(
                     self.model_issues("verifier", kind, data, remaining, report)

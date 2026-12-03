@@ -197,9 +197,9 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8741)
     parser.add_argument(
         "--writer",
-        choices=["recorded", "local"],
-        default="recorded",
-        help="Replay drafts produced by local Qwen, or run installed qwen3:0.6b via local Ollama.",
+        choices=["auto", "recorded", "local"],
+        default="auto",
+        help="Auto uses a locally installed follow-up model when available. Recorded works without a model server.",
     )
     args = parser.parse_args()
     from workspace_storage import default_encrypted_image, open_workspace

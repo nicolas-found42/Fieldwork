@@ -245,6 +245,73 @@ class HarnessTests(unittest.TestCase):
             self.assertIn("format", generate.call_args_list[0].args[0])
             self.assertEqual(generate.call_args_list[3].args[0]["model"], "qwen3:0.6b")
 
+    def test_natural_followup_requests_do_not_include_context_artifacts(self):
+        for request in (
+            "Draft a note I can send to Kira about the pilot.",
+            "Write the post-call thank-you for Mark.",
+            "Draft a note for Erin after the pricing call.",
+            "Write a short follow-up to Abe after today. Address the old deck.",
+        ):
+            with self.subTest(request):
+                self.assertEqual(plan(request)["kinds"], ["email"])
+
+    def test_quality_email_attestation_is_bound_to_source_recipient_and_text(self):
+        harness = Harness(writer_mode="auto")
+        data = self.data("Follow up on the handoff trial.")
+        call = next(row for row in data["pack"] if row["id"] == "fenwick-call")
+        call["body"] = (
+            "Jules: Let's start on the night shift. Alex: I'll send the checklist by Thursday."
+        )
+        positions = {row["id"]: i for i, row in enumerate(data["pack"], 1)}
+        candidate = {
+            "sentences": [
+                {
+                    "text": "Thanks for the call.",
+                    "paragraph": 1,
+                    "source": 0,
+                    "quote": "",
+                },
+                {
+                    "text": "I'll send the checklist by Thursday.",
+                    "paragraph": 2,
+                    "source": positions["fenwick-call"],
+                    "quote": "I'll send the checklist by Thursday.",
+                },
+            ]
+        }
+        verdict = {"verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)]}
+        point_plan = {
+            "points": [
+                {
+                    "point": "Alex sends the checklist Thursday.",
+                    "source": positions["fenwick-call"],
+                    "quote": "I'll send the checklist by Thursday.",
+                }
+            ]
+        }
+        with patch(
+            "harness.generate",
+            side_effect=map(json.dumps, [point_plan, candidate, verdict]),
+        ) as generate:
+            data["body"] = harness.draft("fenwick", "email", data)
+        self.assertEqual(generate.call_count, 3)
+        self.assertIn("Hi Jules,", data["body"])
+        self.assertIn(
+            "I'll send the checklist by Thursday. [[fenwick-call]]", data["body"]
+        )
+        self.assertTrue(
+            all(item["passed"] for item in harness.critique("fenwick", "email", data))
+        )
+        harness.verify("fenwick", "email", data, trace=False)
+        persisted = json.loads(json.dumps(data))
+        for update in (
+            {"body": persisted["body"].replace("Thursday", "Friday")},
+            {"profile": {"person": "Ari Smith"}},
+            {"pack": []},
+        ):
+            with self.subTest(update), self.assertRaises(NeedsJudgment):
+                harness.verify("fenwick", "email", {**persisted, **update}, trace=False)
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")

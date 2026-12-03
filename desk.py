@@ -407,7 +407,13 @@ class Desk:
         data = json.loads(row["data"])
         job = dict(row)
         del job["data"]
-        internal = {"source_snapshot", "voice_examples", "approved_output", "profile"}
+        internal = {
+            "source_snapshot",
+            "voice_examples",
+            "approved_output",
+            "profile",
+            "followup_review",
+        }
         job.update({key: value for key, value in data.items() if key not in internal})
         job["revision"] = self.revision(db, row)
         job["title"] = self.title(row, data)
@@ -1225,10 +1231,14 @@ class Desk:
         if stage == "drafting":
             if d.get("issue"):
                 raise NeedsJudgment(d["issue"])
-            if self.writer_mode == "recorded":
+            if self.writer_mode in ("recorded", "auto"):
                 d["body"] = fixture_draft(account, kind, d["pack"])
             d["trace"].append(
-                {"stage": "writer", "model": "qwen3:0.6b", "mode": self.writer_mode}
+                {
+                    "stage": "writer",
+                    "model": "qwen3:0.6b",
+                    "mode": "local" if self.writer_mode == "local" else "recorded",
+                }
             )
             return "critiquing"
         if stage == "critiquing":
