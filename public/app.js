@@ -1,4 +1,6 @@
 "use strict";
+const inBrowserDemo = document.documentElement.dataset.runtime === "browser";
+const browserDesk = inBrowserDemo ? import("./browser-client.js") : null;
 let state,
   selected = "fenwick",
   promptText,
@@ -96,7 +98,9 @@ function desk() {
   return (
     top(
       "Flight desk",
-      "Draft from your local vault. Review the work when you reconnect.",
+      inBrowserDemo
+        ? "Try a follow-up with fictional customer records. Start a session, then run the prepared request."
+        : "Draft from your local vault. Review the work when you reconnect.",
     ) +
     `<div class="grid"><section class="panel"><div class="between"><h2>Work session</h2>${badge(active ? "Session active" : "Session closed", active ? "" : "neutral")}</div>
   <div class="form-row"><label for="account">Account</label>${accountSelector()}</div>
@@ -262,24 +266,28 @@ function detail(id) {
       .join("")}</details>`,
   );
 }
+async function exchange(args) {
+  if (browserDesk) return (await browserDesk).exchange(args);
+  const response = args === undefined
+    ? await fetch("/api/state")
+    : await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+  const reply = await response.json();
+  if (!response.ok) throw Error(reply.error || "Could not load the workspace.");
+  return reply;
+}
 async function fetchState() {
-  const res = await fetch("/api/state");
-  if (!res.ok) throw Error("Could not read the workspace.");
-  state = await res.json();
+  state = await exchange();
   promptText ??= state.requests[0];
 }
 async function post(action, args = {}) {
   if (busy) return;
   busy = true;
   try {
-    const res = await fetch("/api/action", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, revision: openRevision, ...args }),
-    });
-    const reply = await res.json();
-    if (!res.ok) throw Error(reply.error || "Action failed.");
-    state = reply;
+    state = await exchange({ action, revision: openRevision, ...args });
     render();
     if (openJob && $("#modal").open) detail(openJob);
     if (action === "request") {

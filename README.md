@@ -45,3 +45,9 @@ python3 -m unittest discover -s tests -v
 ```
 
 This implements the PRD’s phase-zero follow-up workflow plus internal briefs, short dictation, and reconnect review. General-purpose offline Jev inference, sales decks, long documents, vault encryption, and production connectors remain outside this prototype. Real-customer draft quality and flight endurance require evaluation on representative work. The recorded results and integration sources are in [the prototype research note](docs/prototype-research.md).
+
+## Browser demo
+
+[Open Fieldwork on GitHub Pages](https://nicolas-found42.github.io/gtm-agent-demo/). Start with Fenwick Supply and run the prepared follow-up request. The demo runs the same Python workflow and SQLite review queue in a browser worker, using fictional records, recorded first drafts, and recorded Jev judgments. Once the header says **available offline**, the page can be reopened without a connection in the same browser. Drafts and approvals persist in that browser’s storage. Fresh Ollama generation and microphone dictation are available in the laptop app.
+
+Build the static site with `python3 pages/build.py`. Serve `.pages/` with a local HTTP server and open the `gtm-agent-demo/` subpath. The builder packages an explicit list of engine files and fixtures with the pinned Pyodide runtime. The public deployment repository contains the resulting files. [Public demo repository](https://github.com/nicolas-found42/gtm-agent-demo)
