@@ -765,6 +765,26 @@ class HarnessTests(unittest.TestCase):
                     self.harness.coverage_findings("new-account", kind, data, stripped)
                 )
 
+    def test_white_paper_flags_missing_problem_instead_of_using_directory_details(self):
+        data = {
+            "prompt": "Draft a white paper on the trial and the customer problem.",
+            "pack": [
+                {
+                    "id": "directory",
+                    "folder": "docs",
+                    "title": "Account directory",
+                    "body": (
+                        "Mira Dale runs the laboratory for Ridgeline Instruments. "
+                        "Ivan Chen manages the customer service department."
+                    ),
+                }
+            ],
+        }
+        body = self.harness.draft("new-account", "white_paper", data)
+        problem = body.split("## Problem\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Confirm what should be included", problem)
+        self.assertNotIn("[[directory]]", problem)
+
     def test_document_plan_uses_distinct_selections_in_their_grounded_roles(self):
         harness = Harness(writer_mode="auto")
         data = {
@@ -855,8 +875,127 @@ class HarnessTests(unittest.TestCase):
             for identity in row["statements"]
         ]
         self.assertEqual(len(identities), len(set(identities)))
+        raw = [row["statements"][0] for row in receipt["model_selection"].values()]
+        self.assertEqual(len(set(raw)), 1)
+        self.assertNotEqual(receipt["model_selection"], receipt["allocation"])
         self.assertEqual(len(receipt["binding"]), 64)
         harness.verify("operations", "messaging", data)
+
+    def test_messaging_understands_few_points_and_an_indirect_request_to_answer(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": (
+                "Write positioning for the reading-room pass. Give us a few useful "
+                "talking points and a response when a librarian asks whether they lose control."
+            ),
+            "pack": [
+                {
+                    "id": "reading-room",
+                    "title": "Access review",
+                    "folder": "docs",
+                    "body": (
+                        "The audience is weekend librarians.\n"
+                        "The pass can show only published reading-room times.\n"
+                        "Visitors can request a time from the displayed schedule.\n"
+                        "Each request still needs the librarian's confirmation.\n"
+                        "The pass cannot change the archive's access rules.\n"
+                        "There are no measured results.\n"
+                        "Librarians want to know who can cancel a reading-room time.\n"
+                        "The librarian keeps that control in place."
+                    ),
+                }
+            ],
+            "trace": [],
+        }
+        draft = harness.draft("library", "messaging", data)
+        positioning = draft.split("## Positioning")[1].split("## Proof points")[0]
+        proofs, response = draft.split("## Proof points")[1].split(
+            "## Objection response"
+        )
+        self.assertIn("only published reading-room times", positioning)
+        self.assertEqual(proofs.count("\n- "), 3)
+        self.assertIn("librarian's confirmation", proofs)
+        self.assertIn("cannot change the archive's access rules", proofs)
+        self.assertNotIn("no measured results", proofs)
+        self.assertNotIn("want to know", proofs)
+        self.assertIn("who can cancel", response)
+        self.assertIn("librarian keeps that control", response)
+        harness.verify("library", "messaging", {**data, "body": draft})
+
+    def test_decision_brief_protects_scope_authority_evidence_and_failure_path(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": (
+                "Prepare a decision brief for dispatch about whether to expand the "
+                "route pilot and what we need before approval."
+            ),
+            "pack": [
+                {
+                    "id": "summary",
+                    "title": "Old summary",
+                    "folder": "deals",
+                    "authority": "derived",
+                    "body": "Decision: roll out statewide immediately.",
+                },
+                {
+                    "id": "proposal",
+                    "title": "Route review",
+                    "folder": "deals",
+                    "body": (
+                        "Decision: hold or expand the route pilot.\n"
+                        "The pilot covers two bicycle routes.\n"
+                        "The trial uses synthetic route logs.\n"
+                        "It excludes van routes and passenger records.\n"
+                        "Dispatch can review the logs but cannot authorize the rollout.\n"
+                        "No training date has been booked."
+                    ),
+                },
+                {
+                    "id": "gate",
+                    "title": "Dispatch review",
+                    "folder": "meetings",
+                    "body": (
+                        "Milo Venn: I own the route log check. "
+                        "We need two route logs to match the manifest before requesting expansion. "
+                        "A dashboard screenshot alone won't clear the gate. "
+                        "If the manifests do not match, the pilot stays at its current scope. "
+                        "I will report back on Thursday."
+                    ),
+                },
+            ],
+            "trace": [],
+        }
+        draft = harness.draft("dispatch", "brief", data)
+        context, discussion = draft.split("## Context")[1].split("## Discussion")
+        discussion, next_step = discussion.split("## Next step")
+        self.assertNotIn("statewide", draft)
+        self.assertIn("two bicycle routes", context)
+        self.assertIn("synthetic route logs", context)
+        for phrase in (
+            "van routes and passenger records",
+            "cannot authorize",
+            "Milo Venn",
+            "match the manifest",
+            "screenshot alone won't clear",
+        ):
+            self.assertIn(phrase, discussion)
+        self.assertIn("pilot stays at its current scope", next_step)
+        self.assertIn("report back on Thursday", next_step)
+        self.assertLessEqual(len(draft.encode()), harness.budget("brief", data).tokens)
+        self.assertFalse(harness.coverage_findings("dispatch", "brief", data, draft))
+        self.assertTrue(
+            harness.coverage_findings(
+                "dispatch",
+                "brief",
+                data,
+                "\n".join(
+                    line
+                    for line in draft.splitlines()
+                    if "manifests do not match" not in line
+                ),
+            )
+        )
+        harness.verify("dispatch", "brief", {**data, "body": draft})
 
     def test_open_inquiry_keeps_its_following_no_commitment_evidence(self):
         from followup_writer import (

@@ -28,6 +28,7 @@ ENGINE = [
     "desk.py",
     "context_excerpt.py",
     "document_plan.py",
+    "white_paper_plan.py",
     "evaluation.py",
     "vault.py",
     "scenarios.py",

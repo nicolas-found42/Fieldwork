@@ -19,6 +19,7 @@ import followup_edit
 import followup_fallback
 import followup_writer
 import narrative_prose
+import white_paper_plan
 from harness_checkpoint import StageCheckpoint, fingerprint
 from inference_trace import InferenceArchive
 from judgments import (
@@ -283,7 +284,59 @@ JOINT_APPROVAL = re.compile(
     r"\b(?:both|each|joint|in writing|written)\b", re.IGNORECASE
 )
 PROOF_COUNT = re.compile(
-    r"\b(two|three|four|[2-4])\s+(?:(?:distinct|different|separate|individual|supported|sourced|evidence.backed)\s+){0,3}(?:proof points?|guardrails?|examples of proof)\b",
+    r"\b(two|three|four|[2-4]|a few|a couple of|several)\s+"
+    r"(?:(?:distinct|different|separate|individual|supported|sourced|evidence.backed|"
+    r"useful|concrete|actionable|factual|talking|proof)\s+){0,4}"
+    r"(?:points?|guardrails?|examples of proof)\b",
+    re.IGNORECASE,
+)
+OBJECTION_REQUEST = re.compile(
+    r"\bobjections?\b|"
+    r"\b(?:answers?|response|reply|respond|address|what (?:to|should (?:we|i)) say)\b"
+    r"[^.!?]{0,80}\b(?:ask(?:s|ed)?|worr(?:y|ies)|concerns?|pushback|questions?)\b",
+    re.IGNORECASE,
+)
+BRIEF_EVIDENCE = re.compile(
+    r"\b(?:need|required|must|criteria|evidence|proof)\b[^.?!]{0,110}\b"
+    r"(?:before|in order to|to clear|to approve|to proceed|to move forward)\b|"
+    r"\b(?:compare|reconcile|match|verify|measure|validate)\b[^.?!]{0,85}\b(?:against|with|to|before)\b",
+    re.IGNORECASE,
+)
+BRIEF_FAIL = re.compile(
+    r"\b(?:if|unless)\b[^.!?]{0,80}\b(?:fail\w*|doesn['’]t|does not|don['’]t|"
+    r"will not|cannot|missing|mismatch|not met|not match)\b",
+    re.IGNORECASE,
+)
+BRIEF_PASS = re.compile(
+    r"\bif\b[^.!?]{0,85}\b(?:pass(?:es)?|reconciles?|matches?|meets? the|"
+    r"checks? out|checks? are complete)\b",
+    re.IGNORECASE,
+)
+BRIEF_AUTHORITY = re.compile(
+    r"\b(?:cannot|can|may|must|only|owns?|owned by|authority|responsible for)\b"
+    r"[^.!?]{0,70}\b(?:approv\w*|decision|authoriz\w*|sign.off|check|review)\b",
+    re.IGNORECASE,
+)
+BRIEF_AUTHORITY_LIMIT = re.compile(
+    r"\b(?:cannot|can['’]t|may not|is not permitted to)\b[^.!?]{0,45}\b"
+    r"(?:approve|authorize|sign off|decide)\b",
+    re.IGNORECASE,
+)
+BRIEF_TRIAL_BOUNDARY = re.compile(
+    r"\b(?:test|trial|pilot|sandbox|exercise)\b[^.!?]{0,35}\b"
+    r"(?:uses?|works with)\b[^.!?]{0,35}\b"
+    r"(?:fictitious|synthetic|demonstration|practice|sample)\b",
+    re.IGNORECASE,
+)
+BRIEF_UNMET = re.compile(
+    r"\b(?:no\b[^.!?]{0,70}\b(?:booked|scheduled|approved|committed)|"
+    r"unbooked|not (?:yet )?(?:cleared|authorized|booked|approved|scheduled)|"
+    r"(?:alone|by itself)\b[^.!?]{0,35}\b(?:won['’]t|will not|isn['’]t|is not))\b",
+    re.IGNORECASE,
+)
+BRIEF_FOLLOWUP = re.compile(
+    r"\b(?:will|shall|must|['’]ll)\s+(?:report(?: back)?|follow up|return|"
+    r"come back|send|share|confirm|check|verify|review|reconvene)\b",
     re.IGNORECASE,
 )
 OBJECTION_EVIDENCE = re.compile(
@@ -1726,17 +1779,15 @@ class Harness:
         contact = contact_name(account, data)
         voice = self.voice(data)
         audience = self.audience(kind, data)
+        planned = document_plan.planned(kind, self.prompt(data))
         pool, seen = {}, set()
         for fact in evidence_from(self.planning_evidence(kind, data)):
             text = supported_forms(fact, kind, contact, sender=voice["signature"])[-1]
-            identity = (
-                normalize_claim(fact.text).casefold()
-                if kind in document_plan.PLANNED_KINDS
-                else text
-            )
+            identity = normalize_claim(fact.text).casefold() if planned else text
             if (
                 identity in seen
                 or (kind == "task" and not text.startswith("Task: "))
+                or (kind == "white_paper" and not white_paper_plan.eligible(fact))
                 or style_issues(text, set(), voice)
                 or (
                     audience != "internal"
@@ -1756,7 +1807,7 @@ class Harness:
                     "question": question,
                 }
             )
-        if kind in document_plan.PLANNED_KINDS:
+        if planned:
             pinned = {
                 (item["source_id"], item["text"])
                 for item in self.coverage_plan(account, kind, data)
@@ -1789,6 +1840,7 @@ class Harness:
 
         section = data.get("selected_sections")
         headings = section or self.sections(kind, data)
+        planned = document_plan.planned(kind, self.prompt(data))
         proof_count = self.proof_count(data) if kind == "messaging" else 1
         ids = [statement["id"] for statement in statements]
         properties = {
@@ -1836,7 +1888,7 @@ class Harness:
                         ]
                         for heading in headings
                     }
-                    if kind in document_plan.PLANNED_KINDS
+                    if planned
                     else {},
                     "requested_proof_points": proof_count,
                     "critic_findings": data.get("critics", [])
@@ -1853,7 +1905,7 @@ class Harness:
                 schema,
             )
         )
-        if kind in document_plan.PLANNED_KINDS and not section:
+        if planned and not section:
             checked = self.checked_selection(
                 response, kind, headings, set(ids), proof_count
             )
@@ -1866,13 +1918,22 @@ class Harness:
                 proof_count,
             )
             binding = key(
-                [self.prompt(data), kind, audience, headings, statements, allocated]
+                [
+                    self.prompt(data),
+                    kind,
+                    audience,
+                    headings,
+                    statements,
+                    checked,
+                    allocated,
+                ]
             )
             data.setdefault("trace", []).append(
                 {
                     "stage": "document evidence plan",
                     "binding": binding,
                     "model": self.roles[role],
+                    "model_selection": checked,
                     "allocation": allocated,
                 }
             )
@@ -1885,6 +1946,7 @@ class Harness:
             data.get("body", ""),
             bool(section),
             proof_count,
+            planned=bool(planned),
         )
         data.setdefault("trace", []).append(
             {"stage": f"{role} evidence selection", "selection": response}
@@ -1919,7 +1981,15 @@ class Harness:
 
     @staticmethod
     def render_selection(
-        response, kind, headings, statements, seed, sectioned, proof_count
+        response,
+        kind,
+        headings,
+        statements,
+        seed,
+        sectioned,
+        proof_count,
+        *,
+        planned=False,
     ):
         table = {
             row["id"]: f"{row['text']} [[{row['source_id']}]]" for row in statements
@@ -1933,7 +2003,7 @@ class Harness:
             previous = {headings[0]: seed}
         rendered = [] if sectioned else [f"# {TEMPLATES[kind].title}"]
         used = set()
-        planned = kind in document_plan.PLANNED_KINDS and not sectioned
+        planned = planned and not sectioned
         for heading in headings:
             ids, note = (
                 rows[heading]["statements"],
@@ -1971,9 +2041,7 @@ class Harness:
         sections = TEMPLATES[kind].sections
         if kind == "deck" and EVIDENCE_COLLECTION_REQUEST.search(self.prompt(data)):
             return (*sections[:-1], "Evidence to collect", sections[-1])
-        if kind == "messaging" and re.search(
-            r"\bobjections?\b", self.prompt(data), re.IGNORECASE
-        ):
+        if kind == "messaging" and OBJECTION_REQUEST.search(self.prompt(data)):
             return (*sections, "Objection response")
         return sections
 
@@ -1983,13 +2051,26 @@ class Harness:
             return (
                 int(value)
                 if value.isdigit()
-                else {"two": 2, "three": 3, "four": 4}[value]
+                else {
+                    "two": 2,
+                    "three": 3,
+                    "four": 4,
+                    "a couple of": 2,
+                    "a few": 3,
+                    "several": 3,
+                }[value]
             )
         return 1
 
     def planning_evidence(self, kind, data):
         pack = self.customer_evidence(kind, data)
-        if kind in document_plan.PLANNED_KINDS:
+        if document_plan.planned(kind, self.prompt(data)):
+            if kind == "brief":
+                pack = [
+                    row
+                    for row in pack
+                    if row.get("authority") not in ("derived", "generated")
+                ]
             return [
                 row for row in pack if not WITHDRAWN_RECORD.search(row.get("title", ""))
             ]
@@ -2005,6 +2086,9 @@ class Harness:
         if kind == "messaging" and "Objection response" in sections:
             scope_heading = "Objection response"
         partner = kind == "partner_brief"
+        decision_brief = kind == "brief" and document_plan.planned(
+            kind, self.prompt(data)
+        )
         track_open = bool(followup_writer.OPEN_ITEMS_REQUEST.search(self.prompt(data)))
         track_stage = kind == "crm_note" and bool(
             CURRENT_STAGE_REQUEST.search(self.prompt(data))
@@ -2018,6 +2102,7 @@ class Harness:
             and not track_stage
             and not track_owner
             and not partner
+            and not decision_brief
         ):
             return []
         contact, voice = contact_name(account, data), self.voice(data)
@@ -2035,6 +2120,38 @@ class Harness:
         }
         requirements, used = [], set()
         facts = evidence_from(pack)
+
+        def eligible_copy(fact):
+            statement = supported_forms(fact, kind, contact, sender=voice["signature"])[
+                -1
+            ]
+            if style_issues(statement, set(), voice) or (
+                self.audience(kind, data) != "internal"
+                and (SENSITIVE.search(statement) or GUIDANCE_ONLY.search(fact.text))
+            ):
+                return ""
+            return statement
+
+        white_roles = (
+            white_paper_plan.nominate(
+                fact
+                for fact in facts
+                if fact.source_id not in historical and eligible_copy(fact)
+            )
+            if kind == "white_paper"
+            else []
+        )
+        for fact, category, heading in white_roles:
+            requirements.append(
+                {
+                    "category": category,
+                    "heading": heading,
+                    "text": eligible_copy(fact),
+                    "source_id": fact.source_id,
+                }
+            )
+            used.add(fact.text)
+        white_count = len(requirements)
         stage_sources = {
             fact.source_id
             for fact in facts
@@ -2043,7 +2160,12 @@ class Harness:
         for fact in facts:
             if fact.source_id in historical or fact.text in used:
                 continue
-            if kind == "deck" and {
+            if decision_brief:
+                role = self.brief_requirement(fact.text)
+                if role is None:
+                    continue
+                category, heading = role
+            elif kind == "deck" and {
                 "decision gate",
                 "decision ask",
             } & document_plan.roles(fact.text):
@@ -2068,10 +2190,6 @@ class Harness:
                 category, heading = "partner decision", "Partner discussion"
             elif partner and UNCONFIRMED_CAPACITY.search(fact.text):
                 category, heading = "unconfirmed capacity", "Shared context"
-            elif kind == "white_paper" and "evaluation status" in document_plan.roles(
-                fact.text
-            ):
-                category, heading = "evaluation status", "Evaluation"
             elif (
                 scope_heading
                 and kind != "messaging"
@@ -2112,13 +2230,9 @@ class Harness:
                 category, heading = "open question", sections[-1]
             else:
                 continue
-            statement = supported_forms(fact, kind, contact, sender=voice["signature"])[
-                -1
-            ]
-            if style_issues(statement, set(), voice) or (
-                self.audience(kind, data) != "internal"
-                and (SENSITIVE.search(statement) or GUIDANCE_ONLY.search(fact.text))
-            ):
+            if kind == "white_paper" and not white_paper_plan.eligible(fact):
+                continue
+            if not (statement := eligible_copy(fact)):
                 continue
             used.add(fact.text)
             requirements.append(
@@ -2129,6 +2243,31 @@ class Harness:
                     "source_id": fact.source_id,
                 }
             )
+        if decision_brief:
+            categories = (
+                "decision choice",
+                "included scope",
+                "test boundary",
+                "approval evidence",
+                "approval authority",
+                "approval authority limit",
+                "insufficient evidence",
+                "scope constraint",
+                "unmet condition",
+                "approval gate",
+                "failure contingency",
+                "passing contingency",
+                "confirmed follow-up",
+                "open question",
+            )
+            first_by_category = {}
+            for row in requirements:
+                first_by_category.setdefault(row["category"], row)
+            return [
+                first_by_category[category]
+                for category in categories
+                if category in first_by_category
+            ]
         categories = (
             "open question",
             "review decision",
@@ -2145,12 +2284,52 @@ class Harness:
             "scope constraint",
             "included scope",
         )
-        return [
+        prioritized = [
             row
             for category in categories
-            for row in requirements
+            for row in requirements[white_count:]
             if row["category"] == category
-        ][:6]
+        ]
+        if kind == "white_paper":
+            return (requirements[:white_count] + prioritized)[: max(6, white_count + 2)]
+        return prioritized[:6]
+
+    @staticmethod
+    def brief_requirement(text):
+        if re.match(r"^(?:working |pending )?decision\b", text, re.IGNORECASE) or (
+            "decision ask" in document_plan.roles(text)
+        ):
+            return "decision choice", "Context"
+        if BRIEF_FAIL.search(text):
+            return "failure contingency", "Next step"
+        if BRIEF_EVIDENCE.search(text):
+            return "approval evidence", "Discussion"
+        if BRIEF_AUTHORITY_LIMIT.search(text):
+            return "approval authority limit", "Discussion"
+        if "decision gate" in document_plan.roles(text):
+            return "approval gate", "Discussion"
+        if BRIEF_AUTHORITY.search(text):
+            return "approval authority", "Discussion"
+        if BRIEF_PASS.search(text):
+            return "passing contingency", "Next step"
+        if BRIEF_FOLLOWUP.search(text):
+            return "confirmed follow-up", "Next step"
+        if BRIEF_UNMET.search(text):
+            category = (
+                "insufficient evidence"
+                if re.search(r"\b(?:alone|by itself)\b", text, re.IGNORECASE)
+                else "unmet condition"
+            )
+            return category, "Discussion"
+        if SCOPE_LIMIT.search(text):
+            return "scope constraint", "Discussion"
+        if BRIEF_TRIAL_BOUNDARY.search(text):
+            return "test boundary", "Context"
+        if SCOPE_INCLUSION.search(text) or TRIAL_AGREEMENT.search(text):
+            return "included scope", "Context"
+        if followup_writer.open_item_cue(text):
+            return "open question", "Next step"
+        return None
 
     def preserve_coverage(self, account, kind, data, body):
         requirements = self.coverage_plan(account, kind, data)
@@ -2248,7 +2427,7 @@ class Harness:
                 limits.tokens,
                 concise=bool(data.get("concise")),
             )
-        if kind in document_plan.PLANNED_KINDS and (
+        if document_plan.planned(kind, self.prompt(data)) and (
             statements := self.statement_options(account, kind, data)
         ):
             headings = self.sections(kind, data)
@@ -2269,6 +2448,7 @@ class Harness:
                 "",
                 False,
                 proof_count,
+                planned=True,
             )
             return self.fit(
                 self.preserve_coverage(account, kind, data, body), limits.tokens

@@ -228,6 +228,35 @@ HYPE = re.compile(
 OXFORD = re.compile(
     r"\b\w+,\s+[\w -]{1,32}(?<![,\s])\s+(?:and|or)\s+\w+\b", re.IGNORECASE
 )
+EVIDENCE_MAX_WORDS = 27
+VOICE_MAX_WORDS = 30
+_FACT_LEAD = re.compile(
+    r"^(?:(?:For|During|On|At|In|By) [^,;.!?]{2,105}, |(?:Each|Every) [A-Za-z-]+ )"
+)
+_FACT_CLAUSE = re.compile(
+    r"^(?:(?i:the|no|both)\s+)?(?P<actor>[\w’'-]+(?:\s+[\w’'-]+){0,13}?)\s+"
+    r"(?i:would|will|should|must|may|might|could|can|cannot|is|are|was|were|has|have|"
+    r"had|does|do|did|reported|confirmed|approved|declined|recorded|requested|remains?)\b\s+\S"
+)
+_DEPENDENT_LEAD = re.compile(
+    r"^(?:i|we|they|it|he|she|you|this|that|these|those|which|when|where|while|if|"
+    r"unless|only|although|because|given|assuming|provided|subject to|do|don't|"
+    r"please|keep|make|write|draft|say|tell|ensure|include|omit|send|use|ask|"
+    r"and|or|but|then|instead|therefore)\b",
+    re.IGNORECASE,
+)
+_DRAFT_DIRECTION = re.compile(
+    r"^(?:(?:the|your|our|a) )?(?:(?:first|final) )?"
+    r"(?:draft|copy|answer|response|assistant|model|output|instructions?)\b",
+    re.IGNORECASE,
+)
+_SHARED_QUALIFIER = re.compile(
+    r"\b(?:if|unless|subject to|contingent|assuming|provided that|depend\w* on|except|"
+    r"otherwise|then|instead|respectively|latter|former|before|after|until|"
+    r"only|in either case|follow(?:s|ed|ing) that|propos(?:ed|al)|target|forecast|"
+    r"estimated|preliminary|tentative|unconfirmed)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -265,6 +294,51 @@ def evidence_segments(body):
         yield line[begin:]
 
 
+def _has_explicit_claim(text, *, allow_lead=False):
+    subject_wording = text
+    if allow_lead and (lead := _FACT_LEAD.match(text)):
+        subject_wording = text[lead.end() :]
+    if _DEPENDENT_LEAD.match(subject_wording) or _DRAFT_DIRECTION.match(
+        subject_wording
+    ):
+        return False
+    match = _FACT_CLAUSE.match(subject_wording)
+    if not match:
+        return False
+    return bool(
+        subject_wording != text
+        or subject_wording[0].isupper()
+        or re.match(r"^(?:the|no|both)\s", subject_wording, re.IGNORECASE)
+    )
+
+
+def _bounded_fact_units(text, field):
+    words = len(text.split())
+    if (2 if field else 4) <= words <= EVIDENCE_MAX_WORDS:
+        return (text,)
+    if field or not text.endswith("."):
+        return ()
+    if EVIDENCE_MAX_WORDS < words <= VOICE_MAX_WORDS and _has_explicit_claim(
+        text, allow_lead=True
+    ):
+        return (text,)
+    # Semicolons can join complete propositions. Only split when both
+    # subjects are explicit and the original has no potentially shared gate.
+    if (
+        not VOICE_MAX_WORDS < words <= EVIDENCE_MAX_WORDS * 2
+        or text.count(";") != 1
+        or _SHARED_QUALIFIER.search(text)
+    ):
+        return ()
+    left, right = (part.strip() for part in text.split(";"))
+    if not all(
+        4 <= len(clause.split()) <= EVIDENCE_MAX_WORDS and _has_explicit_claim(clause)
+        for clause in (left, right)
+    ):
+        return ()
+    return (left + ".", right)
+
+
 def evidence_from(pack):
     """Extract only intact units. Reusing a draft can never validate a claim."""
     extracted = []
@@ -299,12 +373,14 @@ def evidence_from(pack):
                     text = text[speaker.end() :]
             if (
                 not text
-                or not (2 if field else 4) <= len(text.split()) <= 27
                 or "—" in text
                 or re.search(r"[\[\]<>\n@]", text)
                 or SUSPECT_INPUT.search(text)
                 or HYPE.search(text)
             ):
+                continue
+            units = _bounded_fact_units(text, field)
+            if not units:
                 continue
             if not owner and (REQUEST.match(text) or COMMITMENT.match(text)):
                 if record.get("source") == "Meeting transcripts":
@@ -312,14 +388,15 @@ def evidence_from(pack):
                 owner = record.get("person", "")
                 if not owner:
                     continue
-            normalized = (source_id, owner, owner_role, normalize_claim(text))
-            if normalized not in seen:
-                seen.add(normalized)
-                extracted.append(
-                    Evidence(
-                        source_id, text, owner, record.get("folder", ""), owner_role
+            for unit in units:
+                normalized = (source_id, owner, owner_role, normalize_claim(unit))
+                if normalized not in seen:
+                    seen.add(normalized)
+                    extracted.append(
+                        Evidence(
+                            source_id, unit, owner, record.get("folder", ""), owner_role
+                        )
                     )
-                )
     return extracted
 
 

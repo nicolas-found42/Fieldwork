@@ -3,6 +3,13 @@
 import re
 
 PLANNED_KINDS = {"deck", "white_paper", "messaging", "crm_note"}
+DECISION_BRIEF = re.compile(
+    r"\bdecision (?:brief|memo|one.pager)\b|"
+    r"\b(?:what (?:we|the team) (?:would )?need|what (?:is )?required|what (?:must|would) happen)"
+    r"\b[^.!?]{0,45}\b(?:before|to decide|for approval)\b|"
+    r"\b(?:pass\s*[/–-]\s*fail|approval criteria|go\s*[/–-]\s*no.go)\b",
+    re.IGNORECASE,
+)
 ROLE_SIGNALS = {
     "audience": r"\b(?:audience|intended (?:readers?|for)|written for|designed for|buyers?|decision.makers?|primary users?|users? (?:include|are)|speak to|message (?:targets|is for))\b",
     "opportunity": r"\b(?:objective|goal|opportunity|decision|proposal|purpose|problem|reason|aims? to|evaluation)\b",
@@ -42,11 +49,13 @@ SECTION_ROLES = {
     "Approach": ("approach", "safeguard", "proof"),
     "Evaluation": ("evaluation", "proof"),
     "Account update": ("status", "decision", "owner"),
+    "Context": ("decision", "opportunity", "problem"),
+    "Discussion": ("evaluation", "safeguard", "approach"),
     "Next step": ("next", "owner", "decision"),
     "Next steps": ("decision gate", "decision ask", "next"),
 }
 ASK = re.compile(
-    r"\b(?:asked|question is|question about|question came up|wants to know)\b",
+    r"\b(?:ask(?:s|ed)|question is|question about|question came up|wants? to know)\b",
     re.IGNORECASE,
 )
 EDITORIAL_LEAD = re.compile(
@@ -70,6 +79,33 @@ OBJECTION_SAFEGUARD = re.compile(
     re.IGNORECASE,
 )
 TOPIC = re.compile(r"\b[^\W\d_]{4,}\b", re.UNICODE)
+NO_PROOF = re.compile(
+    r"\b(?:no (?:measured |observed )?(?:data|results|measurements|outcomes)|"
+    r"no (?:data|measurements|results) (?:are|were|have been)|"
+    r"(?:has|have|had) not (?:yet )?(?:measured|verified|observed|recorded))\b",
+    re.IGNORECASE,
+)
+COPY_INSTRUCTION = re.compile(
+    r"^(?:(?:the )?(?:first )?draft should|avoid (?:making |any )?|"
+    r"if asked\b[^.!?]{0,80}\b(?:say|tell|answer))\b",
+    re.IGNORECASE,
+)
+PRESERVED_CONTROL = re.compile(
+    r"\b(?:still needs?|still requires?|keep\b[^.!?]{0,60}\b(?:control|approval|review)|"
+    r"(?:cannot|does not|do not|won['’]t) (?:change|grant|replace|bypass|remove|override)|"
+    r"(?:confirmed|approved|published) (?:by|only by))\b",
+    re.IGNORECASE,
+)
+BOUNDED_CAPABILITY = re.compile(
+    r"\b(?:can|may|allows?|supports?)\b[^.!?]{0,52}\b(?:only|within|limited to)\b",
+    re.IGNORECASE,
+)
+
+
+def planned(kind, request):
+    return kind in PLANNED_KINDS or (
+        kind == "brief" and bool(DECISION_BRIEF.search(request))
+    )
 
 
 def roles(statement):
@@ -83,6 +119,10 @@ def rank(heading, row):
         default=0,
     )
     question = row["question"]
+    if heading in ("Positioning", "Proof points", "Objection response") and (
+        COPY_INSTRUCTION.match(row["text"]) or NO_PROOF.search(row["text"])
+    ):
+        return -1
     if (
         heading
         in (
@@ -104,6 +144,14 @@ def rank(heading, row):
         return 13
     if heading == "Proof points" and base and "audience" in matches:
         return 0
+    if heading == "Proof points" and PRESERVED_CONTROL.search(row["text"]):
+        return 13
+    if heading == "Positioning" and "audience" in matches:
+        return -1
+    if heading == "Positioning" and "approach" in matches and "proof" in matches:
+        return 10
+    if heading == "Positioning" and BOUNDED_CAPABILITY.search(row["text"]):
+        return 8
     if heading in ("Current workflow", "Problem") and (
         EDITORIAL_LEAD.match(row["text"])
         or PROCEDURE_LEAD.match(row["text"])
@@ -227,6 +275,7 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
     }
     strict = {
         "Audience",
+        "Problem",
         "Objection response",
         "Proof points",
         "Next steps",
@@ -237,6 +286,11 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
         headings,
         key=lambda heading: (
             heading != "Objection response",
+            not (
+                kind == "messaging"
+                and heading == "Positioning"
+                and any(score >= 8 for score in ranks[heading].values())
+            ),
             not (
                 heading == "Current workflow"
                 and any(score >= 12 for score in ranks[heading].values())
@@ -274,6 +328,8 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
             target = min(3, len(required[heading]) + 1)
         elif kind == "crm_note" and required[heading]:
             target = min(4, max(target, len(required[heading]) + 1))
+        elif kind == "brief":
+            target = max(1, len(required[heading]))
         desired = selected.get(heading, {}).get("statements", [])
         available = [
             identity
@@ -303,6 +359,18 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
                     identity not in desired,
                 )
             )
+        elif heading == "Proof points" and target > 1:
+            capability = next(
+                (
+                    identity
+                    for identity in qualified
+                    if "proof" in table[identity]["roles"]
+                    and not PRESERVED_CONTROL.search(table[identity]["text"])
+                ),
+                None,
+            )
+            if capability is not None:
+                take(heading, capability)
         candidates = qualified or (
             [] if heading in strict or required[heading] else available
         )
@@ -310,6 +378,29 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
             if len(result[heading]["statements"]) >= target:
                 break
             take(heading, identity)
+        if heading == "Objection response" and result[heading]["statements"]:
+            response = table[result[heading]["statements"][0]]
+            if re.search(
+                r"\b(?:that control|that decision|it stays)\b",
+                response["text"],
+                re.IGNORECASE,
+            ):
+                concern = max(
+                    (
+                        row["id"]
+                        for row in concerns
+                        if row["source_id"] == response["source_id"]
+                        and row["id"] < response["id"]
+                        and not COPY_INSTRUCTION.match(row["text"])
+                        and row["id"] not in used
+                    ),
+                    default=None,
+                )
+                if concern is not None:
+                    take(heading, concern)
+                    result[heading]["statements"].insert(
+                        0, result[heading]["statements"].pop()
+                    )
         if kind == "deck" and heading == "Next steps":
             result[heading]["statements"].sort(
                 key=lambda identity: "decision ask" not in table[identity]["roles"]
