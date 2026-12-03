@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from desk import Desk
 from evaluation import email_edit_count
+from followup_edit import edit_sources, grounded_sentences
 from vault import frontmatter
 
 
@@ -350,7 +351,7 @@ class Workflows(unittest.TestCase):
         self.assertTrue(body.startswith(b"PK"))
         self.assertFalse(self.desk.state()["outbox"])
 
-    def quality_email(self):
+    def quality_email(self, *, transcript=None):
         self.desk = Desk(self.root, writer_mode="auto")
         self.quality_source = {
             "source": "Meeting transcripts",
@@ -359,9 +360,12 @@ class Workflows(unittest.TestCase):
             "person": "Nadia Parks",
             "email": "nadia@maple.example",
             "title": "Warehouse checklist call",
-            "body": "Nadia: Thanks for explaining the checklist.\n"
-            "Alex: I'll send the warehouse checklist on Thursday.\n"
-            "Nadia: I'll return the signed order on Friday.",
+            "body": transcript
+            or (
+                "Nadia: Thanks for explaining the checklist.\n"
+                "Alex: I'll send the warehouse checklist on Thursday.\n"
+                "Nadia: I'll return the signed order on Friday."
+            ),
         }
         staged = self.desk.action("add_source", self.quality_source)
         account = staged["response"]["account"]
@@ -391,7 +395,7 @@ class Workflows(unittest.TestCase):
             item["span"]
             for record in state["source_records"]
             for item in record["spans"]
-            if item["text"].startswith("Alex: I'll send the warehouse checklist")
+            if "I'll send the warehouse checklist" in item["text"]
         )
         fields = payload["format"]["required"]
         if "points" in fields:
@@ -441,7 +445,7 @@ class Workflows(unittest.TestCase):
                                     item["span"]
                                     for record in state["source_records"]
                                     for item in record["spans"]
-                                    if item["text"].startswith("Nadia: I'll return")
+                                    if "I'll return the signed order" in item["text"]
                                 )
                                 if "return the signed order" in row["text"]
                                 else span
@@ -478,6 +482,121 @@ class Workflows(unittest.TestCase):
                 }
             )
         self.fail(f"Unexpected model instruction {instruction[:70]!r}")
+
+    def test_edited_followup_keeps_the_author_across_a_qualified_multiline_turn(self):
+        original = self.quality_email(
+            transcript=(
+                "Nadia (customer): Thanks for explaining the checklist. "
+                "Alex, account lead: The access review happened before the field managers could meet.\n"
+                "The question about public documents came after the private process discussion.\n"
+                "I'll send the warehouse checklist on Thursday. "
+                "Nadia (customer): I'll return the signed order on Friday."
+            )
+        )
+        copy = "Hi Nadia,\n\nI'll email the warehouse checklist on Thursday.\n\nThanks,\nAlex"
+        queued = self.review("edit", original, body=copy)["jobs"][0]
+        self.assertEqual(queued["stage"], "verifying")
+        with patch("harness.generate", side_effect=self.quality_response):
+            checked = self.drain()[0]
+        self.assertEqual((checked["stage"], checked["body"]), ("ready", copy))
+        self.desk.action("connection", {"online": True})
+        with patch(
+            "harness.generate", side_effect=AssertionError("Approve uses the receipt")
+        ):
+            approved = self.review("approve", checked, acknowledged=True)
+        gmail = next(
+            row for row in approved["outbox"] if row["destination"] == "Gmail drafts"
+        )
+        self.assertEqual(json.loads(gmail["payload"])["body"], copy)
+
+    def test_review_evidence_filters_organization_and_keeps_owners_separate(self):
+        records = [
+            {
+                "id": "maple-transcript",
+                "org": "Maple Finish",
+                "source": "Meeting transcripts",
+                "body": (
+                    "Alex (seller): We should talk about procurement before next week's meeting.\n"
+                    "I have already collected the supporting notes. "
+                    "Nadia, operations lead: I'll send the checklist on Tuesday at noon. "
+                    "Alex (seller): Both teams agreed to hold the planned review on Thursday."
+                ),
+            },
+            {
+                "id": "local-meeting-note",
+                "org": "maple finish",
+                "source": "HubSpot",
+                "body": "Alex agreed to email the pilot checklist on Tuesday at noon.",
+            },
+            {
+                "id": "unrelated-org",
+                "org": "Juniper",
+                "source": "Meeting transcripts",
+                "body": "Alex: I'll provide the unapproved commercial terms on Tuesday at noon.",
+            },
+        ]
+        (_, index), transcripts = edit_sources(records, "Maple Finish")
+        self.assertNotIn("unrelated-org", {row[0] for row in index.values()})
+        by_text = {
+            "nadia": next(
+                n for n, (_, t) in index.items() if "Nadia, operations lead:" in t
+            ),
+            "alex": next(
+                n for n, (_, t) in index.items() if "I have already collected" in t
+            ),
+            "both": next(n for n, (_, t) in index.items() if "Both teams" in t),
+            "note": next(
+                n
+                for n, (identity, _) in index.items()
+                if identity == "local-meeting-note"
+            ),
+        }
+        for claim, source in (
+            ("I'll send the checklist on Tuesday at noon.", "nadia"),
+            ("I'll hold the planned review on Thursday.", "both"),
+            ("We will send the checklist on Tuesday at noon.", "nadia"),
+        ):
+            with (
+                self.subTest(claim=claim),
+                self.assertRaisesRegex(ValueError, "unsupported commitment"),
+            ):
+                # Supply the other actor's exact turn and a separate unrelated Alex turn.
+                grounded_sentences(
+                    [claim],
+                    {1: [by_text[source], by_text["alex"]]},
+                    index,
+                    "Nadia Parks",
+                    transcripts,
+                )
+        with self.assertRaisesRegex(ValueError, "borrows tuesday"):
+            grounded_sentences(
+                ["I'll email the pilot checklist on Tuesday."],
+                {1: [by_text["nadia"], by_text["both"]]},
+                {
+                    **index,
+                    by_text["both"]: (
+                        "maple-transcript",
+                        "Alex (seller): I'll email the pilot checklist on Thursday.",
+                    ),
+                },
+                "Nadia Parks",
+                transcripts,
+            )
+        for claim, source in (
+            ("We will hold the planned review on Thursday.", "both"),
+            ("I'll email the pilot checklist on Tuesday at 12 PM.", "note"),
+            ("She will send the checklist on Tuesday at 12 p.m.", "nadia"),
+        ):
+            with self.subTest(claim=claim):
+                self.assertTrue(
+                    grounded_sentences(
+                        [claim],
+                        {1: [by_text[source]]},
+                        index,
+                        "Nadia Parks",
+                        transcripts,
+                    )[1]
+                )
 
     def test_reviewed_followup_preserves_safe_edit_and_approves_without_inference(self):
         original = self.quality_email()

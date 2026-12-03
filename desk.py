@@ -1410,15 +1410,17 @@ class Desk:
         data["trace"].append(
             {"stage": "edited follow-up verification", "model": f"ollama:{model}"}
         )
+        profile = self.profile(row, data)
         try:
             followup_edit.verify(
                 local_call,
-                self.profile(row, data)["person"],
+                profile["person"],
                 data,
                 self.harness.prompt(data),
                 min(budget.seconds, 60),
                 budget.tokens,
                 self.harness.voice(data)["max_sentence_words"],
+                organization=profile["org"],
             )
         except (OSError, ValueError, TypeError) as exc:
             raise NeedsJudgment(
