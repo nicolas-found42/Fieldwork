@@ -1,8 +1,10 @@
-"""Project simulated records, canonical entities, and human work into a Markdown vault."""
+"""Project source records, canonical entities, and human work into a Markdown vault."""
 
 import hashlib
 import json
 import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -12,8 +14,17 @@ from uuid import uuid4
 
 from scenarios import CASES
 from vault_index import SCHEMA as INDEX_SCHEMA
-from vault_index import search
-from vault_sources import FIXTURE_IDS, SOURCE_NAMES, SimulatedConnector, is_noise
+from vault_index import LocalEmbeddings, prepare_full_text, remove_index, search
+from vault_sources import (
+    FIXTURE_IDS,
+    SHARING_FIELDS,
+    SOURCE_NAMES,
+    RetryablePull,
+    SimulatedConnector,
+    is_noise,
+    mail_relevance,
+    sharing_fields,
+)
 
 FOLDERS = (
     "people",
@@ -57,6 +68,34 @@ SCHEMAS = (
         source text primary key, modified_at text not null, indexed_at text not null,
         record_id text not null, seconds real not null
     )""",
+    """create table if not exists vault_source_errors(
+        source text primary key, detail text not null
+    )""",
+    """create table if not exists vault_source_retry(
+        source text primary key, failures integer not null, retry_at real not null,
+        context text not null default ''
+    )""",
+    """create table if not exists vault_record_accounts(
+        identity text primary key, account text, org text
+    )""",
+    """create table if not exists vault_record_scope(
+        identity text not null, account text not null, primary key(identity, account)
+    )""",
+    """create table if not exists vault_record_revisions(
+        identity text primary key, revision integer not null
+    )""",
+    """create table if not exists vault_manual_accounts(
+        identity text primary key, title text not null
+    )""",
+    """create table if not exists vault_account_merges(
+        duplicate text primary key, survivor text not null
+    )""",
+    """create table if not exists vault_applied_pulls(
+        source text primary key, generation integer not null
+    )""",
+    """create table if not exists vault_source_scopes(
+        source text primary key, connection_id text
+    )""",
     INDEX_SCHEMA,
 )
 WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
@@ -69,6 +108,28 @@ SOURCE_FOLDERS = {
     "Local folders": "plans",
 }
 ACCOUNT_ID = re.compile(r"org-[a-z0-9-]+-[a-f0-9]{10}")
+PUBLIC_MAIL_DOMAINS = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "live.com",
+        "icloud.com",
+        "me.com",
+        "yahoo.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+    }
+)
+
+
+@dataclass(frozen=True)
+class SyncPlan:
+    policy: dict
+    pulls: tuple
+    online: bool = True
 
 
 def now():
@@ -115,14 +176,16 @@ def split_note(text):
     if text.startswith("---\n"):
         split_at = text.find("\n---\n", 4)
         if split_at != -1:
+            active_list = None
             for line in text[4:split_at].splitlines():
+                if active_list and re.match(r"^\s*-\s+", line):
+                    attrs[active_list].append(frontmatter_value(line.strip()[2:]))
+                    continue
                 key, colon, value = line.partition(":")
                 if colon and key.strip():
                     value = value.strip()
-                    try:
-                        attrs[key.strip()] = json.loads(value)
-                    except json.JSONDecodeError:
-                        attrs[key.strip()] = value.strip("'")
+                    active_list = key.strip() if not value else None
+                    attrs[key.strip()] = frontmatter_value(value) if value else []
             text = text[split_at + 5 :]
     text = text.strip()
     if text.startswith("# "):
@@ -131,19 +194,77 @@ def split_note(text):
     return attrs, "", text
 
 
+def frontmatter_value(value):
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        scalar = value.partition(" #")[0].strip()
+        if scalar.startswith("[") and scalar.endswith("]"):
+            return [
+                item.strip().strip("\"'")
+                for item in scalar[1:-1].split(",")
+                if item.strip()
+            ]
+        return scalar.strip("\"'")
+
+
 def normalized(text):
     return " ".join(re.findall(r"[^\W_]+", text.casefold()))
 
 
-def organization_id(org):
+def organization_id(org, domain="", *, fixtures=True):
     name = normalized(org)
     if not name:
         return None
-    for account, case in CASES.items():
-        if name == normalized(case["org"]):
-            return account
-    slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")[:32].rstrip("-") or "account"
-    return f"org-{slug}-{digest(name)[:10]}"
+    if fixtures:
+        for account, case in CASES.items():
+            if name == normalized(case["org"]):
+                return account
+    slug = (
+        re.sub(r"[^a-z0-9]+", "-", domain or name).strip("-")[:32].rstrip("-")
+        or "account"
+    )
+    return f"org-{slug}-{digest(domain or name)[:10]}"
+
+
+def email_domain(email):
+    _, separator, domain = email.casefold().strip().rpartition("@")
+    if separator and "." in domain and domain not in PUBLIC_MAIL_DOMAINS:
+        return domain
+    return ""
+
+
+def contacts_of(record):
+    listed = record.get("participants") or []
+    if not isinstance(listed, list):
+        listed = []
+    people = ([record] if record.get("person") or record.get("email") else []) + listed
+    seen = set()
+    for person in people:
+        if not isinstance(person, dict) or person.get("internal"):
+            continue
+        name = person.get("person") or person.get("name") or ""
+        email = person.get("email") or ""
+        if not isinstance(name, str) or not isinstance(email, str):
+            continue
+        email = email.casefold().strip()
+        org = person.get("org") or ""
+        domain = person.get("domain") or ""
+        handle = email or normalized(name)
+        if handle and handle not in seen:
+            seen.add(handle)
+            yield {
+                "person": name.strip() or email,
+                "email": email,
+                "org": org if isinstance(org, str) else "",
+                "domain": domain if isinstance(domain, str) else "",
+            }
+
+
+def survivor(identity, merges):
+    while identity in merges:
+        identity = merges[identity]
+    return identity
 
 
 def note_name(text):
@@ -168,6 +289,8 @@ def note_links(attrs, body):
 
 
 def note_account(record):
+    if "_resolved_account" in record:
+        return record["_resolved_account"]
     explicit = record.get("account")
     if isinstance(explicit, str) and (
         explicit in (*CASES, "all") or ACCOUNT_ID.fullmatch(explicit)
@@ -200,6 +323,19 @@ def in_retention(record, stamp, retention_days, clock):
     return (clock - modified).total_seconds() < retention_days * 86400
 
 
+def older_than(record, previous):
+    try:
+        current = datetime.fromisoformat(record.get("modified_at") or "")
+        saved = datetime.fromisoformat(previous.get("modified_at") or "")
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        if saved.tzinfo is None:
+            saved = saved.replace(tzinfo=UTC)
+        return current < saved
+    except ValueError:
+        return False
+
+
 def distinctions(previous, edited):
     """Keep changed human lines without reintroducing unchanged stale provider text."""
     original = previous.splitlines()
@@ -213,20 +349,58 @@ def distinctions(previous, edited):
     ).strip()
 
 
+def summary_order(item):
+    record, _ = item
+    if not record["id"].startswith("src-"):
+        return (record["id"] not in FIXTURE_IDS, 0, -record["version"], record["id"])
+    modified = record.get("modified_at")
+    try:
+        parsed = datetime.fromisoformat(modified) if modified else None
+        if parsed is not None and parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        recent = -parsed.timestamp() if parsed else 0
+    except ValueError:
+        recent = 0
+    primary = record["source"] in {
+        "HubSpot",
+        "Gmail",
+        "Meeting transcripts",
+        "Google Calendar",
+    }
+    return (not primary, recent, -record["version"], record["id"])
+
+
 class Vault:
-    def __init__(self, root, adapters=None):
+    def __init__(self, root, adapters=None, *, include_fixtures=None, embeddings=None):
         self.root = Path(root)
         for folder in FOLDERS:
             (self.root / folder).mkdir(parents=True, exist_ok=True)
-        self.adapters = (
-            list(adapters)
-            if adapters is not None
-            else [SimulatedConnector(name) for name in SOURCE_NAMES]
+        if adapters is None:
+            self.adapters = [SimulatedConnector(name) for name in SOURCE_NAMES]
+        elif isinstance(adapters, dict):
+            self.adapters = list(adapters.values())
+        else:
+            self.adapters = list(adapters)
+        self.include_fixtures = (
+            any(isinstance(adapter, SimulatedConnector) for adapter in self.adapters)
+            if include_fixtures is None
+            else include_fixtures
         )
+        self.embeddings = embeddings
+        if self.embeddings is None and not self.include_fixtures:
+            self.embeddings = LocalEmbeddings()
 
     def prepare(self, db):
         for schema in SCHEMAS:
             db.execute(schema)
+        if not any(
+            column[1] == "context"
+            for column in db.execute("pragma table_info(vault_source_retry)")
+        ):
+            db.execute(
+                "alter table vault_source_retry add context text not null default ''"
+            )
+        prepare_full_text(db)
 
     def _target(self, path):
         target = self.root / path
@@ -273,8 +447,14 @@ class Vault:
             "select 1 from vault_flags where key='seeded'"
         ).fetchone()
         if not initialized:
-            return self.sync(db, remote if online else dict.fromkeys(CASES, 0))
-        return self.sync(db, remote) if online else 0
+            return self.sync(
+                db, remote if online else dict.fromkeys(CASES, 0), online=online
+            )
+        if online or any(
+            getattr(adapter, "offline", False) for adapter in self.adapters
+        ):
+            return self.sync(db, remote, online=online)
+        return 0
 
     def _raw_rows(self, db):
         return [
@@ -289,7 +469,24 @@ class Vault:
                 "contacts": [{"person": case["person"], "email": case["email"]}],
             }
             for key, case in CASES.items()
+            if self.include_fixtures
         }
+        accounts.update(
+            (
+                identity,
+                {
+                    "org": title,
+                    "person": "",
+                    "email": "",
+                    "deal": "",
+                    "topic": title,
+                    "contacts": [],
+                },
+            )
+            for identity, title in db.execute(
+                "select identity,title from vault_manual_accounts"
+            )
+        )
         accounts.update(
             (key, json.loads(data))
             for key, data in db.execute("select identity,data from vault_accounts")
@@ -298,6 +495,12 @@ class Vault:
             tuple(row)
             for row in db.execute("select duplicate,survivor from vault_merges")
         )
+        account_merges = dict(
+            db.execute("select duplicate,survivor from vault_account_merges")
+        )
+        if resolved:
+            for duplicate in account_merges:
+                accounts.pop(duplicate, None)
         if resolved and merges:
             for account, case in accounts.items():
                 candidates = {}
@@ -308,11 +511,9 @@ class Vault:
                         for kind, identity, *_ in self._identities(record, {}, accounts)
                         if kind == "person"
                     )
-                    survivor = key
-                    while survivor in merges:
-                        survivor = merges[survivor]
-                    if survivor not in candidates or survivor == key:
-                        candidates[survivor] = contact
+                    canonical = survivor(key, merges)
+                    if canonical not in candidates or canonical == key:
+                        candidates[canonical] = contact
                 case["contacts"] = list(candidates.values())
                 if case["contacts"] and not any(
                     contact["email"] == case["email"]
@@ -321,6 +522,30 @@ class Vault:
                 ):
                     case.update(case["contacts"][0])
         return accounts
+
+    def ensure_account(self, db, label):
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 160:
+            raise ValueError("Enter an account name of up to 160 characters.")
+        if any(ord(char) < 32 for char in label):
+            raise ValueError("Enter a single-line account name.")
+        label = label.strip()
+        accounts = self.accounts(db)
+        if label in accounts:
+            return label
+        matching = [
+            key
+            for key, case in accounts.items()
+            if normalized(case["org"]) == normalized(label)
+        ]
+        if len(matching) > 1:
+            raise ValueError("Choose the matching account from the list.")
+        if matching:
+            return matching[0]
+        identity = organization_id(label, fixtures=self.include_fixtures)
+        if identity is None:
+            raise ValueError("Include a letter or number in the account name.")
+        db.execute("insert into vault_manual_accounts values (?,?)", (identity, label))
+        return identity
 
     def _save_account(self, db, record):
         account = note_account(record)
@@ -377,6 +602,8 @@ class Vault:
             "topic": case.get("topic") or record.get("deal") or record.get("org", ""),
             "contacts": contacts,
         }
+        if "_resolved_account" in record:
+            metadata["live"] = True
         if metadata != case:
             db.execute(
                 "insert or replace into vault_accounts values (?,?)",
@@ -489,7 +716,20 @@ class Vault:
         prior = previous["retention_days"]
         if prior is not None and (retention_days is None or retention_days > prior):
             # Re-enumerate previously filtered records at the next online sync.
+            cursors = self._cursors(db)
             db.execute("delete from vault_sync")
+            for adapter in self.adapters:
+                replay = getattr(adapter, "replay_cursor", None)
+                cursor, stamp = cursors[adapter.name]
+                if callable(replay) and stamp:
+                    db.execute(
+                        "insert into vault_sync values (?,?,?)",
+                        (
+                            adapter.name,
+                            json.dumps(replay(cursor), sort_keys=True),
+                            stamp,
+                        ),
+                    )
         write_file(
             self._target("_system/sync-policy.json"),
             json.dumps(policy, indent=2) + "\n",
@@ -499,9 +739,174 @@ class Vault:
 
     def _active_rows(self, db):
         enabled = set(self.policy(db)["enabled_sources"])
+        scopes = self._source_scopes()
         return [
-            (row, path) for row, path in self._raw_rows(db) if row["source"] in enabled
+            (row, path)
+            for row, path in self._raw_rows(db)
+            if row["source"] in enabled
+            and (self.include_fixtures or row["id"].startswith("src-"))
+            and self._in_scope(row, scopes)
         ]
+
+    def _source_scopes(self):
+        return {
+            adapter.name: adapter.epoch()
+            for adapter in self.adapters
+            if callable(getattr(adapter, "epoch", None))
+        }
+
+    @staticmethod
+    def _in_scope(record, scopes):
+        source = record["source"]
+        return source not in scopes or bool(
+            scopes[source] and record.get("source_connection_id") == scopes[source]
+        )
+
+    def _update_source_scopes(self, db, stamp):
+        scopes = self._source_scopes()
+        previous = dict(
+            db.execute("select source,connection_id from vault_source_scopes")
+        )
+        if scopes == previous:
+            return
+        db.execute("delete from vault_source_scopes")
+        db.executemany("insert into vault_source_scopes values (?,?)", scopes.items())
+        for source, epoch in scopes.items():
+            if previous.get(source) != epoch:
+                db.execute("delete from vault_source_errors where source=?", (source,))
+                db.execute("delete from vault_source_retry where source=?", (source,))
+        for record, path in self._raw_rows(db):
+            if not self._in_scope(record, scopes):
+                remove_index(db, record["id"])
+                remove_index(db, f"annotation:{record['id']}")
+                self._deactivate_note(db, path)
+        self._project_entities(db, stamp)
+
+    def _resolved_records(self, db, records):
+        """Link strong IDs first, then accept unambiguous names within an account."""
+        domains = defaultdict(set)
+        names = defaultdict(set)
+        account_labels = {}
+        email_accounts = defaultdict(set)
+        account_merges = dict(
+            db.execute("select duplicate,survivor from vault_account_merges")
+        )
+        existing = self.accounts(db, resolved=False)
+        manual = dict(db.execute("select identity,title from vault_manual_accounts"))
+        prior_names = {}
+        for identity, case in existing.items():
+            prior_names.setdefault(normalized(case["org"]), set()).add(identity)
+            account_labels[identity] = case["org"]
+        for record, _ in records:
+            org = record.get("org", "")
+            if not org or not record["id"].startswith("src-"):
+                continue
+            domain = record.get("domain", "").casefold().removeprefix("www.")
+            domain = domain or email_domain(record.get("email", ""))
+            if domain:
+                names[normalized(org)].add(domain)
+                domains[domain].add(org)
+
+        def label_for(domain):
+            choices = domains.get(domain)
+            if not choices:
+                return domain
+            return min(choices, key=lambda title: (-len(title), title.casefold()))
+
+        def explicit_account(record):
+            org = record.get("org", "")
+            domain = record.get("domain", "").casefold().removeprefix("www.")
+            domain = domain or email_domain(record.get("email", ""))
+            if not domain and org and len(names[normalized(org)]) == 1:
+                domain = next(iter(names[normalized(org)]))
+            if domain:
+                org = label_for(domain) if domains.get(domain) or not org else org
+            if org and not domain and len(names[normalized(org)]) > 1:
+                # A name alone cannot choose between unrelated companies with that name.
+                return None, org
+            account = organization_id(org, domain, fixtures=False)
+            labels = prior_names.get(normalized(org), set())
+            if len(labels) == 1:
+                (saved,) = labels
+                if saved in manual or (
+                    domain and saved == organization_id(org, fixtures=False)
+                ):
+                    account = saved
+            account = survivor(account, account_merges)
+            if account in existing and account in account_merges.values():
+                org = existing[account]["org"]
+            return account, org
+
+        explicit = {}
+        for record, _ in records:
+            if not record["id"].startswith("src-"):
+                continue
+            if record.get("org") or record.get("domain"):
+                account, org = explicit_account(record)
+                if not account:
+                    continue
+                explicit[record["id"]] = (account, org)
+                account_labels.setdefault(account, org)
+                prior_names.setdefault(normalized(org), set()).add(account)
+                email = record.get("email", "").casefold()
+                if email:
+                    email_accounts[email].add(account)
+
+        resolved = []
+        for record, path in records:
+            if not record["id"].startswith("src-"):
+                resolved.append((record, path))
+                continue
+            people = list(contacts_of(record))
+            candidates = {}
+            affiliations = {}
+            for contact in people:
+                email = contact["email"]
+                known = email_accounts.get(email, ())
+                if len(known) == 1:
+                    account = next(iter(known))
+                    candidates[account] = account_labels[account]
+                else:
+                    account, org = explicit_account(contact)
+                    if account:
+                        candidates[account] = org
+                if account:
+                    affiliations[contact["email"] or contact["person"]] = account
+            associations = dict(candidates)
+            choice = explicit.get(record["id"])
+            if not choice and len(candidates) == 1:
+                choice = next(iter(candidates.items()))
+            if not choice and not candidates and record["source"] == "Local folders":
+                possible = set()
+                title = " " + normalized(record["title"]) + " "
+                body_refs = {
+                    normalized(link.split("|", 1)[0].split("/")[-1])
+                    for link in WIKILINK.findall(record["body"])
+                }
+                for name, identities in prior_names.items():
+                    if name and (name in body_refs or f" {name} " in title):
+                        possible.update(
+                            survivor(key, account_merges) for key in identities
+                        )
+                if len(possible) == 1:
+                    only = next(iter(possible))
+                    choice = only, account_labels[only]
+            account, org = choice or (None, record.get("org", ""))
+            if account:
+                associations[account] = org
+            resolved.append(
+                (
+                    dict(
+                        record,
+                        _resolved_account=account,
+                        _related_accounts=associations,
+                        _affiliations=affiliations,
+                        org=org,
+                    ),
+                    path,
+                )
+            )
+        return resolved
 
     def _deactivate_note(self, db, path):
         current = self._read(path)
@@ -527,10 +932,7 @@ class Vault:
             stamp = stamps.get(record["id"], clock.isoformat())
             if in_retention(record, stamp, retention_days, clock):
                 continue
-            self._deactivate_note(db, path)
-            db.execute("delete from records where id=?", (record["id"],))
-            db.execute("delete from vault_raw_notes where identity=?", (record["id"],))
-            db.execute("delete from vault_index where identity=?", (record["id"],))
+            self._remove_record(db, record["id"], path)
             changed = True
         return changed
 
@@ -541,7 +943,14 @@ class Vault:
                 "select source,cursor,stamp from vault_sync"
             )
         }
-        legacy = self._raw_rows(db)
+        legacy = (
+            self._raw_rows(db)
+            if any(
+                adapter.name not in stored and getattr(adapter, "simulated", True)
+                for adapter in self.adapters
+            )
+            else ()
+        )
         return {
             adapter.name: stored.get(adapter.name)
             or (
@@ -549,23 +958,258 @@ class Vault:
                     r["id"]: r["version"]
                     for r, _ in legacy
                     if r["source"] == adapter.name
-                },
+                }
+                if getattr(adapter, "simulated", True)
+                else {},
                 None,
             )
             for adapter in self.adapters
         }
 
-    def sync(self, db, remote):
+    def _remove_record(self, db, identity, path):
+        self._deactivate_note(db, path)
+        db.execute("delete from records where id=?", (identity,))
+        db.execute("delete from vault_raw_notes where identity=?", (identity,))
+        db.execute("delete from vault_record_accounts where identity=?", (identity,))
+        db.execute("delete from vault_record_scope where identity=?", (identity,))
+        remove_index(db, identity)
+        remove_index(db, f"annotation:{identity}")
+
+    def _record_change(self, db, adapter, incoming, stamp, policy, clock, epoch, moves):
+        live = getattr(adapter, "simulated", True) is False
+        record = dict(incoming)
+        if live:
+            provider_id = record.get("source_id")
+            if (
+                not isinstance(provider_id, str)
+                or not provider_id
+                or len(provider_id) > 2048
+            ):
+                raise ValueError("A connector returned an invalid provider ID.")
+            connection_id = record.get("source_connection_id") or ""
+            if not isinstance(connection_id, str):
+                raise ValueError("A connector returned an invalid connection identity.")
+            if (
+                callable(getattr(adapter, "epoch", None))
+                and not record.get("deleted")
+                and (not epoch or connection_id != epoch)
+            ):
+                raise ValueError(
+                    "A connector returned a record from another connection."
+                )
+            key = (
+                (adapter.name, connection_id, provider_id)
+                if connection_id
+                else (adapter.name, provider_id)
+            )
+            identity = "src-" + digest("\0".join(key))[:24]
+            record.update(id=identity, source=adapter.name)
+        else:
+            identity = record["id"]
+        stored = db.execute(
+            "select path,data from records where id=?", (identity,)
+        ).fetchone()
+        if record.get("deleted") is True:
+            return 0, (identity, stored[0]) if stored else None, None
+        self._validate_record(record)
+        previous = json.loads(stored[1]) if stored else {}
+        if live and epoch and older_than(record, previous):
+            return 0, None, None
+        if is_noise(record) or not in_retention(
+            record, stamp, policy["retention_days"], clock
+        ):
+            return 0, (identity, stored[0]) if stored else None, None
+        if live:
+            version = previous.pop("version", 0)
+            revision = db.execute(
+                "select revision from vault_record_revisions where identity=?",
+                (identity,),
+            ).fetchone()
+            if revision:
+                version = max(version, revision[0])
+            if record.get("modified_at") and not record.get("historical_snapshot"):
+                record["modification_observed"] = True
+            record["url"] = record.get("url") or "local://provider/" + identity
+            if record["source"] == "Gmail":
+                record["relevance"] = mail_relevance(record)
+            if record == previous:
+                return 0, None, None
+            record["version"] = version + 1
+            db.execute(
+                "insert or replace into vault_record_revisions values (?,?)",
+                (identity, version + 1),
+            )
+        path = f"{record['folder']}/{identity}.md"
+        db.execute(
+            "insert or replace into records values (?,?,?,?)",
+            (identity, record["version"], path, json.dumps(record)),
+        )
+        if stored and stored[0] != path:
+            moves.setdefault(identity, set()).add(stored[0])
+        return 1, None, record if record.get("modification_observed") is True else None
+
+    @staticmethod
+    def _validate_record(record):
+        if record["folder"] not in ROUTABLE_FOLDERS or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_-]*", record["id"]
+        ):
+            raise ValueError("A connector returned an invalid vault record path.")
+        for field in ("source", "title", "body"):
+            if not isinstance(record[field], str):
+                raise TypeError(f"A connector returned an invalid {field}.")
+        if not record["title"].strip():
+            raise ValueError("A connector returned an empty title.")
+        for field in (
+            "org",
+            "person",
+            "email",
+            "deal",
+            "org_id",
+            "deal_id",
+            "domain",
+            "url",
+            "modified_at",
+        ):
+            if record.get(field) is None:
+                record.pop(field, None)
+            elif not isinstance(record[field], str):
+                raise ValueError(f"A connector returned an invalid {field}.")
+        if any(ord(char) < 32 for char in record["title"]):
+            record["title"] = " ".join(record["title"].split())
+        access = sharing_fields(record)
+        for field in SHARING_FIELDS:
+            record.pop(field, None)
+        record.update(access)
+
+    def plan_sync(self, db, online=True):
         self.prepare(db)
+        self._update_source_scopes(db, now())
         cursors = self._cursors(db)
+        policy = self.policy(db)
+        generations = dict(
+            db.execute("select source,generation from vault_applied_pulls")
+        )
+        scopes = self._source_scopes()
+        waiting = dict(
+            db.execute(
+                "select source,context from vault_source_retry where retry_at > ?",
+                (datetime.now(UTC).timestamp(),),
+            )
+        )
+        for name, context in waiting.copy().items():
+            adapter = next((item for item in self.adapters if item.name == name), None)
+            if adapter is not None and self._retry_context(adapter) != context:
+                self._clear_sync_failure(db, name)
+                del waiting[name]
+        pulls = tuple(
+            (
+                adapter,
+                *cursors[adapter.name],
+                generations.get(adapter.name, 0),
+                scopes.get(adapter.name),
+            )
+            for adapter in self.adapters
+            if adapter.name in policy["enabled_sources"]
+            and adapter.name not in waiting
+            and (
+                online
+                or getattr(adapter, "simulated", True)
+                or self._offline_pending(adapter, cursors[adapter.name][0])
+            )
+        )
+        return SyncPlan(policy, pulls, online)
+
+    @staticmethod
+    def _offline_pending(adapter, cursor):
+        if not getattr(adapter, "offline", False):
+            return False
+        pending = getattr(adapter, "offline_pending", None)
+        return pending(cursor) if callable(pending) else True
+
+    def fetch_sync(self, plan, remote):
+        results = {}
+        for adapter, cursor, _, _, _ in plan.pulls:
+            try:
+                status = getattr(adapter, "status", None)
+                offline_pull = getattr(adapter, "pull_offline", None)
+                if (
+                    not getattr(adapter, "simulated", True)
+                    and callable(status)
+                    and (
+                        not getattr(adapter, "offline", False) or callable(offline_pull)
+                    )
+                    and status() != "connected"
+                ):
+                    results[adapter.name] = None
+                elif not plan.online and callable(offline_pull):
+                    results[adapter.name] = offline_pull(cursor)
+                else:
+                    results[adapter.name] = adapter.pull(remote, cursor)
+            except Exception as exc:
+                if getattr(adapter, "simulated", True):
+                    raise
+                # Provider and transport exceptions can contain credentials and URLs.
+                classify = getattr(adapter, "failure", None)
+                detail = "Sync failed. The previous cursor and cached notes were kept."
+                results[adapter.name] = (
+                    (classify(exc) or RetryablePull(detail))
+                    if callable(classify)
+                    else detail
+                )
+        return results
+
+    def sync(self, db, remote, *, online=True):
+        plan = self.plan_sync(db, online)
+        return self.apply_sync(db, plan, self.fetch_sync(plan, remote))
+
+    @staticmethod
+    def _retry_context(adapter):
+        context = getattr(adapter, "retry_context", None)
+        return context() if callable(context) else ""
+
+    def _save_sync_failure(self, db, adapter, failure, clock):
+        source = adapter.name
+        context = self._retry_context(adapter)
+        previous = db.execute(
+            "select failures from vault_source_retry where source=? and context=?",
+            (source, context),
+        ).fetchone()
+        failures = min((previous[0] if previous else 0) + 1, 7)
+        delay = max(failure.delay, min(30 * 2 ** (failures - 1), 900))
+        db.execute(
+            "insert or replace into vault_source_retry values (?,?,?,?)",
+            (source, failures, clock.timestamp() + delay, context),
+        )
+        Vault._save_sync_error(db, source, failure.detail)
+
+    @staticmethod
+    def _save_sync_error(db, source, detail):
+        db.execute(
+            "insert or replace into vault_source_errors values (?,?)",
+            (source, detail),
+        )
+
+    @staticmethod
+    def _clear_sync_failure(db, source):
+        db.execute("delete from vault_source_errors where source=?", (source,))
+        db.execute("delete from vault_source_retry where source=?", (source,))
+
+    def apply_sync(self, db, plan, results):
         initialized = db.execute(
             "select 1 from vault_flags where key='seeded'"
         ).fetchone()
         clock = datetime.now(UTC)
         stamp = clock.isoformat(timespec="seconds")
+        self._update_source_scopes(db, stamp)
         policy = self.policy(db)
+        if plan.policy != policy:
+            return 0
+        saved = self._cursors(db)
+        applied = dict(db.execute("select source,generation from vault_applied_pulls"))
+        active_scopes = self._source_scopes()
         count = 0
-        dirty = False
+        cursor_changed = False
+        projection_needed = not initialized
         observed_changes = []
         if not initialized:
             for record, path in self._raw_rows(db):
@@ -583,55 +1227,119 @@ class Vault:
                         "insert or ignore into vault_projection values (?,?)",
                         (path, base),
                     )
-        for adapter in self.adapters:
-            if adapter.name not in policy["enabled_sources"]:
+        for adapter, cursor, last_sync, generation, epoch in plan.pulls:
+            name = adapter.name
+            live = getattr(adapter, "simulated", True) is False
+            if (
+                name not in results
+                or applied.get(name, 0) != generation
+                or saved[name] != (cursor, last_sync)
+                or active_scopes.get(name) != epoch
+            ):
                 continue
-            cursor, last_sync = cursors[adapter.name]
-            pulled = adapter.pull(remote, cursor)
-            if not last_sync or pulled.cursor != cursor:
-                db.execute(
-                    "insert or replace into vault_sync values (?,?,?)",
-                    (adapter.name, json.dumps(pulled.cursor, sort_keys=True), stamp),
-                )
-                dirty = True
-            for record in pulled.changes:
-                if is_noise(record) or not in_retention(
-                    record, stamp, policy["retention_days"], clock
-                ):
-                    continue
-                folder, identity = record["folder"], record["id"]
-                if folder not in ROUTABLE_FOLDERS or not re.fullmatch(
-                    r"[A-Za-z0-9][A-Za-z0-9_-]*", identity
-                ):
-                    raise ValueError(
-                        "A connector returned an invalid vault record path."
+            pulled = results[name]
+            db.execute(
+                "insert or replace into vault_applied_pulls values (?,?)",
+                (name, generation + 1),
+            )
+            if pulled is None:
+                self._clear_sync_failure(db, name)
+                continue
+            if isinstance(pulled, RetryablePull):
+                self._save_sync_failure(db, adapter, pulled, clock)
+                continue
+            if isinstance(pulled, str):
+                self._save_sync_error(db, name, pulled)
+                continue
+            db.execute("savepoint pull_source")
+            try:
+                synchronized = not last_sync or pulled.cursor != cursor
+                if synchronized:
+                    db.execute(
+                        "insert or replace into vault_sync values (?,?,?)",
+                        (
+                            adapter.name,
+                            json.dumps(pulled.cursor, sort_keys=True),
+                            stamp,
+                        ),
                     )
-                path = f"{folder}/{identity}.md"
-                db.execute(
-                    "insert or replace into records values (?,?,?,?)",
-                    (identity, record["version"], path, json.dumps(record)),
+                changed = 0
+                removed = {}
+                moves = {}
+                observed = []
+                for incoming in pulled.changes:
+                    increment, deletion, sample = self._record_change(
+                        db, adapter, incoming, stamp, policy, clock, epoch, moves
+                    )
+                    changed += increment
+                    if deletion:
+                        # A later upsert for the same ID can follow in the same feed.
+                        identity, path = deletion
+                        db.execute("delete from records where id=?", (identity,))
+                        removed[identity] = path
+                    if sample:
+                        observed.append(sample)
+                for identity, paths in moves.items():
+                    destination = db.execute(
+                        "select path from records where id=?", (identity,)
+                    ).fetchone()
+                    keep = destination[0] if destination else None
+                    for path in paths - {keep}:
+                        self._deactivate_note(db, path)
+                deleted = 0
+                for identity, path in removed.items():
+                    destination = db.execute(
+                        "select path from records where id=?", (identity,)
+                    ).fetchone()
+                    if not destination:
+                        self._remove_record(db, identity, path)
+                        deleted += 1
+                    elif destination[0] != path:
+                        self._deactivate_note(db, path)
+                if pulled.retry:
+                    self._save_sync_failure(db, adapter, pulled.retry, clock)
+                else:
+                    self._clear_sync_failure(db, name)
+                db.execute("release pull_source")
+            except Exception:
+                db.execute("rollback to pull_source")
+                db.execute("release pull_source")
+                if not live:
+                    raise
+                # Provider and transport exceptions can contain credentials and URLs.
+                self._save_sync_error(
+                    db,
+                    name,
+                    "Sync failed. The previous cursor and cached notes were kept.",
                 )
-                self._save_account(db, record)
-                if record.get("modification_observed") is True:
-                    observed_changes.append(record)
-                count += 1
-        # Remove stale pre-filtered demo mail from the index without discarding a human edit.
-        for record, path in self._raw_rows(db):
-            if is_noise(record):
-                old = self._read(path)
-                prior = db.execute(
-                    "select hash from projection where path=?", (path,)
-                ).fetchone()
-                if old is not None and prior and digest(old) == prior[0]:
-                    destination = self._target(Path("_system/filtered") / path)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    self._target(path).replace(destination)
-                db.execute("delete from records where id=?", (record["id"],))
-                dirty = True
+                continue
+            cursor_changed |= synchronized
+            projection_needed |= bool(changed or deleted)
+            count += changed + deleted
+            observed_changes.extend(observed)
+        # New records are filtered on ingest. Clean up legacy rows once.
+        legacy_filter = "mail-noise-filter-v1"
+        if not db.execute(
+            "select 1 from vault_flags where key=?", (legacy_filter,)
+        ).fetchone():
+            for record, path in self._raw_rows(db):
+                if is_noise(record):
+                    old = self._read(path)
+                    prior = db.execute(
+                        "select hash from projection where path=?", (path,)
+                    ).fetchone()
+                    if old is not None and prior and digest(old) == prior[0]:
+                        destination = self._target(Path("_system/filtered") / path)
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        self._target(path).replace(destination)
+                    self._remove_record(db, record["id"], path)
+                    projection_needed = True
+            db.execute("insert into vault_flags values (?)", (legacy_filter,))
         expired = self._purge_expired(db, policy["retention_days"])
-        if dirty or count or expired:
+        if projection_needed or expired:
             self._project_entities(db, stamp)
             self._sample_freshness(db, observed_changes)
+        if cursor_changed:
             stored = {
                 name: json.loads(cursor)
                 for name, cursor in db.execute(
@@ -674,6 +1382,45 @@ class Vault:
                 ),
             )
 
+    def has_backlog(self, db):
+        """Check whether any healthy cloud source has ready continuation work."""
+        enabled = set(self.policy(db)["enabled_sources"])
+        failed = {
+            source for (source,) in db.execute("select source from vault_source_errors")
+        }
+        for adapter in self.adapters:
+            catching_up = getattr(adapter, "catching_up", None)
+            if (
+                adapter.name not in enabled
+                or adapter.name in failed
+                or not callable(catching_up)
+            ):
+                continue
+            status = db.execute(
+                "select json_extract(cursor,'$.cloud_version','$.epoch','$.scope','$.backlog') "
+                "from vault_sync where source=?",
+                (adapter.name,),
+            ).fetchone()
+            snapshot = {}
+            if status:
+                version, epoch, scope, backlog = json.loads(status[0])
+                if backlog is None and version == 1:
+                    # Older cursors stored the continuation markers inside state.
+                    row = db.execute(
+                        "select cursor from vault_sync where source=?", (adapter.name,)
+                    ).fetchone()
+                    snapshot = json.loads(row[0])
+                else:
+                    snapshot = {
+                        "cloud_version": version,
+                        "epoch": epoch,
+                        "scope": scope,
+                        "backlog": backlog,
+                    }
+            if catching_up(snapshot):
+                return True
+        return False
+
     def sources(self, db):
         enabled = set(self.policy(db)["enabled_sources"])
         totals = {}
@@ -685,23 +1432,57 @@ class Vault:
         }
         for record, _ in self._active_rows(db):
             totals[record["source"]] = totals.get(record["source"], 0) + 1
-        return [
-            {
-                "name": name,
-                "cursor": cursor,
-                "count": totals.get(name, 0),
-                "last_sync": last_sync,
-                "status": "simulated" if name in enabled else "paused",
-                "freshness_seconds": samples.get(name, (None, None))[0],
-                "freshness_measured_at": samples.get(name, (None, None))[1],
-            }
-            for name, (cursor, last_sync) in self._cursors(db).items()
-        ]
+        errors = dict(db.execute("select source,detail from vault_source_errors"))
+        retries = dict(db.execute("select source,retry_at from vault_source_retry"))
+        cursors = self._cursors(db)
+        rows = []
+        for adapter in self.adapters:
+            name = adapter.name
+            cursor, last_sync = cursors[name]
+            status = getattr(adapter, "status", None)
+            catching_up = getattr(adapter, "catching_up", None)
+            if name not in enabled:
+                state = "paused"
+            elif name in errors:
+                state = "error"
+            elif getattr(adapter, "simulated", True):
+                state = "simulated"
+            else:
+                state = status() if callable(status) else "connected"
+            rows.append(
+                {
+                    "name": name,
+                    "cursor": cursor,
+                    "count": totals.get(name, 0),
+                    "last_sync": last_sync,
+                    "status": state,
+                    "catching_up": state == "connected"
+                    and callable(catching_up)
+                    and catching_up(cursor),
+                    "freshness_seconds": samples.get(name, (None, None))[0],
+                    "freshness_measured_at": samples.get(name, (None, None))[1],
+                }
+            )
+            if name == "Local folders" and cursor.get("skipped_count"):
+                rows[-1]["skipped_count"] = cursor["skipped_count"]
+                rows[-1]["skipped_detail"] = (
+                    "Some files exceed 32 MB, have no extractable text, or could not be read. Check file permissions and local PDF tools."
+                )
+            if name in errors and state == "error":
+                rows[-1]["detail"] = errors[name]
+                if name in retries:
+                    rows[-1]["retry_at"] = datetime.fromtimestamp(
+                        retries[name], UTC
+                    ).isoformat(timespec="seconds")
+        return rows
 
-    def _identities(self, record, merges, accounts):
+    def _identities(self, record, merges, accounts, directory=None):
         account = note_account(record)
         case = accounts.get(account, {})
         org = record.get("org", "")
+        if "_resolved_account" in record or case.get("live"):
+            yield from self._live_identities(record, merges, account, directory or {})
+            return
         person = record.get("person", "")
         deal = record.get("deal") or case.get("deal", "")
         email = record.get("email", "").casefold().strip()
@@ -745,30 +1526,130 @@ class Vault:
                     identity += "-entity"
             else:
                 identity = f"{kind}-{digest(kind + ':' + key)[:14]}"
-            original = identity
-            while identity in merges:
-                identity = merges[identity]
-            yield kind, identity, canonical or label, label, original != identity
+            selected = survivor(identity, merges)
+            yield kind, selected, canonical or label, label, identity != selected
+
+    @staticmethod
+    def _live_identities(record, merges, account, directory):
+        org = record.get("org", "")
+        entities = []
+        orgs = record.get("_related_accounts") or (
+            {account: org} if account and org else {}
+        )
+        entities.extend(("org", key, name) for key, name in orgs.items())
+        for contact in contacts_of(record):
+            name, email = contact["person"], contact["email"]
+            aliases = directory.get((account, normalized(name)), ())
+            if not email and len(aliases) == 1:
+                email = next(iter(aliases))
+            key = email or f"{account or record.get('id')}:{normalized(name)}"
+            entities.append(("person", key, name))
+        deal = record.get("deal", "")
+        if deal:
+            match = directory.get((account, "deal", normalized(deal)), ())
+            key = record.get("deal_id")
+            if not key and len(match) == 1:
+                key = next(iter(match))
+            key = f"{account or record.get('id')}:{key or normalized(deal)}"
+            entities.append(("deal", key, deal))
+        for kind, key, title in entities:
+            identity = f"{kind}-{digest(kind + ':' + key)[:14]}"
+            current = survivor(identity, merges)
+            yield kind, current, title, title, current != identity
 
     def _project_entities(self, db, stamp):
-        raw = self._active_rows(db)
+        raw = self._resolved_records(db, self._active_rows(db))
         enabled = set(self.policy(db)["enabled_sources"])
         for record, path in self._raw_rows(db):
-            if record["source"] not in enabled:
+            if record["source"] not in enabled or (
+                not self.include_fixtures and not record["id"].startswith("src-")
+            ):
                 self._deactivate_note(db, path)
+                remove_index(db, record["id"])
+                remove_index(db, f"annotation:{record['id']}")
         merge_map = dict(
             tuple(row)
             for row in db.execute("select duplicate,survivor from vault_merges")
         )
         previous = {row["id"]: row for row in self.entities(db)}
+        db.execute("delete from vault_record_accounts")
+        db.execute("delete from vault_record_scope")
+        db.execute("delete from vault_accounts")
+        people_by_name = defaultdict(set)
+        for record, _ in raw:
+            account = note_account(record)
+            db.execute(
+                "insert into vault_record_accounts values (?,?,?)",
+                (record["id"], account, record.get("org", "")),
+            )
+            if "_resolved_account" not in record:
+                self._save_account(db, record)
+                continue
+            db.executemany(
+                "insert into vault_record_scope values (?,?)",
+                [(record["id"], related) for related in record["_related_accounts"]],
+            )
+            if record.get("deal_id") and record.get("deal"):
+                people_by_name[(account, "deal", normalized(record["deal"]))].add(
+                    record["deal_id"]
+                )
+            for key, name in record["_related_accounts"].items():
+                self._save_account(
+                    db,
+                    dict(
+                        record,
+                        _resolved_account=key,
+                        org=name,
+                        person="",
+                        email="",
+                        deal=record.get("deal", "") if key == account else "",
+                    ),
+                )
+            for contact in contacts_of(record):
+                affiliated = record["_affiliations"].get(
+                    contact["email"] or contact["person"], account
+                )
+                if contact["email"]:
+                    for key in {account, affiliated}:
+                        people_by_name[(key, normalized(contact["person"]))].add(
+                            contact["email"]
+                        )
+                self._save_account(
+                    db,
+                    dict(
+                        record,
+                        _resolved_account=affiliated,
+                        org=record["_related_accounts"].get(affiliated, record["org"]),
+                        person=contact["person"],
+                        email=contact["email"],
+                        deal=record.get("deal", "") if affiliated == account else "",
+                    ),
+                )
         accounts = self.accounts(db, resolved=False)
         groups = {}
         record_links = {}
+        emails_by_entity = defaultdict(set)
         for record, path in raw:
-            related = []
+            related = set()
+            if "_resolved_account" in record:
+                for contact in contacts_of(record):
+                    email = contact["email"]
+                    if email:
+                        original = f"person-{digest('person:' + email)[:14]}"
+                        emails_by_entity[survivor(original, merge_map)].add(email)
             for kind, identity, title, alias, redirected in self._identities(
-                record, merge_map, accounts
+                record, merge_map, accounts, people_by_name
             ):
+                account = note_account(record)
+                if kind == "org":
+                    account = next(
+                        (
+                            key
+                            for key, name in record.get("_related_accounts", {}).items()
+                            if title == name
+                        ),
+                        account,
+                    )
                 group = groups.setdefault(
                     identity,
                     {
@@ -776,18 +1657,33 @@ class Vault:
                         "kind": kind,
                         "title": title,
                         "folder": ENTITY_FOLDERS[kind],
-                        "account": note_account(record),
+                        "account": account,
+                        "accounts": set(),
                         "records": [],
                         "aliases": set(),
                     },
                 )
                 if not redirected:
-                    group["title"] = previous.get(identity, group)["title"]
+                    existing_title = previous.get(identity, group)["title"]
+                    if group.get("redirected", True) or (
+                        "@" in existing_title and "@" not in title
+                    ):
+                        group["title"] = title
+                    else:
+                        group["title"] = existing_title
+                    group["redirected"] = False
                 group["aliases"].add(alias)
-                group["records"].append((record, path))
-                related.append(identity)
+                if account:
+                    group["accounts"].add(account)
+                group["accounts"].update(record.get("_related_accounts", ()))
+                if identity not in related:
+                    group["records"].append((record, path))
+                related.add(identity)
             record_links[record["id"]] = related
 
+        titles = Counter(
+            (group["kind"], normalized(group["title"])) for group in groups.values()
+        )
         entities = {}
         for identity, group in groups.items():
             title = group["title"]
@@ -795,22 +1691,25 @@ class Vault:
             subpath = note_name(title)
             if identity.startswith(group["kind"] + "-"):
                 subpath += " " + identity.rsplit("-", 1)[-1][:6]
-            path = f"{folder}/{subpath}.md"
-            account = group["account"]
-            case = accounts.get(account, {})
-            canonical_sources = sorted(
-                group["records"],
-                key=lambda item: (
-                    item[0]["id"] not in FIXTURE_IDS,
-                    -item[0]["version"],
-                    item[0]["id"],
-                ),
+            path = (
+                previous.get(identity, {}).get("note_path") or f"{folder}/{subpath}.md"
             )
+            account = group["account"]
+            if group["accounts"] and not account:
+                account = min(group["accounts"])
+            case = accounts.get(account, {})
+            canonical_sources = sorted(group["records"], key=summary_order)
             brief = []
             for record, source_path in canonical_sources[:5]:
                 sentence = " ".join(record["body"].split())
-                sentence = re.split(r"(?<=[.!?])\s+", sentence, maxsplit=1)[0][:240]
-                brief.append(f"- {sentence} {wiki(source_path)}")
+                sentence = re.split(r"(?<=[.!?])\s+", sentence, maxsplit=2)
+                excerpt = (
+                    sentence[0]
+                    if not record["id"].startswith("src-")
+                    else " ".join(sentence[:2])
+                )
+                if excerpt:
+                    brief.append(f"- {excerpt[:360]} {wiki(source_path)}")
             summary = "\n".join(brief)
             related = sorted(
                 {wiki(source_path) for _, source_path in canonical_sources}
@@ -831,13 +1730,21 @@ class Vault:
                 "person": title
                 if group["kind"] == "person"
                 else case.get("person", ""),
-                "email": case.get("email", ""),
+                "email": (
+                    min(emails_by_entity[identity])
+                    if group["kind"] == "person" and emails_by_entity[identity]
+                    else case.get("email", "")
+                ),
                 "links": related,
                 "aliases": sorted(group["aliases"] - {title}),
                 "record_count": len(canonical_sources),
                 "url": "local://entity/" + identity,
                 "version": 1,
             }
+            if len(group["accounts"]) > 1:
+                row["accounts"] = sorted(group["accounts"])
+            if titles[(group["kind"], normalized(title))] > 1:
+                row["identity_review"] = "Several entities share this name."
             if old:
                 revised = dict(old, last_synced=None, version=1) != dict(
                     row, last_synced=None
@@ -855,6 +1762,12 @@ class Vault:
                 links=related,
                 aliases=row["aliases"],
                 account=account,
+                **({"related_accounts": row["accounts"]} if "accounts" in row else {}),
+                **(
+                    {"identity_review": row["identity_review"]}
+                    if "identity_review" in row
+                    else {}
+                ),
             )
             self.project(db, path, f"{metadata}# {title}\n\n{summary}\n")
             db.execute(
@@ -864,7 +1777,7 @@ class Vault:
 
         for identity in previous.keys() - entities.keys():
             old = previous[identity]
-            replacement = entities.get(merge_map.get(identity))
+            replacement = entities.get(survivor(identity, merge_map))
             if replacement:
                 link = wiki(replacement["note_path"])
                 meta = frontmatter(
@@ -883,7 +1796,7 @@ class Vault:
             else:
                 self._deactivate_note(db, old["note_path"])
             db.execute("delete from vault_entities where identity=?", (identity,))
-            db.execute("delete from vault_index where identity=?", (identity,))
+            remove_index(db, identity)
         for record, path in raw:
             previous_source = db.execute(
                 "select version,stamp from vault_raw_notes where identity=?",
@@ -906,7 +1819,13 @@ class Vault:
                     }
                 ),
                 account=note_account(record),
+                **(
+                    {"related_accounts": sorted(record["_related_accounts"])}
+                    if len(record.get("_related_accounts", ())) > 1
+                    else {}
+                ),
                 version=record["version"],
+                **sharing_fields(record),
             )
             markdown = f"{metadata}# {record['title']}\n\n{record['body']}\n"
             db.execute(
@@ -923,6 +1842,7 @@ class Vault:
             )
             if (row := json.loads(data))["account"] in (account, "all")
             or account is None
+            or account in row.get("accounts", ())
         ]
 
     def merge(self, db, kind, primary, duplicate):
@@ -942,8 +1862,19 @@ class Vault:
             first["account"]
             and second["account"]
             and first["account"] != second["account"]
+            and kind == "deal"
         ):
             raise ValueError("Review entity merges within one account.")
+        if (
+            kind == "org"
+            and first["account"]
+            and second["account"]
+            and first["account"] != second["account"]
+        ):
+            db.execute(
+                "insert into vault_account_merges values (?,?)",
+                (second["account"], first["account"]),
+            )
         db.execute("insert into vault_merges values (?,?)", (duplicate, primary))
         self._project_entities(db, now())
 
@@ -957,6 +1888,9 @@ class Vault:
             if projected and projected[1]
             else f"# {raw['title']}\n\n{raw['body']}"
         )
+        # A local edit can restrict the raw note without changing its body.
+        # Restricting a projection cannot loosen the source system's own labels.
+        raw.update(sharing_fields(raw, attrs))
         modified = distinctions(original, new)
         metadata_changed = note_links(attrs, new) != note_links(original_meta, original)
         title_changed = bool(title) and title != original_title
@@ -985,13 +1919,15 @@ class Vault:
                 if not content:
                     continue
                 attrs, title, body = split_note(content)
+                access = sharing_fields(attrs)
                 original = projected.get(path)
                 generated = folder in ("sessions", "outputs")
                 if original and not generated:
                     if digest(content) == original[0]:
                         continue
                     if original[1]:
-                        _, _, previous = split_note(original[1])
+                        previous_meta, _, previous = split_note(original[1])
+                        access = sharing_fields(previous_meta, attrs)
                         body = distinctions(previous, body)
                 identity = f"local:{path}"
                 links = note_links(attrs, body)
@@ -1022,6 +1958,7 @@ class Vault:
                 if not body:
                     continue
                 yield {
+                    **access,
                     "id": identity,
                     "folder": folder,
                     "title": title or file.stem,
@@ -1041,6 +1978,7 @@ class Vault:
                 }
 
     def evidence(self, db, account=None):
+        self._update_source_scopes(db, now())
         if self._purge_expired(db, self.policy(db)["retention_days"]):
             self._project_entities(db, now())
         projected = {
@@ -1055,15 +1993,35 @@ class Vault:
             tuple(row)
             for row in db.execute("select identity,markdown from vault_raw_notes")
         )
+        resolved = {
+            identity: (key, org)
+            for identity, key, org in db.execute(
+                "select identity,account,org from vault_record_accounts"
+            )
+        }
+        scopes = defaultdict(list)
+        for identity, key in db.execute(
+            "select identity,account from vault_record_scope order by account"
+        ):
+            scopes[identity].append(key)
         for record, path in self._active_rows(db):
             metadata = split_note(raw_metadata.get(record["id"], ""))[0]
+            resolved_account, resolved_org = resolved.get(
+                record["id"], (note_account(record), record.get("org", ""))
+            )
             raw.append(
                 dict(
                     record,
                     authority="provider",
                     note_path=path,
                     url=metadata.get("url", "mock://record/" + record["id"]),
-                    account=note_account(record),
+                    account=resolved_account,
+                    **(
+                        {"accounts": scopes[record["id"]]}
+                        if scopes[record["id"]]
+                        else {}
+                    ),
+                    org=resolved_org,
                     links=note_links(metadata, record["body"]),
                     last_synced=metadata.get("last_synced"),
                 )
@@ -1077,7 +2035,11 @@ class Vault:
         rows.extend(row for row in annotations if row)
         rows.extend(self._local_rows(projected, managed, self.accounts(db)))
         return [
-            row for row in rows if row["account"] in (account, "all") or account is None
+            row
+            for row in rows
+            if row["account"] in (account, "all")
+            or account is None
+            or account in row.get("accounts", ())
         ]
 
     def fixture_records(self, db):
@@ -1109,6 +2071,15 @@ class Vault:
             raise ValueError("Enter a search of up to 8,000 characters.")
         if type(limit) is not int or not 1 <= limit <= 30:
             raise ValueError("Choose between 1 and 30 search results.")
+        return search(
+            db,
+            self.search_evidence(db, account, purpose),
+            query,
+            limit,
+            self.embeddings,
+        )
+
+    def search_evidence(self, db, account, purpose):
         rows = self.evidence(db, account)
         if purpose in ("draft", "prep"):
             rows = [
@@ -1120,4 +2091,4 @@ class Vault:
                     or (purpose == "draft" and row.get("approval") == "approved")
                 )
             ]
-        return search(db, rows, query, limit)
+        return rows

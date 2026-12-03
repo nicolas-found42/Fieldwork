@@ -20,6 +20,25 @@ body {
   background: var(--paper);
   font: 15px/1.5 var(--sans);
 }
+[hidden] {
+  display: none !important;
+}
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  transform: translateY(-150%);
+  background: var(--white);
+  border-radius: 6px;
+  padding: 7px 11px;
+  z-index: 5;
+}
+.skip-link:focus {
+  transform: translateY(0);
+}
+main:focus {
+  outline: none;
+}
 button,
 textarea,
 select,
@@ -307,6 +326,22 @@ textarea {
 .actions {
   margin-top: 12px;
 }
+#edit-evidence {
+  min-width: 0;
+  max-width: 100%;
+}
+.local-models dt {
+  margin-top: 12px;
+  font-weight: 600;
+}
+.local-models dd {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.local-models .meta {
+  display: block;
+}
 .small {
   font-size: 12px;
   padding: 5px 9px;
@@ -578,6 +613,19 @@ summary {
 }
 
 /* Workspace, search, and review controls */
+@media (max-width: 520px) {
+  nav:has([data-workspace-only]:not([hidden])) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 12px;
+    margin-top: 5px;
+    overflow: visible;
+  }
+  nav:has([data-workspace-only]:not([hidden])) a {
+    padding: 7px 0;
+  }
+}
+
 main {
   margin-bottom: 48px;
 }
@@ -785,6 +833,74 @@ a.action {
 .source-intake .full-width:last-child {
   justify-items: start;
 }
+.connection-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+}
+.connection-card .between {
+  align-items: start;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.connection-card h2 {
+  font: 600 16px/1.35 var(--sans);
+  letter-spacing: 0;
+}
+.connection-card p,
+.sync-bar h2 + p,
+.settings-panel > p {
+  margin: 7px 0 0;
+}
+.sync-bar {
+  flex-wrap: wrap;
+}
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.settings-panel h2 {
+  margin-bottom: 10px;
+}
+.settings-form {
+  display: grid;
+  max-width: 480px;
+  gap: 5px;
+  margin-top: 14px;
+}
+.settings-form > :is(label, fieldset):not(:first-child) {
+  margin-top: 7px;
+}
+.settings-form > button {
+  justify-self: start;
+  margin-top: 9px;
+}
+.settings-form fieldset {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 13px 12px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.settings-form fieldset legend {
+  color: var(--muted);
+}
+.delivery-receipt {
+  overflow-wrap: anywhere;
+}
+.delivery-receipt + .delivery-receipt,
+.job-deliveries {
+  border-top: 1px solid var(--line);
+}
+.delivery-receipt .badge {
+  margin-left: 5px;
+}
+.job-deliveries {
+  margin-top: 16px;
+  padding-top: 10px;
+}
 .merge-fields select,
 select,
 input {
@@ -874,6 +990,10 @@ input {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.unresolved-source {
+  color: #775022;
+  font-size: 0.87em;
+}
 @media (max-width: 680px) {
   header {
     position: relative;
@@ -911,6 +1031,9 @@ input {
   .source-intake {
     grid-template-columns: minmax(0, 1fr);
   }
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   #details {
     padding: 17px 19px;
   }
@@ -926,4 +1049,32 @@ input {
   #activity-content .outbox-panel {
     grid-row: 1;
   }
+}
+
+.trace-scores,
+.trace-issues {
+  margin: 0.45rem 0;
+  padding-inline-start: 1.4rem;
+}
+
+.timings {
+  margin-block: 12px;
+  width: min(100%, 36rem);
+  font-size: 0.9rem;
+}
+.timings th, .timings td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.trace-code {
+  margin: 0.55rem 0 0.9rem;
+  padding: 0.75rem;
+  max-height: 24rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 0.82rem;
+  line-height: 1.5;
 }

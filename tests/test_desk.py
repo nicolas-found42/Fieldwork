@@ -92,8 +92,14 @@ class Flight(unittest.TestCase):
     def test_edit_snooze_wake_uncertainty(self):
         self.submit()
         j = self.drain()[0]
+        unchanged = self.act("edit", j, body=j["body"])["jobs"][0]
+        self.assertEqual(unchanged["trace"], j["trace"])
+        self.assertEqual(unchanged["revision"], j["revision"])
         j = self.act("snooze", j)["jobs"][0]
         self.assertEqual(j["stage"], "snoozed")
+        unchanged = self.act("edit", j, body=j["body"])["jobs"][0]
+        self.assertEqual(unchanged["stage"], "snoozed")
+        self.assertEqual(unchanged["revision"], j["revision"])
         j = self.act("wake", j)["jobs"][0]
         j = self.act("edit", j, body=j["body"] + "\nWe guarantee a $99,000 rebate.")[
             "jobs"

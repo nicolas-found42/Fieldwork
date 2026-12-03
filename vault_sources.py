@@ -1,5 +1,6 @@
-"""Simulated source adapters. The vault consumes the same cursor/pull contract for each provider."""
+"""Source adapters and the vault's normalized pull contract."""
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -20,22 +21,70 @@ SOURCE_NAMES = (
 FIXTURE_IDS = {
     f"{account}-{suffix}" for account in CASES for suffix in ("mail", "deal", "call")
 }
+SHARING_FIELDS = ("visibility", "audience")
+RESTRICTED_SHARING = frozenset(
+    {
+        "private",
+        "internal",
+        "internal-only",
+        "confidential",
+        "restricted",
+        "restricted-internal",
+        "seller-only",
+        "do-not-forward",
+        "team-only",
+    }
+)
+
+
+def sharing_fields(*sources):
+    """Return explicit audience labels, preserving restrictions across layers."""
+    labels = {}
+    for source in sources:
+        for key in SHARING_FIELDS:
+            value = source.get(key)
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if not isinstance(item, str):
+                    continue
+                label = re.sub(r"[\s_]+", "-", item.strip().casefold())
+                if label and labels.get(key) not in RESTRICTED_SHARING:
+                    labels[key] = label
+    return labels
+
+
+def sharing_restricted(record):
+    return any(label in RESTRICTED_SHARING for label in sharing_fields(record).values())
+
+
+@dataclass(frozen=True)
+class RetryablePull:
+    detail: str
+    delay: int = 0
 
 
 @dataclass(frozen=True)
 class Pull:
     changes: list
     cursor: dict
+    retry: RetryablePull | None = None
 
 
 class Connector(Protocol):
     name: str
 
     def pull(self, remote: dict, cursor: dict) -> Pull:
-        """Return normalized changes and the cursor covering them."""
+        """Return normalized changes and the cursor covering them.
+
+        Live adapters declare `simulated = False`. Each change has a stable
+        provider `source_id`. Upserts include title/body and may add entity
+        hints. Deleted records need only `source_id` and `deleted = True`.
+        """
 
 
 class SimulatedConnector:
+    simulated = True
+
     def __init__(self, name):
         self.name = name
 
@@ -192,10 +241,41 @@ def is_noise(record):
     if record["source"] != "Gmail":
         return False
     title = record["title"].strip().casefold()
-    return record.get("classification") in {
-        "newsletter",
-        "automation",
-        "notification",
-    } or title.startswith(
-        ("weekly newsletter", "daily digest", "automated notification", "out of office")
+    labels = set(record.get("labels", ()))
+    headers = {
+        key.casefold(): str(value).casefold().strip()
+        for key, value in record.get("headers", {}).items()
+    }
+    sender = str(record.get("sender", "")).casefold()
+    automated = headers.get("auto-submitted", "no") not in ("", "no")
+    return (
+        record.get("classification")
+        in {
+            "newsletter",
+            "automation",
+            "notification",
+        }
+        or bool(labels.intersection({"SPAM", "TRASH", "CATEGORY_PROMOTIONS"}))
+        or (
+            headers.get("precedence") in {"bulk", "list"}
+            and "list-unsubscribe" in headers
+        )
+        or (automated and any(token in sender for token in ("noreply", "no-reply")))
+        or title.startswith(
+            (
+                "weekly newsletter",
+                "daily digest",
+                "automated notification",
+                "out of office",
+            )
+        )
     )
+
+
+def mail_relevance(record):
+    """Rank direct correspondence above ambiguous, unsolicited threads."""
+    if record.get("classification") == "correspondence":
+        return 0.9
+    if record.get("org") or record.get("person"):
+        return 0.75
+    return 0.5

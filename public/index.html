@@ -10,6 +10,7 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
     <header>
       <a class="brand" href="#desk"
         ><span class="mark" aria-hidden="true">F</span>Fieldwork</a
@@ -17,11 +18,13 @@
       <nav aria-label="Main navigation">
         <a href="#desk">Flight desk</a><a href="#queue">Review queue</a
         ><a href="#vault">Vault</a><a href="#activity">Activity</a>
+        <a href="#connections" data-workspace-only hidden>Connections</a>
+        <a href="#settings" data-workspace-only hidden>Settings</a>
       </nav>
       <span class="local"><i aria-hidden="true"></i><span id="storage-label">Local workspace</span></span>
       <span id="mic-indicator" aria-live="polite"></span>
     </header>
-    <main id="main"><p>Opening your local workspace…</p></main>
+    <main id="main" tabindex="-1"><p>Opening your local workspace…</p></main>
     <footer id="storage-status"></footer>
     <dialog id="modal" aria-labelledby="modal-label">
       <div class="modalbar">

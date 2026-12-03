@@ -1,6 +1,7 @@
 """Build the public, self-contained Pages artifact from an explicit source allowlist."""
 
 import argparse
+import ast
 import base64
 import hashlib
 import io
@@ -25,14 +26,20 @@ RUNTIME = [
 ]
 ENGINE = [
     "desk.py",
+    "context_excerpt.py",
+    "document_plan.py",
     "evaluation.py",
     "vault.py",
     "scenarios.py",
     "judgments.py",
     "local_writer.py",
     "followup_edit.py",
+    "followup_fallback.py",
     "followup_writer.py",
     "harness.py",
+    "harness_checkpoint.py",
+    "inference_trace.py",
+    "narrative_prose.py",
     "outputs.py",
     "renders.py",
     "vault_index.py",
@@ -42,6 +49,26 @@ ENGINE = [
     "fixtures/jev.json",
     "fixtures/local-writer.json",
 ]
+
+
+def check_runtime_imports():
+    """A missing startup dependency breaks the demo before it can show a view."""
+    for name in ENGINE:
+        if not name.endswith(".py"):
+            continue
+        for node in ast.parse((ROOT / name).read_text()).body:
+            if isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports = [node.module]
+            else:
+                continue
+            for module in imports:
+                dependency = module.split(".")[0] + ".py"
+                if (ROOT / dependency).is_file() and dependency not in ENGINE:
+                    raise ValueError(
+                        f"{name} imports {dependency}, which is missing from the browser build."
+                    )
 
 
 def download(url):
@@ -120,6 +147,7 @@ def main():
         help="Require an intact previously verified local runtime.",
     )
     args = parser.parse_args()
+    check_runtime_imports()
     runtime = OUT / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     if not cached_runtime_ok(runtime):

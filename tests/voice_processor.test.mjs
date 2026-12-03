@@ -19,12 +19,13 @@ function microphone() {
   vm.runInNewContext(code, sandbox);
   let phase = 0;
 
-  function record(seconds, amplitude) {
+  function record(seconds, amplitude, rumble = 0) {
     const block = new Float32Array(128);
     const frameCount = Math.round(seconds * sampleRate / block.length);
     for (let frame = 0; frame < frameCount; frame++) {
       for (let i = 0; i < block.length; i++) {
-        block[i] = amplitude * Math.sin(phase++ * 2 * Math.PI * 210 / sampleRate);
+        const time = phase++ * 2 * Math.PI / sampleRate;
+        block[i] = amplitude * Math.sin(time * 210) + rumble * Math.sin(time * 49);
       }
       assert.equal(processor.process([[block]]), true);
     }
@@ -57,6 +58,19 @@ test("steady noise and a brief impulse never create a transcript", () => {
   processor.port.onmessage({ data: "finish" });
   assert.equal(messages.length, 1);
   assert.equal(messages[0].done, true);
+});
+
+test("loud cabin rumble does not open the speech gate or bury a request", () => {
+  const { messages, processor, record, sampleRate } = microphone();
+  record(4, 0, 0.09);
+  assert.equal(messages.length, 0);
+  record(0.4, 0.08, 0.09);
+  record(3, 0, 0.09);
+  assert.equal(messages.length, 1);
+  assert.ok(messages[0].samples.length / sampleRate < 1);
+  processor.port.onmessage({ data: "finish" });
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].done, true);
 });
 
 test("a long utterance is bounded without terminating the session", () => {

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from evaluation import email_edit_count, word_edits
 from followup_eval import (
@@ -50,6 +51,33 @@ CASE = {
 
 
 class WordEdits(unittest.TestCase):
+    def test_local_model_check_shows_only_configured_and_installed_revisions(self):
+        from local_writer import model_status
+
+        model = {"size": 40, "details": {"format": "gguf"}, "digest": "installed"}
+        inventory = {
+            "models": [
+                {**model, "name": "local:1"},
+                {**model, "name": "unrelated:1"},
+                {**model, "name": "remote:1", "remote_host": "example.org"},
+            ]
+        }
+        roles = {
+            "writer": "ollama:local:1",
+            "editor": "ollama:local:1",
+            "critic": "rules",
+        }
+        with patch("local_writer.local_json", return_value=inventory) as lookup:
+            result = model_status(roles, {"local:1": "previous"}, "remote:1")
+        self.assertEqual(lookup.call_args.args[0], "http://127.0.0.1:11434/api/tags")
+        self.assertEqual(
+            [model["status"] for model in result["models"]],
+            ["revision_mismatch", "missing"],
+        )
+        self.assertEqual(result["models"][0]["roles"], ["writer", "editor"])
+        with patch("local_writer.local_json", side_effect=OSError):
+            self.assertFalse(model_status(roles, {}, None)["available"])
+
     def test_mlx_and_gguf_must_be_installed_without_a_remote_model(self):
         from local_writer import installed_local_model
 

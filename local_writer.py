@@ -2,6 +2,7 @@
 
 import json
 import time
+from contextvars import ContextVar
 from urllib import request
 from urllib.error import HTTPError
 
@@ -10,6 +11,7 @@ from scenarios import CASES, ROOT
 WRITER_MODEL = "qwen3:0.6b"
 WRITER_DIGEST = "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435"
 CACHE = ROOT / "fixtures/local-writer.json"
+MODEL_OBSERVATION = ContextVar("local_model_observation", default=None)
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -84,6 +86,36 @@ def installed_local_model(item):
     )
 
 
+def model_status(roles, pins, embedding):
+    """Inspect only the configured models. The loopback request carries no vault text."""
+    models = {}
+    for role, configured in roles.items():
+        if configured.startswith("ollama:"):
+            models.setdefault(configured.removeprefix("ollama:"), []).append(role)
+    if embedding:
+        models.setdefault(embedding, []).append("embeddings")
+    try:
+        inventory = local_json("http://127.0.0.1:11434/api/tags", time.monotonic() + 2)
+        installed = {
+            item["name"]: item.get("digest")
+            for item in inventory["models"]
+            if installed_local_model(item) and item.get("name")
+        }
+    except (OSError, KeyError, TypeError, ValueError):
+        return {"available": False, "models": []}
+    rows = []
+    for name, used_by in models.items():
+        revision = installed.get(name)
+        expected = pins.get(name, WRITER_DIGEST if name == WRITER_MODEL else None)
+        status = "installed" if revision else "missing"
+        if revision and expected and revision != expected:
+            status = "revision_mismatch"
+        rows.append(
+            {"name": name, "roles": used_by, "revision": revision, "status": status}
+        )
+    return {"available": True, "models": rows}
+
+
 def generate(body, *, timeout=45, expected_digest=WRITER_DIGEST):
     deadline = time.monotonic() + timeout
     model = body["model"]
@@ -91,13 +123,21 @@ def generate(body, *, timeout=45, expected_digest=WRITER_DIGEST):
     models = local_json("http://127.0.0.1:11434/api/tags", tag_deadline).get(
         "models", []
     )
-    if not any(
-        installed_local_model(item)
-        and item.get("name") == model
-        and (expected_digest is None or item.get("digest") == expected_digest)
-        for item in models
-    ):
+    selected = next(
+        (
+            item
+            for item in models
+            if installed_local_model(item)
+            and item.get("name") == model
+            and (expected_digest is None or item.get("digest") == expected_digest)
+        ),
+        None,
+    )
+    if selected is None:
         raise ValueError("The configured local model revision is not installed.")
+    observation = MODEL_OBSERVATION.get()
+    if observation is not None:
+        observation["revision"] = selected.get("digest")
     req = request.Request(
         "http://127.0.0.1:11434/api/generate",
         data=json.dumps(body).encode(),

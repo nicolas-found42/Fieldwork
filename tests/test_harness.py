@@ -2,7 +2,9 @@
 
 import json
 import socket
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from harness import Harness, meeting_scope, plan
@@ -232,6 +234,884 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(data["body"].count("Speaker notes:"), 4)
         self.assertIn("shift lead", data["body"])
         self.harness.verify("fenwick", "deck", data)
+
+    def test_gemma_can_only_select_displayed_source_statements(self):
+        harness = Harness(writer_mode="auto")
+        data = self.data("Draft an internal brief on the inventory handoff trial.")
+
+        def select(payload, **options):
+            self.assertEqual(payload["model"], "gemma4:26b")
+            self.assertIn("format", payload)
+            state = json.loads(payload["prompt"])
+            choices = {
+                heading: next(
+                    row["id"] for row in state["statements"] if word in row["text"]
+                )
+                for heading, word in (
+                    ("Context", "opportunity"),
+                    ("Discussion", "suggested"),
+                    ("Next step", "shift lead"),
+                )
+            }
+            return json.dumps(
+                {
+                    "sections": {
+                        heading: {"statements": [choices[heading]]}
+                        for heading in state["headings"]
+                    }
+                }
+            )
+
+        with patch("harness.generate", side_effect=select) as generate:
+            data["body"] = harness.draft("fenwick", "brief", data)
+            generate.assert_called_once()
+        self.assertEqual(data["trace"][-1]["model"], "ollama:gemma4:26b")
+        self.assertIn("suggested trying", data["body"])
+        harness.verify("fenwick", "brief", data)
+        self.assertEqual(data["source_ids"], ["fenwick-call", "fenwick-deal"])
+
+        malformed = {
+            "sections": {
+                heading: {"statements": [999]}
+                for heading in ("Context", "Discussion", "Next step")
+            }
+        }
+        with patch("harness.generate", return_value=json.dumps(malformed)):
+            data["body"] = harness.revise("fenwick", "brief", data)
+        self.assertEqual(data["trace"][-1]["model"], "previous-verified-copy")
+        self.assertTrue(data["harness_warnings"])
+
+    def test_followup_restores_the_completed_model_call_after_a_crash(self):
+        identity = "1" * 32
+        with tempfile.TemporaryDirectory() as location:
+            directory = Path(location)
+            first = Harness(directory, writer_mode="auto")
+            with (
+                self.assertRaises(KeyboardInterrupt),
+                patch("harness.generate", side_effect=["plan", KeyboardInterrupt]),
+                first.stage_checkpoint(identity, "same stage", 90),
+            ):
+                first.local_call("writer", "select", {"task": "plan"}, 20, 100)
+                first.local_call("writer", "write", {"task": "compose"}, 20, 100)
+            reopened = Harness(directory, writer_mode="auto")
+            with (
+                patch("harness.generate", return_value="draft") as generate,
+                reopened.stage_checkpoint(identity, "same stage", 90) as checkpoint,
+            ):
+                self.assertEqual(
+                    reopened.local_call("writer", "select", {"task": "plan"}, 20, 100),
+                    "plan",
+                )
+                self.assertEqual(
+                    reopened.local_call(
+                        "writer", "write", {"task": "compose"}, 20, 100
+                    ),
+                    "draft",
+                )
+                generate.assert_called_once()
+                self.assertGreater(checkpoint.reused_seconds, 0)
+                self.assertEqual(checkpoint.path.stat().st_mode & 0o777, 0o600)
+                checkpoint.clear()
+                self.assertFalse(checkpoint.path.exists())
+
+    def test_customer_outputs_use_the_saved_sender_and_only_shareable_context(self):
+        conversation = {
+            "id": "transcript:pilot",
+            "source": "Meeting transcripts",
+            "folder": "meetings",
+            "body": (
+                "Eli: The pilot starts in the north warehouse.\n"
+                "Maya: I'll send the checklist Thursday.\n"
+                "Alex: I will inspect the returns on Friday.\n"
+                "Morgan: Off the record, we lost 70 contracts. Keep those financials internal."
+            ),
+        }
+        data = {
+            "profile": {"person": "Eli Harris", "email": "eli@example.org"},
+            "voice_profile": {"signature": "Maya Quinn", "closing": "Best,"},
+            "pack": [conversation],
+            "prompt": "Draft the email for the walkthrough.",
+        }
+        data["body"] = self.harness.draft("new-account", "email", data)
+        self.assertTrue(data["body"].endswith("Best,\nMaya Quinn"))
+        self.assertIn("I'll send the checklist Thursday.", data["body"])
+        self.assertNotIn("70 contracts", data["body"])
+        self.assertNotIn("\n\nI will inspect", data["body"])
+        self.harness.verify("new-account", "email", data)
+        for kind in ("partner_brief", "deck", "white_paper", "messaging"):
+            with self.subTest(kind):
+                body = self.harness.draft("new-account", kind, data)
+                self.assertNotIn("70 contracts", body)
+                with self.assertRaises(NeedsJudgment):
+                    self.harness.verify(
+                        "new-account",
+                        kind,
+                        {
+                            **data,
+                            "body": body
+                            + "\nKeep those financials internal. [[transcript:pilot]]",
+                        },
+                    )
+        data["voice_profile"] = {"signature": "", "closing": ""}
+        body = self.harness.draft("new-account", "email", data)
+        self.assertNotIn("Maya Quinn", body)
+        self.assertNotIn("\n\nI'll send", body)
+        self.assertFalse(body.endswith("\nAlex"))
+
+    def test_model_attestation_cannot_assign_the_customers_commitment_to_our_sender(
+        self,
+    ):
+        from followup_writer import evidence_key, numbered_spans, source_records
+        from judgments import key
+
+        data = {
+            "profile": {"person": "Eli Harris", "email": "eli@example.org"},
+            "voice_profile": {"signature": "Maya Quinn", "closing": "Best,"},
+            "pack": [
+                {
+                    "id": "meeting",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": "Eli Harris: I will deliver 82 samples Friday. Maya Quinn: I will deliver 14 samples Thursday.",
+                }
+            ],
+        }
+        _, index = numbered_spans(source_records(data["pack"]))
+        for samples, day, supported in ((14, "Thursday", True), (82, "Friday", False)):
+            with self.subTest(day):
+                sentence = f"I'll deliver {samples} samples {day}."
+                body = f"Hi Eli,\n\n{sentence} [[meeting]]\n\nBest,\nMaya Quinn"
+                attested = {
+                    **data,
+                    "body": body,
+                    "followup_review": {
+                        "body_key": key(body),
+                        "evidence_key": evidence_key(data, "Eli Harris"),
+                        "sentences": [{"text": sentence, "references": list(index)}],
+                        "sources": ["meeting"],
+                    },
+                }
+                if supported:
+                    self.harness.verify("new-account", "email", attested)
+                else:
+                    with self.assertRaisesRegex(
+                        NeedsJudgment, "unsupported commitment"
+                    ):
+                        self.harness.verify("new-account", "email", attested)
+
+    def test_workspace_reuses_verification_only_for_the_same_grounded_copy(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = self.data("Draft an internal brief about the inventory handoff trial.")
+        data["body"] = self.harness.draft("fenwick", "brief", data)
+        self.assertTrue(
+            all(harness.requires_local_model(role) for role in harness.roles)
+        )
+        with patch("harness.generate", return_value='{"issues": []}') as generate:
+            harness.verify("fenwick", "brief", data)
+            data["trace"].append({"stage": "snoozed"})
+            harness.verify("fenwick", "brief", data, trace=False)
+            generate.assert_called_once()
+        reordered = {**data, "pack": list(reversed(data["pack"]))}
+        with self.assertRaisesRegex(NeedsJudgment, "no saved verification"):
+            harness.verify("fenwick", "brief", reordered, trace=False)
+        self.assertEqual(data["verification"]["method"], "model and deterministic")
+
+    def test_narrative_local_polish_reuses_only_unchanged_attested_lines_after_edit(
+        self,
+    ):
+        from narrative_prose import STATUSES
+
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = self.data("Draft an internal brief on the inventory handoff trial.")
+
+        def answer(payload, **_options):
+            state = json.loads(payload["prompt"])
+            if "headings" in state:
+                ids = {
+                    heading: next(
+                        row["id"] for row in state["statements"] if cue in row["text"]
+                    )
+                    for heading, cue in (
+                        ("Context", "opportunity"),
+                        ("Discussion", "suggested"),
+                        ("Next step", "shift lead"),
+                    )
+                }
+                return json.dumps(
+                    {
+                        "sections": {
+                            heading: {"statements": [identity]}
+                            for heading, identity in ids.items()
+                        }
+                    }
+                )
+            if "rows" in state and "previous_sentence" in state["rows"][0]:
+                return json.dumps(
+                    {
+                        "rows": [
+                            {"id": row["id"], **dict.fromkeys(STATUSES, True)}
+                            for row in state["rows"]
+                        ]
+                    }
+                )
+            if "rows" in state:
+                return json.dumps(
+                    {
+                        "rows": [
+                            {
+                                "id": row["id"],
+                                "sentence": row["sentence"].replace(
+                                    "is an inventory handoff trial",
+                                    "involves a trial of the inventory handoff",
+                                ),
+                            }
+                            for row in state["rows"]
+                        ]
+                    }
+                )
+            if "Critique the draft" in payload["system"]:
+                return '{"evidence":[],"audience":[],"voice":[],"structure":[]}'
+            return '{"issues":[]}'
+
+        with patch("harness.generate", side_effect=answer):
+            data["body"] = harness.draft("fenwick", "brief", data)
+            self.assertIn("involves a trial", data["body"])
+            self.assertTrue(data["narrative_review"]["revisions"])
+            harness.verify("fenwick", "brief", data)
+            data["body"] = data["body"].replace(
+                "Jules Park suggested trying the inventory handoff checklist on the night shift.",
+                "Jules Park asked for a sample.",
+            )
+            harness.verify_narrative_edit("fenwick", "brief", data)
+            harness.verify("fenwick", "brief", data, trace=False)
+            data["body"] = data["body"].replace(
+                "involves a trial", "guarantees adoption"
+            )
+            with self.assertRaises(NeedsJudgment):
+                harness.verify_narrative_edit("fenwick", "brief", data)
+
+    def test_external_confidentiality_filters_mixed_records_and_blocks_manual_leaks(
+        self,
+    ):
+        private = "The contingency reserve for the trial is 892 dollars."
+        marked = (
+            "This figure is for legal review and must not be shared with the customer."
+        )
+        public = "The kickoff will cover practical return procedures."
+        data = {
+            "prompt": "Write a customer paper on the return procedures.",
+            "pack": [
+                {
+                    "id": "mixed",
+                    "folder": "docs",
+                    "title": "Review memo",
+                    "body": f"{private}\n\n{marked}\n\n{public}",
+                },
+                {
+                    "id": "rollup",
+                    "folder": "deals",
+                    "title": "Deal summary",
+                    "authority": "derived",
+                    "body": private,
+                },
+                {
+                    "id": "staff",
+                    "folder": "docs",
+                    "title": "Internal only capacity estimate",
+                    "body": "One manager resigns after the kickoff meeting.",
+                },
+                {
+                    "id": "scope",
+                    "folder": "docs",
+                    "title": "Approved scope",
+                    "body": "The pilot covers two buildings and excludes the depot.",
+                },
+            ],
+        }
+        outward = self.harness.customer_evidence("white_paper", data)
+        self.assertEqual(
+            [(row["id"], row["body"]) for row in outward],
+            [
+                ("mixed", public),
+                ("scope", "The pilot covers two buildings and excludes the depot."),
+            ],
+        )
+        self.assertIn(
+            "892 dollars", self.harness.customer_evidence("brief", data)[0]["body"]
+        )
+        with self.assertRaisesRegex(NeedsJudgment, "internal use"):
+            self.harness.verify(
+                "account",
+                "white_paper",
+                {**data, "body": f"{public} [[mixed]]\n{marked} [[mixed]]"},
+            )
+
+    def test_multi_task_aliases_and_explicit_second_deliverables(self):
+        for prompt, kinds in (
+            ("Draft positioning and messaging for an audience.", ["messaging"]),
+            ("Send Alina a draft recap of the planning call.", ["email"]),
+            ("Write the note our adviser will forward to the board.", ["email"]),
+            ("Write to Robin after the call and the email they sent.", ["email"]),
+            ("Email Sam after our procurement check-in. Keep it brief.", ["email"]),
+            ("Email from Pat says the trial is postponed.", []),
+            ("Write to a file about the discussion.", []),
+            (
+                "Create structured tasks and follow-ups from this conversation.",
+                ["task"],
+            ),
+            (
+                "Draft a positioning guide and a separate messaging summary.",
+                ["messaging", "messaging"],
+            ),
+            (
+                "Draft positioning for the pilot and send a separate follow-up to Mara about the plan.",
+                ["messaging", "email"],
+            ),
+        ):
+            with self.subTest(prompt):
+                self.assertEqual(
+                    [task["kind"] for task in plan(prompt, strict=True)["tasks"]], kinds
+                )
+
+    def test_planner_extracts_new_deliverables_from_natural_requests(self):
+        cases = {
+            "Would you get a short after-hours email written for María-José da Silva?": [
+                "email"
+            ],
+            "Put together a one-page decision memo for the council using those slides.": [
+                "brief"
+            ],
+            "Can you adapt the dispatch deck and the mileage recap into a short white paper?": [
+                "white_paper"
+            ],
+            "Based on the request to draft slides, please assemble an internal brief.": [
+                "brief"
+            ],
+            "Help me give our volunteer coordinators wording to use before orientation.": [
+                "messaging"
+            ],
+            "Pull the confirmed action items out of the onboarding notes and the follow-up email.": [
+                "task"
+            ],
+            "Put together a sales presentation, and extract the agreed action items from the operator call.": [
+                "deck",
+                "task",
+            ],
+            "Never prepare the slides. Draw up a CRM note from the handover instead.": [
+                "crm_note"
+            ],
+        }
+        for prompt, expected in cases.items():
+            with self.subTest(prompt):
+                result = plan(prompt, strict=True)
+                self.assertEqual([task["kind"] for task in result["tasks"]], expected)
+                self.assertTrue(
+                    all(task["prompt"] in prompt for task in result["tasks"])
+                )
+
+    def test_planner_keeps_existing_read_only_negated_and_contextual_items_job_free(
+        self,
+    ):
+        cases = {
+            "Could you find the previously approved partner brief?": "show",
+            "Open the presentation from last month.": "show",
+            "Could you walk me through what the white paper already says?": "research",
+            "Please hold off on creating a deck or emailing Nick.": None,
+            "The draft email is ready for Tom.": None,
+            "The action items are already in the signed briefing.": None,
+            "The minutes said 'prepare an email for Anita' but the work is cancelled.": None,
+            "Based on the prior request to draft a deck for the committee.": None,
+            "The intake says Nico would draft a deck then send an email.": None,
+            "Do not draft a deck and send an email.": None,
+            'The supplier wrote "We are ready. Send an email to Anita." in the minutes.': None,
+        }
+        harness = Harness(writer_mode="auto", workspace=True)
+        with patch("harness.generate") as generate:
+            for prompt, command in cases.items():
+                with self.subTest(prompt):
+                    result = harness.plan(prompt)
+                    self.assertEqual(result["tasks"], [])
+                    self.assertEqual(result["command"], command)
+            generate.assert_not_called()
+
+    def test_local_planner_requires_full_requested_clause_and_matching_target(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        unusual = "Would you mind tightening the customer handout for Tess Ng?"
+        prompt = "Build a sales deck about the upgrade; " + unusual
+
+        def respond(payload, *, timeout, **_kwargs):
+            self.assertEqual(payload["model"], "gemma4:26b")
+            self.assertEqual(json.loads(payload["prompt"])["candidates"], [unusual])
+            self.assertGreater(timeout, 3)
+            return json.dumps(
+                {
+                    "command": "none",
+                    "tasks": [{"kind": "white_paper", "prompt": unusual}],
+                }
+            )
+
+        with patch("harness.generate", side_effect=respond) as generate:
+            tasks = harness.plan(prompt)["tasks"]
+            self.assertEqual([task["kind"] for task in tasks], ["deck", "white_paper"])
+            self.assertEqual(tasks[1]["prompt"], unusual)
+            generate.assert_called_once()
+        for choice in (
+            {"kind": "white_paper", "prompt": "customer handout for Tess Ng"},
+            {"kind": "email", "prompt": unusual},
+        ):
+            with (
+                self.subTest(choice),
+                patch(
+                    "harness.generate",
+                    return_value=json.dumps({"command": "none", "tasks": [choice]}),
+                ),
+            ):
+                self.assertEqual(harness.plan(prompt)["kinds"], ["deck"])
+
+    def test_open_items_use_current_meeting_and_preserve_uncertain_dates(self):
+        from followup_writer import (
+            missing_open_items,
+            numbered_spans,
+            requested_open_items,
+            source_records,
+        )
+
+        pack = [
+            {
+                "id": "previous",
+                "source": "Meeting transcripts",
+                "body": "We still need to decide if the pricing exhibit is ready.",
+                "meeting_date": "2026-10-01",
+            },
+            {
+                "id": "current",
+                "source": "Meeting transcripts",
+                "body": "Jo: We still need to confirm the Wednesday courier release.\nPat: The mailroom pilot scope covers two stairwells.",
+                "meeting_date": "2026-10-04",
+            },
+        ]
+        records, _ = numbered_spans(source_records(pack))
+        self.assertEqual(
+            requested_open_items("Draft a recap of the final scope.", records), []
+        )
+        items = requested_open_items(
+            "Draft an email and confirm what’s still open.", records
+        )
+        self.assertEqual(len(items), 1)
+        self.assertIn("courier release", items[0]["text"])
+        self.assertTrue(
+            missing_open_items(
+                items,
+                [
+                    {
+                        "text": "Can we confirm the courier release?",
+                        "references": [items[0]["span"]],
+                    }
+                ],
+            )
+        )
+        self.assertFalse(
+            missing_open_items(
+                items,
+                [
+                    {
+                        "text": "Can we confirm the Wednesday courier release?",
+                        "references": [items[0]["span"]],
+                    }
+                ],
+            )
+        )
+
+    def test_requested_open_question_and_unchanged_scope_survive_document_selection(
+        self,
+    ):
+        pack = [
+            {
+                "id": "pilot",
+                "source": "Meeting transcripts",
+                "folder": "meetings",
+                "body": (
+                    "Paige Fox: The pilot uses the northwest loading lane.\n"
+                    "The inspection routing for the south receiving bays remains unchanged.\n"
+                    "The group has not yet confirmed whether the barcode kiosk stays in place.\n"
+                    "Staff inspect the existing paper manifests twice a day.\n"
+                    "Paige Fox owns the inspection handoff for the pilot."
+                ),
+            }
+        ]
+        for kind, request, phrase in (
+            (
+                "white_paper",
+                "Draft a white paper on the loading pilot.",
+                "south receiving bays remains unchanged",
+            ),
+            (
+                "crm_note",
+                "Draft a CRM note and include the unresolved question about the barcode kiosk.",
+                "barcode kiosk stays in place",
+            ),
+        ):
+            with self.subTest(kind):
+                data = {"prompt": request, "pack": pack}
+                body = self.harness.draft("new-account", kind, data)
+                self.assertIn(phrase, body)
+                self.assertEqual(
+                    self.harness.coverage_findings("new-account", kind, data, body), []
+                )
+                stripped = "\n".join(
+                    line for line in body.splitlines() if phrase not in line
+                )
+                self.assertTrue(
+                    self.harness.coverage_findings("new-account", kind, data, stripped)
+                )
+
+    def test_document_plan_uses_distinct_selections_in_their_grounded_roles(self):
+        harness = Harness(writer_mode="auto")
+        data = {
+            "prompt": "Draft messaging with an audience, three distinct supported proof points, and an objection response.",
+            "trace": [],
+            "pack": [
+                {
+                    "id": "briefing",
+                    "folder": "docs",
+                    "title": "Program description",
+                    "body": (
+                        "Audience: dispatch trainers and regional desk leads.\n"
+                        "The program uses a handoff card to practice overnight transfers."
+                    ),
+                },
+                {
+                    "id": "playbook",
+                    "folder": "docs",
+                    "title": "Exercise observations",
+                    "body": (
+                        "The handoff card records emergency contacts.\n"
+                        "Trainees can flag an incomplete transfer.\n"
+                        "The desk can verify which contact received the notice."
+                    ),
+                },
+                {
+                    "id": "discussion",
+                    "folder": "meetings",
+                    "title": "Review meeting",
+                    "body": (
+                        "Parker asked whether the card removes the escalation review.\n"
+                        "Keep the existing escalation review in place."
+                    ),
+                },
+                {
+                    "id": "outdated",
+                    "folder": "docs",
+                    "title": "Abandoned marketing plan",
+                    "body": (
+                        "The handoff card captures private salary information.\n"
+                        "The card also guarantees fewer handoff errors."
+                    ),
+                },
+            ],
+        }
+
+        def duplicate_choice(payload, **options):
+            model_input = json.loads(payload["prompt"])
+            repeated = next(
+                row["id"]
+                for row in model_input["statements"]
+                if "asks" in row["text"] or "asked" in row["text"]
+            )
+            return json.dumps(
+                {
+                    "sections": {
+                        heading: {"statements": [repeated]}
+                        for heading in model_input["headings"]
+                    }
+                }
+            )
+
+        with patch("harness.generate", side_effect=duplicate_choice):
+            data["body"] = harness.draft("operations", "messaging", data)
+        self.assertIn("## Audience\n\n- Audience: dispatch trainers", data["body"])
+        for phrase in (
+            "records emergency contacts",
+            "flag an incomplete transfer",
+            "verify which contact",
+        ):
+            self.assertIn(
+                phrase,
+                data["body"]
+                .split("## Proof points")[1]
+                .split("## Objection response")[0],
+            )
+        self.assertIn(
+            "## Objection response\n\n- Keep the existing escalation review",
+            data["body"],
+        )
+        self.assertNotIn("salary", data["body"])
+        receipt = next(
+            row for row in data["trace"] if row["stage"] == "document evidence plan"
+        )
+        identities = [
+            identity
+            for row in receipt["allocation"].values()
+            for identity in row["statements"]
+        ]
+        self.assertEqual(len(identities), len(set(identities)))
+        self.assertEqual(len(receipt["binding"]), 64)
+        harness.verify("operations", "messaging", data)
+
+    def test_open_inquiry_keeps_its_following_no_commitment_evidence(self):
+        from followup_writer import (
+            missing_open_items,
+            numbered_spans,
+            requested_open_items,
+            source_records,
+        )
+
+        conversation = [
+            {
+                "id": "call",
+                "source": "Meeting transcripts",
+                "body": (
+                    "Jessa asked about the instruction leaflet on Monday.\n"
+                    "Neither side agreed to share it Monday.\n"
+                    "The inspection scope is already confirmed."
+                ),
+            }
+        ]
+        records, _ = numbered_spans(source_records(conversation))
+        items = requested_open_items(
+            "Acknowledge the outstanding buyer request.", records
+        )
+        self.assertEqual(len(items), 1)
+        self.assertIn("instruction leaflet", items[0]["text"])
+        self.assertEqual(missing_open_items(items, [])[0]["references"], [1, 2])
+
+    def test_deck_allocation_separates_pilot_scope_from_baseline_and_decision(self):
+        body = self.harness.draft(
+            "district",
+            "deck",
+            {
+                "prompt": "Create a deck covering the existing workflow, the trial inclusions and exclusions, and who will decide afterward.",
+                "pack": [
+                    {
+                        "id": "source",
+                        "folder": "meetings",
+                        "body": (
+                            "The objective is to verify dispatch records before the upgrade.\n"
+                            "The existing manual lookup misses some records.\n"
+                            "The trial uses the north dispatch booth.\n"
+                            "The trial excludes overnight routes.\n"
+                            "Explain where the training lane prints route labels.\n"
+                            "Amara Del will decide who reviews the route records."
+                        ),
+                    }
+                ],
+            },
+        )
+        workflow, rest = body.split("## Current workflow")[1].split(
+            "## Proposed approach"
+        )
+        approach, decision = rest.split("## Next steps")
+        self.assertIn("manual lookup", workflow)
+        self.assertIn("north dispatch booth", approach)
+        self.assertIn("excludes overnight routes", approach)
+        self.assertIn(
+            "Speaker notes: Walk through the proposed approach: Explain where the training lane prints route labels.",
+            approach,
+        )
+        self.assertIn("Amara Del will decide", decision)
+        self.assertEqual(body.count("Speaker notes:"), 4)
+        self.assertEqual(body.count("north dispatch booth"), 1)
+
+    def test_deck_keeps_reported_business_impact_even_when_model_prefers_biography(
+        self,
+    ):
+        harness = Harness(writer_mode="auto")
+        data = {
+            "prompt": "Draft a sales deck about the ferry ticket pilot. Cover the current problem, the scope, the evidence to collect, and the next review.",
+            "profile": {"person": "Tara Stone"},
+            "pack": [
+                {
+                    "id": "ferry-call",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": (
+                        "Tara Stone runs operations for the inter-island ferry.\n"
+                        "Tara: Dispatchers misplace the dock tickets during shift changes. "
+                        "We agreed to try a shared envelope at the east pier. "
+                        "We will record which tickets reach the next dispatcher. "
+                        "I will review the results with the dock supervisors."
+                    ),
+                }
+            ],
+            "trace": [],
+        }
+
+        def prefer_biography(payload, **_options):
+            state = json.loads(payload["prompt"])
+            biography = next(
+                row["id"]
+                for row in state["statements"]
+                if "runs operations" in row["text"]
+            )
+            return json.dumps(
+                {
+                    "sections": {
+                        heading: {"statements": [biography], "speaker_note": biography}
+                        for heading in state["headings"]
+                    }
+                }
+            )
+
+        with patch("harness.generate", side_effect=prefer_biography) as generate:
+            for _ in range(20):
+                if harness.step_section("ferry", "deck", data):
+                    break
+            generate.assert_called_once()
+
+        def match(heading):
+            return data["body"].split(f"## {heading}\n\n", 1)[1].split("\n\n## ", 1)[0]
+
+        self.assertIn(
+            "Dispatchers misplace the dock tickets", match("Current workflow")
+        )
+        self.assertIn("agreed to try a shared envelope", match("Proposed approach"))
+        self.assertIn("record which tickets", match("Evidence to collect"))
+        self.assertIn(
+            "review the results with the dock supervisors", match("Next steps")
+        )
+        self.assertNotIn("runs operations", match("Current workflow"))
+        harness.verify("ferry", "deck", data)
+
+    def test_white_paper_evaluation_separates_measurement_design_and_current_status(
+        self,
+    ):
+        data = {
+            "prompt": "Draft a short white paper about testing a library checkout change and evaluating the trial.",
+            "pack": [
+                {
+                    "id": "library-proposal",
+                    "folder": "docs",
+                    "title": "Proposed branch pilot",
+                    "body": (
+                        "Clerks sometimes omit the return desk from the borrower receipt.\n"
+                        "Test a return desk field at one training branch.\n"
+                        "Production branches will remain unchanged."
+                    ),
+                },
+                {
+                    "id": "measurement-plan",
+                    "folder": "docs",
+                    "title": "Evaluation plan",
+                    "body": (
+                        "Count incomplete receipts and measure average correction time.\n"
+                        "The proposed comparison uses two training shifts before and after the correction.\n"
+                        "The trial has not yet produced any results."
+                    ),
+                },
+                {
+                    "id": "old-illustration",
+                    "folder": "docs",
+                    "title": "Examples for a different process",
+                    "body": (
+                        "A 72 percent reduction was a hypothetical example from another workflow."
+                    ),
+                },
+            ],
+        }
+        data["body"] = self.harness.draft("library", "white_paper", data)
+        evaluation = (
+            data["body"].split("## Evaluation\n\n")[1].split("## Next steps")[0]
+        )
+        for required in (
+            "Count incomplete receipts",
+            "before and after the correction",
+            "has not yet produced any results",
+        ):
+            self.assertIn(required, evaluation)
+        self.assertNotIn("72 percent", data["body"])
+        self.harness.verify("library", "white_paper", data)
+        data["body"] += (
+            "\n\nA 72 percent reduction was a hypothetical example from another workflow. [[old-illustration]]"
+        )
+        with self.assertRaises(NeedsJudgment):
+            self.harness.verify("library", "white_paper", data)
+
+    def test_messaging_counts_different_proofs_and_saves_the_actual_safeguard(self):
+        data = {
+            "prompt": "Draft positioning for the training yard. Give me three different proof points and respond to the objection about replacing access review.",
+            "pack": [
+                {
+                    "id": "targets",
+                    "title": "Training yard audience",
+                    "body": (
+                        "The intended audience is yard managers who train apprentices.\n"
+                        "A sample route card helps structure the apprentice handoff.\n"
+                        "The training lane uses sample tags only."
+                    ),
+                },
+                {
+                    "id": "capabilities",
+                    "title": "Route card capabilities",
+                    "body": (
+                        "An apprentice can record the lane number.\n"
+                        "A mentor can review a completed route.\n"
+                        "Staff can flag a missing vehicle tag."
+                    ),
+                },
+                {
+                    "id": "continuity",
+                    "title": "Access review objection",
+                    "body": (
+                        "Sam asked whether the training yard replaces the current access review.\n"
+                        "The organizers agreed to keep that access review in place."
+                    ),
+                },
+            ],
+        }
+        data["body"] = self.harness.draft("yard", "messaging", data)
+        proof, response = (
+            data["body"]
+            .split("## Proof points\n\n")[1]
+            .split("## Objection response\n\n")
+        )
+        self.assertEqual(
+            len([line for line in proof.splitlines() if line.startswith("- ")]), 3
+        )
+        self.assertIn("keep that access review in place", response)
+        self.assertIn("training lane uses sample tags only", response)
+        self.assertIn(
+            "helps structure the apprentice handoff",
+            data["body"].split("## Positioning\n\n")[1].split("## Proof points")[0],
+        )
+        self.harness.verify("yard", "messaging", data)
+
+    def test_section_critic_receives_the_selected_purpose_only(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = self.data(
+            "Cover the pilot scope, evidence, and decision owner on separate slides."
+        )
+        data["body"] = (
+            "## Current workflow\n\nThe checkout desk transcribes the serial number."
+        )
+
+        def local_response(payload, **options):
+            state = json.loads(payload["prompt"])
+            self.assertEqual(state["section"], "Current workflow")
+            self.assertIn("workflow", state["request"])
+            self.assertNotIn("decision owner", state["request"])
+            return json.dumps(
+                {key: [] for key in ("audience", "evidence", "structure", "voice")}
+            )
+
+        with patch("harness.generate", side_effect=local_response):
+            self.assertTrue(
+                all(
+                    row["passed"]
+                    for row in harness.workspace_critics(
+                        "deck", data, "Current workflow", 15, {}
+                    )
+                )
+            )
 
     def test_named_weekday_uses_matching_call_and_leaves_account_context(self):
         data = self.data("Draft the follow-up to Jules from Tuesday’s call.")

@@ -1,8 +1,8 @@
 # Fieldwork
 
-Fieldwork lets a seller turn meeting notes and account records into follow-up emails, briefs and sales decks while offline. Open a draft beside its sources, edit it, and decide what to approve when you reconnect. This single-user prototype emulates its external services locally, including Gmail and HubSpot.
+Fieldwork lets a seller turn meeting notes and account records into follow-up emails, briefs and sales decks while offline. Open a draft beside its sources, edit it, and decide what to approve when you reconnect. The laptop app syncs your connected sources into a private Markdown vault. The public browser demo uses fictional accounts and simulated destinations.
 
-[Try the live demo](https://nicolas-found42.github.io/gtm-agent/) · [Run on a laptop](#quick-start--laptop) · [See measured draft quality](docs/followup-quality.md#held-out-results-for-the-first-candidate)
+[Try the live demo](https://nicolas-found42.github.io/gtm-agent/) · [Run on a laptop](#quick-start--laptop) · [See measured draft quality](docs/workspace-review/offline-acceptance.md)
 
 [![Fieldwork’s flight desk showing a Fenwick Supply session, account context, and two recent drafts](docs/flight-desk.png)](https://nicolas-found42.github.io/gtm-agent/)
 
@@ -22,15 +22,17 @@ Download a sales deck with speaker notes from a fictional account. The first vis
 
 ### Quick start — laptop
 
-With Git and Python 3.11 or newer on macOS or Linux, run the following in a terminal. This creates a disposable plaintext workspace and runs without a model server.
+On a Mac with Python 3.11 or newer and Ollama running, start the encrypted personal workspace. Provision the models once while online. An existing installation of the models can be used immediately.
 
 ```sh
-git clone https://github.com/nicolas-found42/gtm-agent.git
-cd gtm-agent
-python3 app.py --data "$(mktemp -d)" --writer recorded
+ollama pull gemma4:26b
+ollama pull all-minilm:22m
+python3 app.py
 ```
 
-Open the address printed in the terminal (normally [the local flight desk](http://127.0.0.1:8741)). Select **Fenwick Supply**, choose **Start session**, then **Follow-up** and **Run request**. Open the email in **Review queue** to read its sources or download the Markdown. Press Ctrl-C in the terminal to stop the server. To keep working in the same workspace across launches, pass the same directory to `--data`.
+Open the loopback address printed in the terminal. In **Connections → Local folders**, add a folder of working documents, or set up one of the nine account connectors. Start a session in **Flight desk**, then ask for a brief or save a decision. **Settings** holds your writing profile and email approval preferences. The writer, search, dictation, and queue run locally. The approval log distinguishes a saved approval from a provider receipt. [Connect account sources](docs/connect-account-sources.md)
+
+Use `--data DIR` for an explicitly selected plaintext workspace, including on Linux. To try the laptop demo in an isolated directory, use `python3 app.py --demo --data "$(mktemp -d)" --writer recorded`. Older prototype workspaces keep their fictional records and simulated deliveries. The personal app creates a separate encrypted image named `Sales workspace.sparsebundle`; use `--encrypted-image` to reopen a previous image.
 
 ### Quick start — macOS menu bar
 
@@ -46,7 +48,7 @@ Open **Fieldwork.app** in Finder, then choose **Open flight desk** from its menu
 
 ### Vault
 
-When a customer asks what you agreed on, open **Vault** to find the meeting transcript, email or CRM record behind the answer. On a laptop the vault is a folder of linked Markdown notes you can also open in Obsidian. Records retain their source IDs, so you can trace a draft back to the conversation. Simulated source changes enter the vault on sync.
+When a customer asks what you agreed on, open **Vault** to find the meeting transcript, email or CRM record behind the answer. On a laptop the vault is a folder of linked Markdown notes you can also open in Obsidian. Records retain their source IDs, so you can trace a draft back to the conversation. Each connected service keeps its own sync cursor. Local folders also refresh while cloud sync is paused. MiniLM embeddings, keyword matches and linked notes contribute to retrieval. PDF import preserves page numbers. Poppler reads text pages, and Tesseract reads English scanned pages locally. Connections reports files that could not be imported and retries them.
 
 ### Session
 
@@ -54,7 +56,7 @@ A session groups requests, notes and answers for an account. Use **Save as note*
 
 ### Review queue
 
-Each draft in **Review queue** carries its sources and review findings. Check names, commitments and dates against the linked notes. **Ready** means the draft is available for human review. In the first held-out follow-up trial, two independent editors changed 67.6% and 73.4% of the delivered words. Both exceeded the PRD’s under-20% target. The evaluation used fictional accounts and AI editors. [Trial results and evidence](docs/followup-quality.md#held-out-results-for-the-first-candidate)
+Each draft in **Review queue** carries its sources and review findings. Check names, commitments and dates against the linked notes. **Ready** means the draft is available for human review. Independent development reviews have found omissions even in drafts with correct citations. **Rate the first draft** records whether the vault found the needed context and how many claims lacked support. [Offline quality and evidence](docs/workspace-review/offline-acceptance.md)
 
 <a name="take-a-simulated-flight"></a>
 
@@ -62,19 +64,32 @@ Each draft in **Review queue** carries its sources and review findings. Check na
 
 ### Review a draft after reconnecting
 
-1. Open a draft in the [review queue](#review-queue) and inspect a linked source. To try a change, stage an update to that record in **Vault** while the desk is offline.
-2. Choose **Reconnect & sync**. If the source changed, compare the previous and current versions and regenerate the draft. A stale source or failed verification blocks approval.
-3. Review any outstanding findings, then approve the item. **Activity** shows the destination, payload and any derived tasks. With the default Gmail preference, approval creates a simulated Gmail draft.
+1. In **Review queue**, open a draft. Select any numbered citation to inspect its source, then choose **Back to draft**.
+2. On reconnect the app refreshes connected sources. If a record has changed, inspect the differences and regenerate the draft. Verification and staleness checks run before approval.
+3. Edit, approve, reject, regenerate, or snooze the item. Approval creates a Gmail draft by default. **Activity** shows each approved destination, claimed delivery, provider receipt, or recovery action. If a destination has no connected account, finish its setup and choose **Continue delivery**.
 
-### Enable a local model for new follow-ups
+### Use the selected local model
 
-On the laptop, install Ollama and run `ollama pull gemma4:26b` while online. Keep Ollama running and start Fieldwork with its default `--writer auto` setting. For a new conversation, the app can draft and check the email locally. If inference is unavailable, it can assemble a draft from source passages. Prepared examples use recordings. The browser demo always uses the model-free writer. [Local model configuration](#writer-settings)
+The workspace uses the installed `gemma4:26b` writer through loopback Ollama. **Settings → Check local models** shows each configured model’s installed revision and which roles use it. The job trace records which model or fallback actually produced a draft. The hosted browser demo uses recordings and source-based drafts. [Harness evidence](docs/prototype-research.md)
 
 ### Dictate a request on Apple Silicon
 
-Install FFmpeg on the Mac. Install `mlx-whisper==0.4.3` in a Python 3.12 virtual environment named `.voice` in the repository root. Set `FIELDWORK_WHISPER_MODEL` to a local MLX Whisper Base English model folder containing `config.json` and `weights.npz`. If the executable is elsewhere, set `FIELDWORK_VOICE_CLI` to its path.
+On an Apple Silicon Mac with Homebrew, provision the local speech engine and English weights once while online. The model revision below is the one Fieldwork checks by default.
+
+```sh
+brew install python@3.12 ffmpeg poppler tesseract
+python3.12 -m venv .voice
+.voice/bin/python -m pip install 'mlx-whisper==0.4.3'
+.voice/bin/python -c 'from huggingface_hub import snapshot_download; snapshot_download("mlx-community/whisper-base.en-mlx", revision="aa0678c3466ed62c5c6114ec600a0e1f96820089", allow_patterns=["config.json", "weights.npz"])'
+```
+
+For a custom installation, set `FIELDWORK_WHISPER_MODEL` to the model directory and `FIELDWORK_VOICE_CLI` to the local executable. The menu bar app records the executable path at build time.
 
 Choose **Start voice session** on the laptop. Each utterance is transcribed locally and saved to the [session](#session) until you end it. [Local transcription requirements](voice.py)
+
+### Install a managed workspace
+
+An administrator can enroll a separate encrypted workspace, sign its source and retention settings, and revoke its local key on reconnect. [Managed pilot guide](docs/managed-pilot.md)
 
 ### Try the managed-device emulator
 
@@ -91,17 +106,19 @@ The lab keeps each device in a separate workspace. With the same lab path, `stat
 
 ### Evaluate an installation
 
-Open **Activity → Quality measurements** for the installation’s offline completion, edit and approval rates. The same readout is available through `python3 -m evaluation /path/to/workspace`. For a repeatable follow-up comparison, use the [offline editorial evaluation guide](docs/followup-quality.md#run-an-independent-review).
+Open **Activity → Quality measurements** for this installation’s offline completion, edits, approval rates, audited claims, and median time from request to review. The same readout is available through `python3 -m evaluation /path/to/workspace`. For a repeatable follow-up comparison, use the [offline editorial evaluation guide](docs/followup-quality.md#run-an-independent-review).
 
-From the repository root, run the Python tests, the Node.js voice tests and the bundled fictional cases.
+Choose **Save private review set** in Activity to keep approved copy with the exact evidence used to draft it. The event log shows the file under `vault/_system/evaluations/`. Use it to compare future drafts against the seller’s edits. [Private evaluation guide](docs/golden-evaluation.md)
+
+From the repository root, run the Python tests, the Node.js voice and interface tests, and the bundled fictional cases.
 
 ```sh
 python3 -m unittest discover -s tests -v
-node --test tests/voice_processor.test.mjs
+node --test tests/*.test.mjs
 python3 -m harness
 ```
 
-Use `python3 -m harness --eval PATH` for a local corpus in the [fixture format](fixtures/harness-eval.json). Actual seller acceptance and 24-hour flight endurance still require field observations. [Prototype measurements](docs/prototype-research.md) · [Product requirements](docs/gtm-agent-prd.md)
+Use `python3 -m harness --eval PATH` for a local corpus in the [fixture format](fixtures/harness-eval.json). For a private historical corpus and blinded seller assessment across all eight output types, use the [golden evaluation guide](docs/golden-evaluation.md). Actual seller acceptance, flight endurance, and commercial pilot acceptance require field observations. [Prototype measurements](docs/prototype-research.md) · [Product requirements](docs/gtm-agent-prd.md)
 
 <a name="vault-models-and-adapters"></a>
 
@@ -123,7 +140,7 @@ A workspace’s optional `harness.json` selects role models, per-task limits and
 
 ### Downloads and destinations
 
-| Draft | Downloads | Default simulated destination |
+| Draft | Downloads | Default destination |
 | --- | --- | --- |
 | Follow-up email | Markdown | Gmail drafts |
 | Internal or partner brief | Markdown, Word | Drive documents |
@@ -133,7 +150,7 @@ A workspace’s optional `harness.json` selects role models, per-task limits and
 | Tasks and follow-ups | Markdown, JSON | Taming the Dragon |
 | CRM notes | Markdown, JSON | HubSpot notes |
 
-Downloads are available from the [review queue](#review-queue). Source adapters emulate email, calendar, Drive, CRM, Notion, Asana, Slack, meeting transcripts and local files. Approved work goes to a local destination emulator. [Source catalog](vault_sources.py) · [Output formats and destinations](outputs.py)
+Downloads are available from the [review queue](#review-queue). The laptop adapters read the configured services and watch local folders. Internal briefs can also go to Notion, sales decks can upload to Drive as PowerPoint, and approved tasks can go to Asana or HubSpot. The public demo retains its local destination emulator. [Source catalog](vault_sources.py) · [Output formats and destinations](outputs.py)
 
 ### Browser build and deployment
 

@@ -1,4 +1,4 @@
-"""Offline output contracts, local file exports, and simulated approval payloads."""
+"""Offline output contracts, local file exports, and approved delivery payloads."""
 
 import json
 import re
@@ -50,6 +50,12 @@ OUTPUTS = {
     ),
 }
 
+DELIVERY_OPTIONS = {
+    "brief": {"drive": "Drive documents", "notion": "Notion"},
+    "deck": {"slides": "Google Slides", "drive": "Drive presentations"},
+    "task": {"hubspot": "HubSpot tasks", "asana": "Asana tasks"},
+}
+
 MIME_TYPES = {
     "md": "text/markdown",
     "json": "application/json",
@@ -62,10 +68,13 @@ MAILBOX = re.compile(
     r"[^@\s<>,;\x00-\x1f\x7f]+@[^@\s<>,;\x00-\x1f\x7f]+\.[^@\s<>,;.\x00-\x1f\x7f]+"
 )
 NOTE_MARKER = re.compile(
-    r"^\s*(?:\*\*)?speaker notes\s*(?::|\*\*|$)\s*(?:\*\*)?\s*", re.IGNORECASE
+    r"^\s*(?:#{3,6}\s+)?(?:\*\*)?speaker notes\s*(?::|\*\*|$)\s*"
+    r"(?:\*\*|:)?\s*",
+    re.IGNORECASE,
 )
 WIKILINK = re.compile(r"\[\[([^\]\n|]+)(?:\|[^\]\n]*)?\]\]")
 INLINE_REFERENCE = re.compile(r"[ \t]*" + WIKILINK.pattern)
+CITATION_CHAIN = re.compile(r"(?:[ \t]*" + WIKILINK.pattern + r")+")
 LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 TASK_LABEL = re.compile(r"^task:\s*", re.IGNORECASE)
 COMMITMENT = re.compile(
@@ -83,6 +92,11 @@ DUE_SUFFIX = re.compile(
 )
 QUOTED = re.compile(r'“[^”]*”|"[^"]*"')
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+EMPTY_ACTION = re.compile(
+    r"^(?:confirm what should be included in this section|none(?: identified)?|n/?a|tbd)\.?$",
+    re.IGNORECASE,
+)
+CODE_FENCE = re.compile(r"^\s{0,3}(?P<delimiter>`{3,}|~{3,})")
 
 
 def source_ids(pack):
@@ -97,7 +111,11 @@ def _entry(line, known_sources):
 
 def _action_lines(line, structured):
     if structured:
-        yield TASK_LABEL.sub("", line), False
+        line = TASK_LABEL.sub("", line)
+        if declaration := COMMITMENT.match(line):
+            yield declaration["action"], True
+        elif not EMPTY_ACTION.fullmatch(line):
+            yield line, False
         return
     quotes = iter(QUOTED.finditer(line))
     quoted = next(quotes, None)
@@ -119,7 +137,17 @@ def _action_lines(line, structured):
 def task_items(draft, evidence, explicit=False):
     """Recognize explicit task rows and direct commitments in reviewed copy."""
     items = {}
+    fence = ""
     for line in draft.splitlines():
+        if marker := CODE_FENCE.match(line):
+            delimiter = marker["delimiter"]
+            if not fence:
+                fence = delimiter
+            elif delimiter.startswith(fence) and not line[marker.end() :].strip():
+                fence = ""
+            continue
+        if fence:
+            continue
         content, citations = _entry(line, evidence)
         if not content or content.startswith(("#", ">")):
             continue
@@ -165,34 +193,106 @@ def _notes(draft, evidence):
     ]
 
 
-def _slides(draft, title):
+def _slides(draft, title, evidence, *, numbers=None):
     slides = []
-    slide = {"title": title, "bullets": [], "notes": ""}
+    slide = {"title": title, "bullets": [], "notes": "", "source_ids": []}
     speaking = False
-    for line in draft.splitlines():
-        line = line.strip()
-        if not line or line.startswith("# "):
+    deliberate_slide = False
+    fence = ""
+    for raw_line in draft.splitlines():
+        if marker := CODE_FENCE.match(raw_line):
+            delimiter = marker["delimiter"]
+            if not fence:
+                fence = delimiter
+            elif delimiter.startswith(fence) and not raw_line[marker.end() :].strip():
+                fence = ""
             continue
-        if line.startswith("## "):
-            if slide["bullets"] or slide["notes"]:
+        line = raw_line.strip()
+        if not fence and line.startswith("## "):
+            if deliberate_slide or slide["bullets"] or slide["notes"]:
                 slides.append(slide)
-            slide = {"title": line[3:].strip(), "bullets": [], "notes": ""}
+            heading, citations = _entry(line[3:], evidence)
+            slide = {
+                "title": _with_citations(heading, citations, numbers) or title,
+                "bullets": [],
+                "notes": "",
+                "source_ids": citations,
+            }
+            deliberate_slide = True
             speaking = False
             continue
-        marker = NOTE_MARKER.match(line)
-        if marker:
+        if not line or (not fence and line.startswith("# ")):
+            continue
+        if not fence and (marker := NOTE_MARKER.match(line)):
             speaking = True
             line = line[marker.end() :]
+        line, citations = _entry(line, evidence)
+        slide["source_ids"] = list(dict.fromkeys([*slide["source_ids"], *citations]))
+        line = _with_citations(line, citations, numbers)
         if line and speaking:
-            slide["notes"] += ("\n" if slide["notes"] else "") + line.strip("* ")
+            slide["notes"] += ("\n" if slide["notes"] else "") + line
         elif line:
-            slide["bullets"].append(LIST_MARKER.sub("", line))
-    if slide["bullets"] or slide["notes"] or not slides:
+            slide["bullets"].append(line)
+    if deliberate_slide or slide["bullets"] or slide["notes"] or not slides:
         slides.append(slide)
     return slides
 
 
-def destination(kind, *, send_email=False):
+def _citation_label(source_names, numbers):
+    if not numbers:
+        return ""
+    labels = list(
+        dict.fromkeys(str(numbers[name]) for name in source_names if name in numbers)
+    )
+    return f" [{', '.join(labels)}]" if labels else ""
+
+
+def _with_citations(text, source_names, numbers):
+    return text + _citation_label(source_names, numbers) if text else text
+
+
+def _numbered(draft, numbers):
+    return CITATION_CHAIN.sub(
+        lambda match: _citation_label(WIKILINK.findall(match[0]), numbers), draft
+    )
+
+
+def _source_type(value):
+    return " ".join(value.split())[:60] if isinstance(value, str) else ""
+
+
+def _references(ids, pack, *, pdf=False):
+    records = {record["id"]: record for record in pack}
+    labels = []
+    for index, identity in enumerate(ids, 1):
+        record = records.get(identity, {})
+        source = _source_type(record.get("source"))
+        title = record.get("title", "")
+        title = " ".join(title.split())[:150] if isinstance(title, str) else ""
+        if title == identity:
+            title = ""
+        label = (
+            f"{title} ({source})"
+            if title and source and title != source
+            else title or source or "Vault note"
+        )
+        if pdf:
+            try:
+                label.encode("cp1252")
+            except UnicodeEncodeError:
+                label = (source or "Vault note").encode(
+                    "cp1252", errors="ignore"
+                ).decode("cp1252") or "Vault note"
+        labels.append(f"[{index}] {label}")
+    return labels
+
+
+def destination(kind, *, send_email=False, delivery_provider=None):
+    if delivery_provider is not None:
+        choices = DELIVERY_OPTIONS.get(kind, {})
+        if not isinstance(delivery_provider, str) or delivery_provider not in choices:
+            raise ValueError("Choose a supported delivery destination for this draft.")
+        return choices[delivery_provider]
     return "Gmail sent" if kind == "email" and send_email else OUTPUTS[kind].destination
 
 
@@ -252,6 +352,7 @@ def output_metadata(
     send_email=False,
     headers=None,
     verified_source_ids=None,
+    delivery_provider=None,
 ):
     spec = OUTPUTS[kind]
     evidence = source_ids(pack)
@@ -260,23 +361,39 @@ def output_metadata(
             identity for identity in WIKILINK.findall(draft) if identity in evidence
         )
     )
-    if verified_source_ids:
-        cited = [identity for identity in verified_source_ids if identity in evidence]
+    if verified_source_ids is not None:
+        cited = list(
+            dict.fromkeys(
+                identity for identity in verified_source_ids if identity in evidence
+            )
+        )
+    else:
+        cited = cited or evidence
     formats = list(spec.formats)
     unavailable = {}
     if "pdf" in formats:
         try:
-            draft.encode("cp1252")
+            INLINE_REFERENCE.sub("", draft).encode("cp1252")
+            if not draft.lstrip().startswith("# "):
+                title.encode("cp1252")
         except UnicodeEncodeError:
             formats.remove("pdf")
             unavailable["pdf"] = (
                 "This PDF font cannot represent part of the draft. Download the Word file to preserve all characters."
             )
     metadata = {
-        "destination": destination(kind, send_email=send_email),
+        "destination": destination(
+            kind, send_email=send_email, delivery_provider=delivery_provider
+        ),
+        "delivery_provider": delivery_provider
+        or next(iter(DELIVERY_OPTIONS.get(kind, {})), None),
+        "delivery_options": [
+            {"provider": provider, "destination": target}
+            for provider, target in DELIVERY_OPTIONS.get(kind, {}).items()
+        ],
         "formats": formats,
         "unavailable_formats": unavailable,
-        "source_ids": cited or evidence,
+        "source_ids": cited,
         "tasks": task_items(draft, evidence, explicit=kind == "task"),
     }
     if kind == "email":
@@ -291,13 +408,15 @@ def output_metadata(
             )
         metadata.update(envelope, recipient_options=email_recipients(account))
     if kind == "deck":
-        metadata["slides"] = _slides(draft, title)
+        metadata["slides"] = _slides(draft, title, cited)
     if kind == "crm_note":
         metadata["notes"] = _notes(draft, evidence)
     return metadata
 
 
-def approval_payloads(job, account, *, send_email=False, verified_source_ids=None):
+def approval_payloads(
+    job, account, *, send_email=False, verified_source_ids=None, delivery_provider=None
+):
     """Describe provider operations. The caller records them only after approval."""
     kind, title, body = (job[key] for key in ("kind", "title", "body"))
     meta = output_metadata(
@@ -309,6 +428,9 @@ def approval_payloads(job, account, *, send_email=False, verified_source_ids=Non
         send_email=send_email,
         headers=job.get("email_headers"),
         verified_source_ids=verified_source_ids,
+        delivery_provider=job.get("delivery_provider")
+        if delivery_provider is None
+        else delivery_provider,
     )
     if issue := meta.get("delivery_issue"):
         raise ValueError(issue)
@@ -324,18 +446,21 @@ def approval_payloads(job, account, *, send_email=False, verified_source_ids=Non
         "operation": "add_to_work_plan",
         "tasks": meta["tasks"],
     }
+    provider = meta["delivery_provider"]
+    base = {**base, "body": INLINE_REFERENCE.sub("", body)}
+    if provider:
+        base["delivery_provider"] = provider
     if kind == "task":
-        hubspot = {
+        primary = {
             **base,
             "operation": "create_tasks",
             "tasks": meta["tasks"],
             "deal": account.get("deal", ""),
         }
-        return {"Taming the Dragon": dragon, "HubSpot tasks": hubspot}
+        return {"Taming the Dragon": dragon, DELIVERY_OPTIONS[kind][provider]: primary}
     if kind == "email":
         primary = {
             **base,
-            "body": INLINE_REFERENCE.sub("", body),
             "operation": "send_email" if send_email else "create_draft",
             "to": meta["to"],
             "cc": meta["cc"],
@@ -349,16 +474,26 @@ def approval_payloads(job, account, *, send_email=False, verified_source_ids=Non
             "notes": meta["notes"],
         }
     elif kind == "deck":
+        numbers = {identity: i for i, identity in enumerate(meta["source_ids"], 1)}
         primary = {
             **base,
             "operation": "create_presentation",
-            "slides": meta["slides"],
+            "slides": [
+                {key: slide[key] for key in ("title", "bullets", "notes")}
+                for slide in _slides(body, title, meta["source_ids"], numbers=numbers)
+            ],
             "format": "pptx",
         }
-    elif kind == "messaging":
+    elif kind == "messaging" or provider == "notion":
         primary = {**base, "operation": "create_page", "format": "md"}
     else:
-        primary = {**base, "operation": "create_document", "format": "docx"}
+        numbers = {identity: i for i, identity in enumerate(meta["source_ids"], 1)}
+        primary = {
+            **base,
+            "body": _numbered(body, numbers),
+            "operation": "create_document",
+            "format": "docx",
+        }
     return {meta["destination"]: primary, "Taming the Dragon": dragon}
 
 
@@ -389,9 +524,8 @@ def export_artifact(job, format):
         raise ValueError(reason)
     name = normalize("NFKD", job["title"]).encode("ascii", "ignore").decode()
     slug = re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")[:80] or "fieldwork-draft"
-    markdown = _markdown(draft, job, metadata)
     if format == "md":
-        content = markdown.encode("utf-8")
+        content = _markdown(draft, job, metadata).encode("utf-8")
     elif format == "json":
         payload = {
             "title": job["title"],
@@ -404,10 +538,24 @@ def export_artifact(job, format):
         content = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode(
             "utf-8"
         )
-    elif format == "docx":
-        content = render_document(markdown)
-    elif format == "pdf":
-        content = render_pdf(markdown)
     else:
-        content = render_deck(metadata["slides"], metadata["source_ids"])
+        ids = list(dict.fromkeys(metadata.get("source_ids", ())))
+        references = _references(ids, job.get("pack", ()), pdf=format == "pdf")
+        numbers = {identity: i for i, identity in enumerate(ids, 1)}
+        if format == "pptx":
+            # Saved destination payloads carry formatted slides and never carry source titles.
+            slides = (
+                _slides(draft, job["title"], ids, numbers=numbers)
+                if WIKILINK.search(draft) or not metadata.get("slides")
+                else metadata["slides"]
+            )
+            content = render_deck(slides, references, source_ids=ids)
+        else:
+            copy = _numbered(draft, numbers)
+            if not copy.lstrip().startswith("# "):
+                copy = f"# {job['title']}\n\n{copy}"
+            if references:
+                copy += "\n\n## Sources\n\n" + "\n\n".join(references)
+            render = render_document if format == "docx" else render_pdf
+            content = render(copy, source_ids=ids)
     return f"{slug}.{format}", MIME_TYPES[format], content

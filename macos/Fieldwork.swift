@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 import WebKit
 
 private let hotKeyID = EventHotKeyID(signature: 0x46574B31, id: 1)
@@ -44,7 +45,7 @@ private struct SessionCommand: Encodable {
 }
 
 @MainActor
-private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDelegate,
+private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate,
     WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate
 {
     private var server: Process?
@@ -55,6 +56,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var sessionItem: NSMenuItem?
+    private var loginItem: NSMenuItem?
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var active = false
@@ -63,6 +65,8 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
     private var shouldToggle = false
     private var toggling = false
     private var quitting = false
+    private var managingWorkspace = false
+    private var workspaceRevoked = false
     private var quitReply: NSApplication?
     private var downloads: [ObjectIdentifier: (temporary: URL, target: URL, replace: Bool)] = [:]
 
@@ -81,13 +85,45 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
         menu.addItem(openItem)
         menu.addItem(sessionItem)
         menu.addItem(.separator())
+        if #available(macOS 13.0, *) {
+            let item = NSMenuItem(title: "Open at login", action: #selector(toggleLoginItem), keyEquivalent: "")
+            item.target = self
+            loginItem = item
+            menu.addItem(item)
+        }
         menu.addItem(withTitle: "Quit Fieldwork", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.delegate = self
         bar.menu = menu
         if !installHotKey() {
             let unavailable = NSMenuItem(title: "Ctrl+Option+Space unavailable", action: nil, keyEquivalent: "")
             menu.insertItem(unavailable, at: 2)
         }
         startServer()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if #available(macOS 13.0, *) {
+            let status = SMAppService.mainApp.status
+            loginItem?.state = status == .enabled ? .on : status == .requiresApproval ? .mixed : .off
+        }
+    }
+
+    @objc private func toggleLoginItem() {
+        guard #available(macOS 13.0, *) else { return }
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled:
+                try service.unregister()
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
+                try service.register()
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            }
+        } catch {
+            report("Fieldwork could not change its login setting. Check Login Items in System Settings.")
+        }
     }
 
     private func installHotKey() -> Bool {
@@ -100,25 +136,33 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
 
     private func startServer() {
         guard server == nil, let resources = Bundle.main.resourceURL else { return }
+        serverOutput.removeAll()
         let process = Process()
         let env = ProcessInfo.processInfo.environment
-        guard let python = env["FIELDWORK_PYTHON"] ?? Bundle.main.object(forInfoDictionaryKey: "FieldworkPython") as? String else {
+        managingWorkspace = false
+        workspaceRevoked = false
+        guard let python = pythonExecutable(env) else {
             report("Fieldwork needs Python 3.11 or later. Rebuild it with a local Python installation.")
             return
         }
         process.executableURL = URL(fileURLWithPath: python)
         process.currentDirectoryURL = resources
         var arguments = [resources.appendingPathComponent("app.py").path, "--port", "0"]
-        if let workspace = env["FIELDWORK_DATA"] {
+        if let profile = env["FIELDWORK_MANAGED_PROFILE"] {
+            arguments += ["--managed-profile", NSString(string: profile).expandingTildeInPath]
+            managingWorkspace = true
+        } else if let lab = env["FIELDWORK_MANAGED_LAB"], let device = env["FIELDWORK_DEVICE"] {
+            arguments += ["--managed-lab", lab, "--device", device]
+        } else if let workspace = env["FIELDWORK_DATA"] {
             arguments += ["--data", workspace]
         } else if let image = env["FIELDWORK_ENCRYPTED_IMAGE"] {
             arguments += ["--encrypted-image", image]
+        } else if let profile = Bundle.main.object(forInfoDictionaryKey: "FieldworkManagedProfile") as? String {
+            arguments += ["--managed-profile", NSString(string: profile).expandingTildeInPath]
+            managingWorkspace = true
         }
         if let writer = env["FIELDWORK_WRITER"] {
             arguments += ["--writer", writer]
-        }
-        if let lab = env["FIELDWORK_MANAGED_LAB"], let device = env["FIELDWORK_DEVICE"] {
-            arguments += ["--managed-lab", lab, "--device", device]
         }
         process.arguments = arguments
         var runtimeEnvironment = env
@@ -153,13 +197,24 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
         }
     }
 
+    private func pythonExecutable(_ environment: [String: String]) -> String? {
+        if let explicit = environment["FIELDWORK_PYTHON"] {
+            return FileManager.default.isExecutableFile(atPath: explicit) ? explicit : nil
+        }
+        let configured = Bundle.main.object(forInfoDictionaryKey: "FieldworkPython") as? String
+        let candidates = [configured, "/opt/homebrew/bin/python3", "/usr/local/bin/python3"].compactMap { $0 }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     private func receive(_ bytes: Data) {
-        if home != nil { return }
         serverOutput.append(bytes)
         while let end = serverOutput.firstIndex(of: 10) {
             let line = String(decoding: serverOutput[..<end], as: UTF8.self)
             serverOutput.removeSubrange(...end)
-            if let url = deskURL(from: line) {
+            if line.contains("This managed workspace has been revoked.") {
+                workspaceRevoked = true
+            }
+            if home == nil, let url = deskURL(from: line) {
                 home = url
                 statusItem?.button?.toolTip = "Fieldwork offline work sessions"
                 if quitting {
@@ -170,7 +225,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
                 return
             }
             // Startup errors can contain instructions to unlock the local vault.
-            if !line.isEmpty { NSLog("%@", line) }
+            if home == nil && !line.isEmpty { NSLog("%@", line) }
         }
     }
 
@@ -192,6 +247,10 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
         webView = nil
         if quitting {
             finishQuit()
+        } else if workspaceRevoked {
+            report("Your administrator revoked this Fieldwork workspace.")
+        } else if managingWorkspace {
+            report("The managed Fieldwork service stopped. Open Fieldwork to check workspace access.")
         } else {
             report("The local service stopped. Unlock the macOS login Keychain, then open Fieldwork again. The startup details are in Console.")
         }
@@ -297,8 +356,31 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void)
     {
+        if action.targetFrame == nil {
+            // The UI delegate handles new windows. It requires a click in the desk.
+            return decisionHandler(.allow)
+        }
+        if openExternalLink(action) { return decisionHandler(.cancel) }
         guard localURL(action.request.url) else { return decisionHandler(.cancel) }
         decisionHandler(action.shouldPerformDownload ? .download : .allow)
+    }
+
+    private func openExternalLink(_ action: WKNavigationAction) -> Bool {
+        guard action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+              localURL(action.sourceFrame.request.url), let url = action.request.url,
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView?
+    {
+        if action.navigationType == .linkActivated, localURL(action.request.url) {
+            webView.load(action.request)
+        } else {
+            _ = openExternalLink(action)
+        }
+        return nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
@@ -388,7 +470,9 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSWindowDel
 
     func probeImmediateQuit() -> Bool {
         // A caller must explicitly select disposable data for this terminal-only probe.
-        guard ProcessInfo.processInfo.environment["FIELDWORK_DATA"] != nil else { return false }
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["FIELDWORK_DATA"] != nil, environment["FIELDWORK_MANAGED_PROFILE"] == nil,
+              environment["FIELDWORK_MANAGED_LAB"] == nil else { return false }
         startServer()
         guard let process = server else { return false }
         quitting = true

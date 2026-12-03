@@ -30,13 +30,12 @@ voice_cli=${FIELDWORK_VOICE_CLI:-"$source_root/.voice/bin/mlx_whisper"}
 if [ -x "$voice_cli" ]; then
     plutil -insert FieldworkVoiceCLI -string "$voice_cli" "$staged/Contents/Info.plist"
 fi
+if [ -n "${FIELDWORK_MANAGED_PROFILE:-}" ]; then
+    plutil -insert FieldworkManagedProfile -string "$FIELDWORK_MANAGED_PROFILE" "$staged/Contents/Info.plist"
+fi
 
-for module in app desk evaluation followup_edit followup_writer harness judgments local_writer managed_devices outputs renders scenarios vault vault_index vault_sources voice workspace_keychain workspace_storage; do
-    cp "$source_root/$module.py" "$resources/"
-done
-for asset in app.js favicon.svg index.html style.css voice-processor.js voice-session.js; do
-    cp "$source_root/public/$asset" "$resources/public/"
-done
+"$python" "$source_root/macos/bundle_modules.py" "$source_root" "$resources"
+cp -R "$source_root/public/." "$resources/public/"
 for fixture in harness-eval.json jev.json local-writer.json scenarios.json; do
     cp "$source_root/fixtures/$fixture" "$resources/fixtures/"
 done

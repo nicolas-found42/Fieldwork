@@ -8,11 +8,12 @@ import statistics
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime
-from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
 from outputs import INLINE_REFERENCE
+
+LIGHT_EDIT_THRESHOLD = 0.20
 
 
 def fraction(numerator, denominator):
@@ -23,22 +24,11 @@ def fraction(numerator, denominator):
     }
 
 
-def changed_words(before, after):
-    """Count a substitution once, insertion/deletion by word, preserving punctuation."""
-    if before == after:
-        return 0, len(before.split())
-    left, right = before.split(), after.split()
-    matcher = SequenceMatcher(a=left, b=right)
-    return sum(
-        max(j - i, n - m) for tag, i, j, m, n in matcher.get_opcodes() if tag != "equal"
-    ), len(left)
-
-
 WORD = re.compile(r"[^\W_]+(?:['’‐-][^\W_]+)*", re.UNICODE)
 
 
 def email_body(text):
-    """Use the same inline evidence cleanup as the email export and delivery."""
+    """Remove internal source markers before measuring the approved copy."""
     return INLINE_REFERENCE.sub("", text).strip()
 
 
@@ -99,14 +89,82 @@ def word_edits(before, after):
 
 @lru_cache(maxsize=64)
 def email_edit_count(before, after):
-    counts = word_edits(email_body(before), email_body(after))
-    return counts["distance"], counts["draft_words"]
+    """Count exact word edits for Activity without reconstructing the edit operations."""
+    original, revised = words(email_body(before)), words(email_body(after))
+    original_length = len(original)
+    if original == revised:
+        return 0, original_length
+    pattern, text = sorted((original, revised), key=len)
+    if not pattern:
+        return len(text), original_length
+
+    # Myers' bit-vector recurrence. A bit represents one word in the shorter text.
+    # https://doi.org/10.1145/316542.316550
+    positions = {}
+    for index, word in enumerate(pattern):
+        positions[word] = positions.get(word, 0) | (1 << index)
+    distance = len(pattern)
+    last_word = 1 << (distance - 1)
+    positive, negative = -1, 0
+    for word in text:
+        matches = positions.get(word, 0)
+        vertical = matches | negative
+        horizontal = (((matches & positive) + positive) ^ positive) | matches
+        greater = negative | ~(horizontal | positive)
+        smaller = positive & horizontal
+        distance += bool(greater & last_word) - bool(smaller & last_word)
+        greater = (greater << 1) | 1
+        smaller <<= 1
+        positive = smaller | ~(vertical | greater)
+        negative = greater & vertical
+    return distance, original_length
+
+
+def approved_edit_pairs(db, account, kind, *, limit=8):
+    """Return one first-draft / approved-revision pair per job on this account."""
+    rows = db.execute(
+        """select j.kind,j.data,e.before
+        from jobs j join edits e on e.id = (
+            select first.id from edits first where first.job = j.id
+            and first.before <> first.after and first.before <> ''
+            and substr(first.before,1,4) <> '---' || char(10)
+            order by first.id limit 1
+        )
+        where j.stage='approved' and j.account=?
+        order by (j.kind=?) desc, (select max(last.id) from edits last where last.job=j.id) desc
+        limit ?""",
+        (account, kind, limit * 3),
+    )
+    examples = []
+    unique = set()
+    for output_kind, raw, first_edit in rows:
+        data = json.loads(raw)
+        before = INLINE_REFERENCE.sub(
+            "", data.get("first_review_body") or first_edit
+        ).strip()
+        after = INLINE_REFERENCE.sub("", data.get("body", "")).strip()
+        pair = (before, after)
+        if before and after and before != after and pair not in unique:
+            unique.add(pair)
+            examples.append({"before": before, "after": after, "kind": output_kind})
+            if len(examples) == limit:
+                break
+    return examples
+
+
+def metric_target(reading, threshold, *, strict=False):
+    rate = reading["rate"]
+    if rate is None:
+        return "unmeasured"
+    return "pass" if (rate < threshold if strict else rate >= threshold) else "fail"
 
 
 def readout(db):
     offline_requested = offline_finished = accepted_lightly = decided = 0
     context_complete = context_rated = blocked = 0
     edited = original = 0
+    accepted = measured_approvals = 0
+    claim_audits = unsupported = 0
     email_decisions = email_light = email_changed = email_words = 0
     durations = defaultdict(list)
     edits = {}
@@ -142,24 +200,27 @@ def readout(db):
         if stage not in ("approved", "rejected"):
             continue
         decided += 1
+        claim_count = data.get("unsupported_claims")
+        if type(claim_count) is int and claim_count >= 0:
+            claim_audits += 1
+            unsupported += claim_count
         if kind == "email":
             email_decisions += 1
         if stage == "approved":
+            accepted += 1
             final = data.get("body", "")
-            initial = data.get("first_review_body", edits.get(identity, final))
-            changed, length = (
-                email_edit_count(initial, final)
-                if kind == "email"
-                else changed_words(initial, final)
-            )
-            edited += changed
-            original += length
-            light = bool(length and changed / length < 0.20)
-            accepted_lightly += int(light)
-            if kind == "email":
-                email_changed += changed
-                email_words += length
-                email_light += int(light)
+            initial = data.get("first_review_body") or edits.get(identity)
+            if initial:
+                changed, length = email_edit_count(initial, final)
+                measured_approvals += bool(length)
+                edited += changed
+                original += length
+                light = bool(length and changed / length < LIGHT_EDIT_THRESHOLD)
+                accepted_lightly += int(light)
+                if kind == "email":
+                    email_changed += changed
+                    email_words += length
+                    email_light += int(light)
         rating = data.get("context_complete")
         if type(rating) is bool:
             context_rated += 1
@@ -174,7 +235,8 @@ def readout(db):
                 "select source,seconds,indexed_at from vault_freshness order by source"
             )
         }
-    return {
+    metrics = {
+        "unsupported_claims": {"audited_drafts": claim_audits, "count": unsupported},
         "sync_freshness": sync_freshness,
         "offline_completion": fraction(offline_finished, offline_requested),
         "light_edit_acceptance": fraction(accepted_lightly, decided),
@@ -182,12 +244,29 @@ def readout(db):
         "followup_words_changed": fraction(email_changed, email_words),
         "followup_light_acceptance": fraction(email_light, email_decisions),
         "context_hit_rate": fraction(context_complete, context_rated),
+        "context_rating_coverage": fraction(context_rated, decided),
+        "approval_baseline_coverage": fraction(measured_approvals, accepted),
         "currently_blocked": blocked,
         "time_to_ready": {
             kind: {"count": len(values), "median_seconds": statistics.median(values)}
             for kind, values in sorted(durations.items())
         },
     }
+    metrics["targets"] = {
+        "offline_completion": metric_target(metrics["offline_completion"], 1.0),
+        "light_edit_acceptance": metric_target(metrics["light_edit_acceptance"], 0.8)
+        if measured_approvals == accepted
+        else "unmeasured",
+        "edit_size": metric_target(
+            metrics["edit_size"], LIGHT_EDIT_THRESHOLD, strict=True
+        )
+        if measured_approvals == accepted
+        else "unmeasured",
+        "context_hit_rate": metric_target(metrics["context_hit_rate"], 0.9)
+        if context_rated == decided
+        else "unmeasured",
+    }
+    return metrics
 
 
 def main():

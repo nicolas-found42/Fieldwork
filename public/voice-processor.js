@@ -7,6 +7,8 @@ class VoiceProcessor extends AudioWorkletProcessor {
     this.preRoll = [];
     this.blocks = [];
     this.noise = 0.003;
+    this.highPass = 1 / (1 + 2 * Math.PI * 160 / sampleRate);
+    this.input = this.filtered = this.speechBand = 0;
     this.voiced = 0;
     this.quiet = 0;
     this.closed = false;
@@ -36,11 +38,21 @@ class VoiceProcessor extends AudioWorkletProcessor {
 
   accept(block) {
     let power = 0;
-    for (const sample of block) power += sample * sample;
+    let bandPower = 0;
+    for (const sample of block) {
+      // Applying two high-pass stages keeps low cabin rumble below the speech gate.
+      const filtered = this.highPass * (this.filtered + sample - this.input);
+      this.speechBand = this.highPass * (this.speechBand + filtered - this.filtered);
+      this.input = sample;
+      this.filtered = filtered;
+      power += sample * sample;
+      bandPower += this.speechBand * this.speechBand;
+    }
     const level = Math.sqrt(power / block.length);
-    const speech = level >= Math.max(0.008, 3 * this.noise);
+    const band = Math.sqrt(bandPower / block.length);
+    const speech = band >= Math.max(0.006, 3 * this.noise) && band >= 0.22 * level;
     if (!this.blocks.length && !speech) {
-      this.noise = 0.95 * this.noise + 0.05 * level;
+      this.noise = 0.95 * this.noise + 0.05 * band;
       this.preRoll.push(block);
       if (this.preRoll.length > 15) this.preRoll.shift();
       return;

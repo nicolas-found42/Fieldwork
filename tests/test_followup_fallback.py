@@ -1,0 +1,256 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import ClassVar
+from unittest.mock import patch
+
+import followup_fallback as fallback
+from followup_writer import source_records
+from golden_eval import run_case
+from harness import Harness
+from judgments import NeedsJudgment
+
+
+def record(key, provider, body, *, title=None, date=None):
+    return {
+        "id": key,
+        "source_id": key,
+        "source": provider,
+        "title": title or key,
+        "body": body,
+        **({"event_date": date} if date else {}),
+    }
+
+
+class WorkspaceFollowupFallbackTests(unittest.TestCase):
+    voice: ClassVar = {"greeting": "Hi", "closing": "Thanks,", "signature": "Taylor"}
+
+    def test_workspace_keeps_timestamped_commitment_gate_and_written_refinement(self):
+        meeting = record(
+            "access-preview",
+            "Meeting transcripts",
+            "[00:14] Casey: The pilot is limited to the north entrance. "
+            "[00:44] Taylor: I’ll send the caption file by Friday Dec 11. "
+            "[01:22] Casey: Security wants the access summary before any testing. "
+            "[02:07] Casey: Sorry, someone brought snacks.",
+        )
+        mail = record(
+            "format-confirmation",
+            "Gmail",
+            "From: Casey <casey@crest-example.test>\n"
+            "Please make the separate captions file a WebVTT.",
+        )
+        with TemporaryDirectory() as path:
+            output = run_case(
+                {
+                    "prompt": "Draft the follow-up email to Casey about the access pilot.",
+                    "kind": "email",
+                    "org": "Crest Example",
+                    "contact": "Casey",
+                    "email": "casey@crest-example.test",
+                    "records": [meeting, mail],
+                },
+                scratch=Path(path),
+                config={"voice": {"signature": "Taylor"}},
+                writer="recorded",
+            )
+        self.assertEqual(output["stage"], "ready", output)
+        self.assertTrue(output["offline_completed"])
+        self.assertEqual(len(output["source_ids"]), 2)
+        for text in (
+            "north entrance",
+            "caption file by Friday Dec 11",
+            "access summary before any testing",
+            "WebVTT",
+        ):
+            self.assertIn(text, output["body"])
+        self.assertNotIn("snacks", output["body"])
+        self.assertNotIn("00:44", output["body"])
+
+    def test_verifier_flags_missing_material_and_buyer_directed_seller_action(self):
+        request = "Follow up on the engineering and archive access checks."
+        meeting = record(
+            "owner-call",
+            "Meeting transcripts",
+            "[00:11] Casey: Please let me know if you can access the encrypted archive folder. "
+            "[00:25] Taylor: I’ll ask engineering to test the checksum and get back by Dec 7. "
+            "[00:42] Casey: No live files in the evaluation.",
+        )
+        lines = fallback.candidate_lines([meeting], "Casey", self.voice, request)
+        good = fallback.render(lines, "Casey", self.voice, request, 900)
+        self.assertIn(
+            "You asked me to check whether I can access the encrypted archive folder",
+            good,
+        )
+        self.assertIn("[[owner-call]]", good)
+        self.assertFalse(fallback.owner_reversals(lines, good))
+        bad = "Can you confirm access to the encrypted archive folder? [[owner-call]]"
+        self.assertTrue(fallback.owner_reversals(lines, bad))
+        findings = " ".join(
+            text for _, text in fallback.missing_details(lines, bad, request)
+        )
+        self.assertIn("Dec 7", findings)
+        self.assertIn("No live files", findings)
+
+    def test_written_headcount_amendment_and_rejected_date_control_old_offer(self):
+        request = "Draft the follow-up about the training practice run."
+        meeting = record(
+            "trial-session",
+            "Meeting transcripts",
+            "[00:19] Taylor: I can open a training practice run for four supervisors. "
+            "[00:35] Casey: Dec 16 won’t work for us.",
+            date="2026-12-01",
+        )
+        fix = record(
+            "updated-quantity",
+            "Gmail",
+            "One supervisor withdrew, so three people for the training practice run.",
+            title="Casey: training correction",
+            date="2026-12-02",
+        )
+        lines = fallback.candidate_lines([meeting, fix], "Casey", self.voice, request)
+        good = fallback.render(lines, "Casey", self.voice, request, 900)
+        self.assertIn("three people for the training practice run", good)
+        self.assertNotIn("four supervisors", good)
+        self.assertFalse(fallback.corrected_count_conflicts(lines, good))
+        self.assertFalse(
+            fallback.corrected_count_conflicts(
+                lines, "The training practice run is for 3 supervisors."
+            )
+        )
+        self.assertFalse(fallback.rejected_timing(lines, good))
+        self.assertTrue(
+            fallback.corrected_count_conflicts(
+                lines, "The training practice run is for four supervisors."
+            )
+        )
+        self.assertTrue(
+            fallback.rejected_timing(
+                lines, "How about we schedule a practice run on Dec 16?"
+            )
+        )
+
+    def test_fresh_attribution_check_can_resolve_an_objection_to_exact_source_copy(
+        self,
+    ):
+        harness = Harness(
+            writer_mode="local", workspace=True, config={"voice": self.voice}
+        )
+        prompt = "Follow up with Casey after the safety review."
+        meeting = record(
+            "safety-review",
+            "Meeting transcripts",
+            "[00:27] Casey: Engineering confirmed the storage restriction. "
+            "[00:41] Casey: Please cancel our tentative Friday handover. "
+            "[01:05] Taylor: I will cancel the Friday handover. "
+            "[01:15] Casey: A separate crew uses the loading lot, but that is out of scope for this review.",
+        )
+        data = {
+            "prompt": prompt,
+            "profile": {"org": "Crest", "person": "Casey"},
+            "pack": [meeting],
+        }
+        data["body"] = fallback.render(
+            harness.workspace_followup("crest", data), "Casey", self.voice, prompt, 900
+        )
+        self.assertIn(
+            "You said, “Engineering confirmed the storage restriction.”", data["body"]
+        )
+        self.assertIn(
+            "You asked me to cancel the tentative Friday handover", data["body"]
+        )
+        self.assertIn("You said, “A separate crew uses the loading lot", data["body"])
+        self.assertEqual(harness.issues("crest", "email", data, data["body"])[0], [])
+
+        def review(role, instruction, state, schema, **kwargs):
+            self.assertEqual(role, "verifier")
+            if "draft_attribution" not in state:
+                return {"issues": ["The supplier is credited with the confirmation."]}
+            confirmation = next(
+                row
+                for row in state["draft_attribution"]
+                if row["source_utterance"]
+                == "Engineering confirmed the storage restriction."
+            )
+            self.assertEqual(confirmation["source_speaker"], "Casey")
+            self.assertEqual(
+                confirmation["speaker_role_relative_to_email"], "recipient"
+            )
+            return {
+                "decisions": [
+                    {"finding": 1, "lines": [confirmation["line"]], "resolved": True}
+                ]
+            }
+
+        with patch.object(harness, "decide", side_effect=review) as judge:
+            harness.verify("crest", "email", data)
+            self.assertEqual(judge.call_count, 2)
+            self.assertIn("source attribution", data["verification"]["method"])
+            self.assertEqual(data["source_ids"], ["safety-review"])
+            harness.verify("crest", "email", data, trace=False)
+            self.assertEqual(judge.call_count, 2)
+
+        for retry in (
+            None,
+            {"decisions": [{"finding": 1, "lines": [1], "resolved": False}]},
+            {"decisions": [{"finding": 1, "lines": [99], "resolved": True}]},
+        ):
+            with (
+                self.subTest(retry=retry),
+                patch.object(
+                    harness,
+                    "decide",
+                    side_effect=[{"issues": ["Unresolved attribution."]}, retry],
+                ),
+                self.assertRaisesRegex(NeedsJudgment, "Unresolved attribution"),
+            ):
+                harness.verify("crest", "email", {**data, "trace": []})
+
+        with patch.object(harness, "decide") as judge:
+            for changed in (
+                data["body"].replace("Engineering confirmed", "I confirmed"),
+                data["body"].replace("[[safety-review]]", "[[old-record]]"),
+            ):
+                with self.assertRaisesRegex(
+                    NeedsJudgment, "unsupported or incorrectly cited"
+                ):
+                    harness.verify("crest", "email", {**data, "body": changed})
+            for changed_context in (
+                {**data, "pack": [{**meeting, "title": "Updated safety review"}]},
+                {**data, "instruction": "Only include the handover cancellation."},
+                {
+                    **data,
+                    "pack": [
+                        {
+                            **meeting,
+                            "body": meeting["body"].replace("Casey:", "Morgan:", 1),
+                        }
+                    ],
+                },
+            ):
+                with self.assertRaises(NeedsJudgment):
+                    harness.verify("crest", "email", changed_context, trace=False)
+            judge.assert_not_called()
+
+    def test_eligible_current_transcript_displaces_explicitly_tentative_crm_estimate(
+        self,
+    ):
+        estimate = record(
+            "crm", "HubSpot", "Tentative estimate of sixty floor monitors."
+        )
+        meeting = record(
+            "actual",
+            "Meeting transcripts",
+            "[00:53] Casey: Only three floor monitors are in scope.",
+        )
+        self.assertEqual(
+            [row["source_id"] for row in source_records([estimate, meeting])],
+            ["actual"],
+        )
+        self.assertEqual(
+            [row["source_id"] for row in source_records([estimate])], ["crm"]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

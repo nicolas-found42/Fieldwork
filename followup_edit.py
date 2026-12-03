@@ -6,7 +6,7 @@ from time import monotonic
 
 import followup_writer as writer
 from evaluation import email_body
-from judgments import HYPE, SUSPECT_INPUT, key
+from judgments import HYPE, SUSPECT_INPUT, key, sender_turn
 from outputs import WIKILINK
 
 MAX_SENTENCES = 18
@@ -29,7 +29,6 @@ OWNER_VERB = re.compile(
 SENTENCE_SUBJECTS = {
     "a",
     "after",
-    "alex",
     "can",
     "could",
     "i",
@@ -61,26 +60,13 @@ COLLECTIVE_COMMITMENT = re.compile(
     r"\bwe(?:\s+(?:will|plan to|commit(?:ted)? to|agree(?:d)? to)|['’]ll)\b",
     re.IGNORECASE,
 )
-NAMED_SENDER_COMMITMENT = re.compile(
-    r"\bAlex\s+(?:will(?!\s+not\b)|plans? to|agree(?:d)? to|commit(?:ted)? to|promised to)\b",
-    re.IGNORECASE,
-)
-BILATERAL_COMMITMENT = re.compile(
-    r"\b(?:both (?:sides|parties|teams)|Alex and [A-Z][\w'’-]+|[A-Z][\w'’-]+ and Alex)"
-    r"\s+(?:have\s+)?(?:will(?!\s+not\b)|agree(?:d)? to|commit(?:ted)? to|confirmed)\b",
-    re.IGNORECASE,
-)
 # Label starts can occur mid-line when a transcript provider concatenates turns.
 SPEAKER = re.compile(
     r"(?<!\S)(?P<name>[A-Z][\w'’-]*(?:[ \t]+[A-Z][\w'’-]*){0,2})"
+    r"(?:[ \t]+(?:said|reported|stated|confirmed|replied))?"
     r"(?:[ \t]*\((?P<parenthetical>[^()\n:]{1,50})\)|"
     r",[ \t]*(?P<role>(?![A-Za-z0-9 &/-]*\b(?i:i|we|you|he|she|they|will|would|should|could)\b)"
     r"[A-Za-z0-9 &/-]{1,50}))?:[ \t]*(?=\s|[^0-9]|$)"
-)
-CUSTOMER_ROLE = re.compile(r"\b(?:buyer|customer|client|prospect)\b", re.IGNORECASE)
-SELLER_ROLE = re.compile(
-    r"\b(?:seller|account manager|account executive|sales representative)\b",
-    re.IGNORECASE,
 )
 NOON = re.compile(r"\b12(?::00)?\s*p\.?\s*m\b\.?", re.IGNORECASE)
 MIDNIGHT = re.compile(r"\b12(?::00)?\s*a\.?\s*m\b\.?", re.IGNORECASE)
@@ -121,7 +107,7 @@ VERDICTS = writer.schema(
 )
 
 
-def sentences_in(copy, contact, max_words):
+def sentences_in(copy, contact, max_words, *, sender="Alex"):
     lines = [line.strip() for line in copy.splitlines() if line.strip()]
     if not lines:
         raise ValueError("The saved email is empty.")
@@ -131,15 +117,20 @@ def sentences_in(copy, contact, max_words):
         if name.casefold() not in ("", " ".join(names), *names[:1]):
             raise ValueError("The edited greeting does not match the draft recipient.")
         lines.pop(0)
-    if lines and lines[-1].casefold() == "alex":
-        lines.pop()
-        if lines and SIGNOFF.fullmatch(lines[-1]):
-            lines.pop()
-    elif lines and re.fullmatch(
-        r"(?:thanks|thank you|best|regards|best regards),?\s+alex",
-        lines[-1],
-        re.IGNORECASE,
+    if (
+        lines
+        and sender
+        and (
+            lines[-1].casefold() == sender.casefold()
+            or re.fullmatch(
+                rf"(?:thanks|thank you|best|regards|best regards|all the best),?\s+{re.escape(sender)}",
+                lines[-1],
+                re.IGNORECASE,
+            )
+        )
     ):
+        lines.pop()
+    if lines and SIGNOFF.fullmatch(lines[-1]):
         lines.pop()
 
     sentences = []
@@ -223,26 +214,82 @@ def edit_sources(pack, organization):
     return writer.numbered_spans(transcripts), scoped_transcripts
 
 
-def supports_commitment(text, is_transcript, contact, *, collective):
-    if collective and BILATERAL_COMMITMENT.search(text):
-        return True
-    if not collective and NAMED_SENDER_COMMITMENT.search(text):
+def supports_commitment(text, is_transcript, contact, *, collective, sender="Alex"):
+    if not sender:
+        return False
+    name = re.escape(sender)
+    if collective:
+        subjects = (
+            rf"(?:both (?:sides|parties|teams)|{name} and [\w'’-]+|[\w'’-]+ and {name})"
+        )
+        verbs = r"(?:have\s+)?(?:will(?!\s+not\b)|agree(?:d)? to|commit(?:ted)? to|confirmed)"
+    else:
+        subjects = name
+        verbs = r"(?:will(?!\s+not\b)|plans? to|agree(?:d)? to|commit(?:ted)? to|promised to)"
+    if re.search(rf"\b{subjects}\s+{verbs}\b", text, re.IGNORECASE):
         return True
     label = SPEAKER.match(text) if is_transcript else None
     if not label:
         return False
     role = label["parenthetical"] or label["role"] or ""
-    first, _, last = label["name"].casefold().partition(" ")
-    if first != "alex" or CUSTOMER_ROLE.search(role):
-        return False
-    if (
-        last or contact.casefold().partition(" ")[0] == "alex"
-    ) and not SELLER_ROLE.search(role):
+    if not sender_turn(label["name"], role, contact, sender):
         return False
     turn = text[label.end() :]
     return bool(
         (COLLECTIVE_COMMITMENT if collective else PERSONAL_COMMITMENT).search(turn)
     )
+
+
+def draft_commitment_issues(data, contact, sender):
+    """Require independently attributed first-person promises in generated copy."""
+    sentences = data.get("followup_review", {}).get("sentences", [])
+    if not sentences or not all("references" in row for row in sentences):
+        # Reviewer-authored edits run this gate against their citation map in verify().
+        return []
+    organization = data.get("profile", {}).get("org", "")
+    records, index = writer.numbered_spans(
+        writer.source_records(data.get("pack", []), organization=organization)
+    )
+    transcripts = {
+        row["source_id"]
+        for row in records
+        if row["record_type"] == "Meeting transcripts"
+    }
+    findings = []
+    for number, sentence in enumerate(sentences, 1):
+        text = sentence["text"]
+        collective = bool(COLLECTIVE_COMMITMENT.match(text))
+        if not collective and not PERSONAL_COMMITMENT.match(text):
+            continue
+        references = [
+            index[identity] for identity in sentence["references"] if identity in index
+        ]
+        evidence = [
+            (identity, turn)
+            for identity, original in references
+            for turn in (
+                transcript_turns(original).splitlines()
+                if identity in transcripts
+                else [original]
+            )
+        ]
+        owners, others = [], []
+        for identity, turn in evidence:
+            if supports_commitment(
+                turn,
+                identity in transcripts,
+                contact,
+                collective=collective,
+                sender=sender,
+            ):
+                owners.append(turn)
+            elif identity in transcripts:
+                others.append(turn)
+        if not owners or borrowed_numbers(text, owners, others):
+            findings.append(
+                f"Sentence {number} assigns an unsupported commitment to the sender."
+            )
+    return findings
 
 
 def borrowed_numbers(claim, supporting, others):
@@ -270,7 +317,9 @@ def name_tokens(text):
     return names
 
 
-def grounded_sentences(sentences, references, index, contact, transcripts):
+def grounded_sentences(
+    sentences, references, index, contact, transcripts, *, sender="Alex"
+):
     results, source_ids = [], set()
     for number, sentence in enumerate(sentences, 1):
         cites = references[number]
@@ -288,7 +337,7 @@ def grounded_sentences(sentences, references, index, contact, transcripts):
                     f"Sentence {number} uses {', '.join(sorted(missing))} outside its supporting evidence."
                 )
             names_context = writer.clean(
-                normalize_clock(f"{contact} Alex {context}")
+                normalize_clock(f"{contact} {sender} {context}")
             ).casefold()
             for name in sorted(name_tokens(normalize_clock(sentence))):
                 if not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", names_context):
@@ -305,7 +354,11 @@ def grounded_sentences(sentences, references, index, contact, transcripts):
                 for identity, text in originals:
                     is_transcript = identity in transcripts
                     if supports_commitment(
-                        text, is_transcript, contact, collective=collective
+                        text,
+                        is_transcript,
+                        contact,
+                        collective=collective,
+                        sender=sender,
                     ):
                         supporting.append(text)
                     elif is_transcript:
@@ -330,13 +383,22 @@ def grounded_sentences(sentences, references, index, contact, transcripts):
 
 
 def verify(
-    call, contact, data, request, seconds, max_bytes, max_words, *, organization
+    call,
+    contact,
+    data,
+    request,
+    seconds,
+    max_bytes,
+    max_words,
+    *,
+    organization,
+    sender="Alex",
 ):
     """Attest the exact saved copy after two separate structured local judgments."""
     body = data["body"]
     if len(body.encode()) > max_bytes:
         raise ValueError("The edited email exceeds its draft budget.")
-    sentences = sentences_in(email_body(body), contact, max_words)
+    sentences = sentences_in(email_body(body), contact, max_words, sender=sender)
     if not organization:
         raise ValueError("The edited email has no identified organization.")
     (records, index), transcripts = edit_sources(data.get("pack", []), organization)
@@ -353,7 +415,7 @@ def verify(
     state = {
         "recipient": contact,
         "organization": organization,
-        "sender": "Alex",
+        "sender": sender,
         "request": request,
         "source_records": records,
         "sentences": [
@@ -364,7 +426,7 @@ def verify(
     citations = invoke(CITATION_INSTRUCTION, state, 480, CITATIONS)
     references = citation_assignments(citations, sentences, index)
     verdict_sentences, sources = grounded_sentences(
-        sentences, references, index, contact, transcripts
+        sentences, references, index, contact, transcripts, sender=sender
     )
     if unknown := set(WIKILINK.findall(body)) - sources:
         raise ValueError(

@@ -3,27 +3,39 @@
 import argparse
 import json
 import re
+import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import date
 from difflib import SequenceMatcher
 from pathlib import Path
 from time import monotonic
 
+import document_plan
+import followup_edit
+import followup_fallback
 import followup_writer
+import narrative_prose
+from harness_checkpoint import StageCheckpoint, fingerprint
+from inference_trace import InferenceArchive
 from judgments import (
     COMMITMENT,
+    DECK_GUIDANCE,
     NeedsJudgment,
+    document_lines,
     evidence_from,
     followup_meeting_lines,
+    key,
     normalize_claim,
     select_followup,
     style_issues,
     supported_forms,
     verify_lines,
 )
-from local_writer import WRITER_DIGEST, WRITER_MODEL, generate
+from local_writer import MODEL_OBSERVATION, WRITER_DIGEST, WRITER_MODEL, generate
 from scenarios import CASES, ROOT, source_records
 
 
@@ -84,54 +96,82 @@ PLANNER_RULES = {
     "partner_brief": r"\bpartner\s+brief\b|\bbrief\s+(?:for|before)\s+.{0,35}\bpartners?\b",
     "white_paper": r"\bwhite[ -]?papers?\b|\bcustomer\s+(?:documents?|papers?|proposals?)\b",
     "deck": r"\b(?:sales\s+)?(?:decks?|presentations?)\b|\bslide\s+(?:outlines?|decks?)\b",
-    "messaging": r"\b(?:messaging|positioning)\b",
-    "task": r"\b(?:tasks?|to.dos?|action items)\b",
+    "messaging": r"\b(?:messaging|positioning|talking points|sales copy|wording (?:for|to)|language (?:for|to))\b",
+    "task": r"\b(?:tasks?|to.dos?|action items|action list|task list)(?:\s+and\s+follow[ -]?ups?)?\b",
     "email": (
         r"\b(?:e[ -]?mails?|follow[ -]?ups?|replies|reply to|respond to|post[ -]call thank[ -]you)\b"
         r"|\b(?:write|draft|prepare|compose)\b[^.!?\n]{0,50}\b(?:note|message|recap|summary)\s+(?:"
-        r"(?:to|for)\s+\w+|i can send|after (?:the|our)\b)"
-        r"|\b(?:send|write)\s+(?:[A-Z][\w’'-]*\s+){1,2}(?:a|the)\s+(?:(?:short|brief|quick)\s+)?(?:note|message|recap)\b"
+        r"(?:to|for)\s+\w+|(?:[\w’'-]+\s+){1,3}(?:can|will)\s+(?:forward|send|share)\b|after (?:the|our)\b)"
+        r"|\b(?:send|write)\s+(?:[^\W\d_][\w’'-]*\s+){1,4}(?:a|the)\s+(?:(?:short|brief|quick|draft)\s+){0,2}(?:note|message|recap)\b"
         r"|\bput\b[^.!?\n]{0,60}\bin writing (?:to|for)\b"
     ),
-    "brief": r"\b(?:account\s+|internal\s+)?briefs?\b",
+    "brief": r"\b(?:(?:account|internal|decision)\s+){0,3}briefs?\b|\b(?:decision memos?|one.pagers?)\b",
 }
 REQUEST_LEAD = (
     r"^\s*(?:(?:please|kindly|also|just)\s+|(?:thanks|thank you)[,!]\s+|"
-    r"(?:can|could|would|will)\s+you\s+|i(?:['’]d like| want| need)\s+(?:(?:you\s+)?to\s+)?)*"
+    r"(?:can|could|would|will)\s+you\s+(?:mind\s+)?|(?:can|could|may)\s+i\s+(?:have|get)\s+|"
+    r"(?:i(?:['’]d like| want| need| could use)|we(?:['’]d like| want| need))\s+(?:(?:you\s+)?to\s+)?)*"
 )
 COMMANDS = {
     "queue": REQUEST_LEAD
     + r"(?:what|what['’]s|show|open|list|status|how many)\b.{0,45}\b(?:queue|queued|pending jobs)\b",
     "show": REQUEST_LEAD
-    + r"(?:show me|open|display|read|pull up)\s+.{0,50}\b(?:brief|draft|email|document|deck|presentation|notes?)\b",
+    + r"(?:show (?:me|us)|open|display|read|pull up|bring up|find|locate|retrieve)\s+.{0,50}\b(?:brief|draft|email|document|deck|slides?|presentation|notes?)\b",
     "research": REQUEST_LEAD
-    + r"(?:what|who|when|where|why|how|look up|research|brief me|summari[sz]e what|tell (?:me|us) (?:about|what|who|when|where|why|how)|do you know)\b",
+    + r"(?:what|who|when|where|why|how|look (?:up|into)|research|investigate|brief me|summari[sz]e what|"
+    r"(?:tell|walk) (?:me|us) (?:through|about|what|who|when|where|why|how)|check (?:whether|who|what|when|why|how)|do you know)\b",
     "note": REQUEST_LEAD
     + r"(?:(?:note|decision|idea|plan)\s*:|(?:remember|record that|take a note|note this|save this|capture this|keep this)\b)",
 }
 DRAFT_VERBS = (
-    r"draft|write|create|prepare|build|compose|make|outline|record|generate|log|update"
+    r"draft|write|create|prepare|build|compose|make|outline|record|generate|log|update|send|"
+    r"put together|write up|draw up|assemble|produce|craft|sketch|formulate|"
+    r"(?:get|have)(?=\s+[^.!?\n]{1,90}\b(?:ready|written|drafted|prepared)\b)|"
+    r"put(?=\s+[^.!?\n]{1,80}\bin writing\b)|"
+    r"(?:pull|extract|capture|compile|collect|list)(?=\s+(?:(?:the|all|some|confirmed|agreed|actual)\s+)*(?:action items|to.dos?|tasks?)(?:\b|$))|"
+    r"(?:help me\s+)?give(?=\s+[^.!?\n]{0,85}\b(?:language|wording|talking points)\b)"
 )
 ACTION = re.compile(rf"\b(?:{DRAFT_VERBS})\b", re.IGNORECASE)
 ACTION_HEAD = re.compile(REQUEST_LEAD + rf"(?:{DRAFT_VERBS}|send)\b", re.IGNORECASE)
+TRANSFORM_HEAD = re.compile(
+    REQUEST_LEAD
+    + r"(?:turn|convert|transform|shape|distill|adapt|rework|rewrite|repurpose)\b(?P<source>[^.!?\n]{2,420}?)\b(?:into|as)\s+(?P<target>.+)$",
+    re.IGNORECASE,
+)
+REQUEST_CUE = re.compile(
+    r"^\s*(?:please\b|(?:can|could|would|will)\s+you\b|(?:can|could|may)\s+i\s+(?:have|get)\b|"
+    r"(?:i|we)(?:['’]d (?:like|appreciate)| (?:need|want|could use))\b)",
+    re.IGNORECASE,
+)
+READ_ONLY_HEAD = re.compile(
+    REQUEST_LEAD
+    + r"(?:find|locate|get (?:me |us )?(?:the )?(?:last|latest|saved|approved)|"
+    r"(?:check|review) (?:the )?(?:last|latest|current|saved|approved)|retrieve|look up|pull up|bring up|open|display|read|search(?: for)?)\b",
+    re.IGNORECASE,
+)
 OUTREACH_HEAD = re.compile(
     REQUEST_LEAD
-    + r"(?:reply to|respond to|write back to|follow up with|thank(?!\s+you\b))\s+\w",
+    + r"(?:reply to|respond to|write back to|follow up with|thank(?!\s+you\b)|"
+    r"(?:email|message)(?!\s+(?:from|about|on|thread|status|says?|was|is|to)\b)|"
+    r"write to(?!\s+(?:(?:the|a|our|my)\s+)?(?:file|disk|database|vault|crm|hubspot|notion|asana|salesforce|explain|describe|summari[sz]e)\b))\s+\w",
     re.IGNORECASE,
 )
 NEGATED_HEAD = re.compile(
-    REQUEST_LEAD + r"(?:don['’]t|do not|never|no)\b", re.IGNORECASE
+    REQUEST_LEAD
+    + r"(?:don['’]t|do not|never|no|avoid|refrain from|hold off on|(?:i['’]m|we['’]re) not asking)\b",
+    re.IGNORECASE,
 )
 SHORTHAND_LEAD = re.compile(
     REQUEST_LEAD
-    + r"(?:(?:a|an|the|one-page|short|quick|new|another|separate|one)\s+)*$",
+    + r"(?:(?:a|an|the|one-page|short|quick|new|another|separate|second|one|internal|decision|compact|detailed)\s+)*$",
     re.IGNORECASE,
 )
 CONTEXT_TAIL = re.compile(
-    r"\b(?:based on|using|from|about|regarding|after|now that|asking|mentioning|including|covering|without|reply to|respond to)\b"
+    r"\b(?:based on|using|from|about|regarding|after(?![-\w])|now that|asking|mentioning|including|covering|containing|without|reply to|respond to)\b"
     r"|\b(?:tasks?|action items)\s+to\b"
+    r"|\b(?:out of|drawn from|lifted from|grounded in)\b"
     r"|\bfor\s+(?:the|our|his|her|their|sending|sharing|showing)\b"
-    r"|\bwith\s+(?:the|our|his|her|their|existing)\b"
+    r"|\bwith\s+(?:a|an|the|our|his|her|their|existing)\b"
     r"|\b(?:and|but)\s+(?:no|don['’]t|do not|never|include|mention|ask|thank|confirm)\b",
     re.IGNORECASE,
 )
@@ -150,6 +190,109 @@ SENSITIVE = re.compile(
     r"\b(?:commercial terms remain open|no budget has been approved|internal only|do not forward)\b",
     re.IGNORECASE,
 )
+HYPOTHETICAL = re.compile(
+    r"\b(?:hypothetical|illustrative|simulated|sample data|benchmark example)\b",
+    re.IGNORECASE,
+)
+ILLUSTRATIVE_TITLE = re.compile(
+    r"\b(?:examples?|benchmarks?|sample metrics|walkthrough)\b", re.IGNORECASE
+)
+UNBOUND_EXAMPLE = re.compile(
+    r"\b(?:hypothetical (?:example|result)|illustrative (?:example|result|estimate)|example from (?:another|a different|an unrelated)\b)",
+    re.IGNORECASE,
+)
+GUIDANCE_ONLY = re.compile(
+    r"^(?:only claim|never claim|avoid claiming|lead with|do not imply)\b",
+    re.IGNORECASE,
+)
+SCOPE_LIMIT = re.compile(
+    r"\b(?:excludes?|excluded|exclusions?|out of scope|outside (?:the )?(?:scope|pilot|trial)|"
+    r"limited to|limited scope|covers? only|only covers?|off.limits|does not (?:include|cover)|"
+    r"remain(?:s)? (?:outside|out of|unchanged|as.is)|"
+    r"(?:stay|stays|left) (?:unchanged|as.is)|(?:no|without) changes? to|"
+    r"(?:must|will) not (?:include|use|deploy|change|alter))\b",
+    re.IGNORECASE,
+)
+SCOPE_INCLUSION = re.compile(
+    r"\b(?:pilot|trial|test|exercise|evaluation)\b[^.?!]{0,35}\b(?:takes place|happens?|runs?|covers?|uses?|includes?|is limited|consists)\b|"
+    r"^(?:use|test|train(?: on)?|work with|operate|run|limit)\b[^.?!]{0,85}\bonly\b|"
+    r"^(?:test|pilot|try)\b[^.?!]{0,85}\b(?:on|at|in|during)\b",
+    re.IGNORECASE,
+)
+MESSAGING_SCOPE = re.compile(
+    r"\b(?:test(?:ing)?|pilot|trial|training|sandbox|samples?|demonstration)\b[^.?!]{0,55}\bonly\b",
+    re.IGNORECASE,
+)
+TRIAL_AGREEMENT = re.compile(
+    r"\b(?:agreed|decided|committed|approved|plan(?:ned)?) to (?:pilot|test|try|run|trial)\b",
+    re.IGNORECASE,
+)
+EVIDENCE_COLLECTION_REQUEST = re.compile(
+    r"\b(?:evidence|data|metrics?|measures?|measurements?) (?:to (?:collect|gather|capture|record|measure)|for the (?:trial|review))\b|"
+    r"\b(?:what|which) (?:evidence|data|metrics?|measures?) (?:will (?:be |we )?)?(?:collect|gather|capture|record|measure)\b",
+    re.IGNORECASE,
+)
+CURRENT_STAGE_REQUEST = re.compile(
+    r"\b(?:current\s+)?(?:(?:deal|opportunity|pipeline)\s+)?(?:stage|phase|status)\b",
+    re.IGNORECASE,
+)
+EXPLICIT_STAGE = re.compile(
+    r"\b(?:stage|phase|status)(?:\s*:|\s+is\b)|\b(?:remains|is|moved) in (?:technical |commercial |early )?(?:evaluation|discovery|qualification|negotiation)\b",
+    re.IGNORECASE,
+)
+WITHDRAWN_RECORD = re.compile(
+    r"\b(?:withdrawn|superseded|obsolete|retracted|unapproved|rejected|abandoned)\b",
+    re.IGNORECASE,
+)
+OWNER_REQUEST = re.compile(
+    r"\b(?:named owner|who (?:owns|is responsible)|owner of|who will (?:reply|answer|decide|respond))\b",
+    re.IGNORECASE,
+)
+EXPLICIT_OWNER = re.compile(
+    r"\b(?:owns?|owned by|responsible for|assigned to)\b", re.IGNORECASE
+)
+PROOF_COUNT = re.compile(
+    r"\b(two|three|four|[2-4])\s+(?:(?:distinct|different|separate|individual|supported|sourced|evidence.backed)\s+){0,3}(?:proof points?|guardrails?|examples of proof)\b",
+    re.IGNORECASE,
+)
+OBJECTION_EVIDENCE = re.compile(
+    r"\b(?:objection|constrai(?:n|nt)|concern|risk|review|control|standard|inspect|quality|retain)\b",
+    re.IGNORECASE,
+)
+REQUESTED_QUESTION = re.compile(
+    r"\b(?:asked|ask|question)\s+(?:me\s+|about\s+)?(?:if|whether|how|why|when|which|who|what)\b",
+    re.IGNORECASE,
+)
+NARRATIVE_OUTPUTS = {"brief", "partner_brief", "white_paper", "crm_note"}
+DECK_NOTE_PROMPTS = {
+    "Opportunity": "Open with the decision you need from the audience.",
+    "Current workflow": "Ask the audience where this workflow is hardest to manage.",
+    "Proposed approach": "Check that the audience understands the scope before discussing the trial.",
+    "Evidence to collect": "Confirm how the review team will use the trial evidence.",
+    "Next steps": "Confirm the owner and decision point before ending the discussion.",
+}
+SECTION_PURPOSE = {
+    "Context": "State the decision, opportunity, or account situation compactly.",
+    "Discussion": "Summarize what was heard and who owns the work.",
+    "Shared context": "Give a partner the context needed for a shared decision.",
+    "Partner discussion": "Cover the shared scope and open partner decisions.",
+    "Summary": "Lead with the problem and the proposed outcome of the paper.",
+    "Problem": "Describe the customer workflow and the evidence for the problem.",
+    "Approach": "Describe the method, supported scope, and any explicit exclusions.",
+    "Evaluation": "Give the baseline, measurements, and acceptance criteria when supported.",
+    "Opportunity": "Set the audience context and state the decision the presentation supports.",
+    "Current workflow": "Explain the real workflow and the problem the audience recognizes.",
+    "Proposed approach": "Show the trial plan and preserve explicit scope exclusions.",
+    "Evidence to collect": "State what the team will record or compare when judging the trial.",
+    "Audience": "Identify which people or groups this positioning is meant for.",
+    "Positioning": "State the positioning in concrete terms grounded in the offered workflow.",
+    "Proof points": "Use distinct proof points and guardrails. Do not turn an unproven claim into proof.",
+    "Objection response": "Answer the stated concern with the supported safeguard or constraint.",
+    "Next step": "Identify the actual next action and owner, including timing when available.",
+    "Next steps": "Identify the supported next actions, owners, and conditions for a decision.",
+    "Confirmed actions": "Keep each confirmed commitment separate with its true owner and stated time.",
+    "Account update": "Record only the observed account or deal change and its scope.",
+}
 WEEKDAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 MEETING_DAY = re.compile(
     rf"\b({WEEKDAY})(?:['’]s)?\s+(?:call|meeting|discussion)\b|"
@@ -168,12 +311,27 @@ DISTINCT_DELIVERABLE = re.compile(
 )
 BREAK = re.compile(
     r"\s*(?:;|\n|\band then\b|\bthen\b)\s*|"
-    r"(?<=[.!?])\s+(?=(?:(?:please|also|just)\s+)*(?:"
-    r"draft|write|create|prepare|build|compose|generate|log|save|remember|capture)\b)|"
+    rf"(?<=[.!?])\s+(?={REQUEST_LEAD[1:]}(?:{DRAFT_VERBS}|turn|convert|rewrite|save|remember)\b)|"
+    rf"\s+(?:but|instead)\s+(?={REQUEST_LEAD[1:]}(?:{DRAFT_VERBS}|turn|convert)\b)|"
     rf"(?P<coordinator>,?\s+and\s+)(?=(?:(?:also|another|a|an|the|one-page|short|separate|new)\s+)*"
     rf"(?:{DRAFT_VERBS}|{COORDINATED_KINDS})\b)",
     re.IGNORECASE,
 )
+PAIRED_OUTPUT = (
+    (r"\bpositioning\s*$", r"messaging\b"),
+    (r"\bmessaging\s*$", r"positioning\b"),
+    (r"\b(?:tasks?|to.dos?|action items)\s*$", r"follow[ -]?ups?\b"),
+)
+MODEL_ARTIFACTS = {
+    "email": r"\b(?:email|follow.up|recap|message|reply|inbox|sendable|forward to)\b",
+    "brief": r"\b(?:brief|one.pager|decision memo|internal summary|meeting summary)\b",
+    "partner_brief": r"\b(?:partner|joint)\b.{0,32}\b(?:brief|memo|summary|handout)\b|\b(?:brief|memo|summary|handout)\b.{0,32}\bpartners?\b",
+    "white_paper": r"\b(?:white.paper|customer paper|issue paper|customer handout|customer document|published report)\b",
+    "deck": r"\b(?:deck|slides?|presentation|pitch material)\b",
+    "messaging": r"\b(?:messaging|positioning|talking points|sales copy|wording|language|conversation guide|script)\b",
+    "task": r"\b(?:tasks?|action items|action list|to.dos?)\b",
+    "crm_note": r"\b(?:crm|hubspot|salesforce|deal record|opportunity record)\b",
+}
 
 DEFAULT_ROLES = {
     "planner": "rules-v1",
@@ -183,6 +341,8 @@ DEFAULT_ROLES = {
     "verifier": "grounded-v1",
     "editor": "extractive-v1",
 }
+WORKSPACE_DECISIONS = ("planner", "retriever", "critics", "verifier")
+VERIFICATION_CONTRACT = 3
 
 
 def object_schema(**properties):
@@ -210,13 +370,12 @@ PLANNER_SCHEMA = object_schema(
     },
 )
 
-
 SCAFFOLDING = {
+    *(line.rstrip(".") for line in DECK_NOTE_PROMPTS.values()),
     "Thanks",
     "Thanks,",
     "Thank you",
     "Thank you,",
-    "Alex",
     "Thanks for the discussion",
     "Thanks for your time",
     "Thank you for your time",
@@ -232,10 +391,41 @@ SCAFFOLDING = {
 
 def request_clauses(prompt):
     start = 0
+    quotations = [
+        (match.start(), match.end())
+        for match in re.finditer(r'“[^”]*”|"[^"\n]*"', prompt)
+    ]
     for boundary in BREAK.finditer(prompt):
+        if any(begin < boundary.start() < end for begin, end in quotations):
+            continue
+        prefix = prompt[start : boundary.start()].strip()
+        following = prompt[boundary.end() :]
+        coordinated = boundary["coordinator"] or re.fullmatch(
+            r"(?:and\s+)?then", boundary.group().strip(), re.IGNORECASE
+        )
+        if coordinated and not prefix.endswith((".", "?", "!")):
+            if NEGATED_HEAD.match(prefix) and not REQUEST_CUE.match(following):
+                continue
+            if not (
+                selectable_clause(prefix)
+                or clause_command(prefix)
+                or requested_outputs(prefix, allow_shorthand=True)
+                or REQUEST_CUE.match(following)
+            ):
+                continue
         if boundary["coordinator"] and not boundary.group().startswith(","):
-            prefix = prompt[start : boundary.start()]
-            following = prompt[boundary.end() :]
+            if (transformation := TRANSFORM_HEAD.match(prompt[start:])) and (
+                transformation.start("source")
+                <= boundary.start() - start
+                < transformation.end("source")
+            ):
+                continue
+            if any(
+                re.search(left, prefix, re.IGNORECASE)
+                and re.match(right, following, re.IGNORECASE)
+                for left, right in PAIRED_OUTPUT
+            ):
+                continue
             if not ACTION_HEAD.match(following) and (
                 OUTREACH_HEAD.match(prefix)
                 or (
@@ -262,16 +452,55 @@ def clause_command(clause):
     )
 
 
-def requested_outputs(clause, *, allow_shorthand):
-    if NEGATED_HEAD.match(clause):
-        return []
+def requested_region(clause):
+    """Identify the destination of a rewrite independently of its input material."""
     intent = clause
-    # A leading source phrase belongs in the task's text, not the matching region.
-    if CONTEXT_TAIL.match(clause) and (action := ACTION.search(clause)):
-        intent = clause[action.start() :]
+    if CONTEXT_TAIL.match(intent):
+        for part in intent.split(",")[1:]:
+            if (
+                ACTION_HEAD.match(part)
+                or OUTREACH_HEAD.match(part)
+                or TRANSFORM_HEAD.match(part)
+            ):
+                intent = part.lstrip()
+                break
+        else:
+            if (action := ACTION.search(intent)) and not re.search(
+                r"\b(?:to|should|will|would|could)\s*$",
+                intent[: action.start()],
+                re.IGNORECASE,
+            ):
+                intent = intent[action.start() :]
+    if transformed := TRANSFORM_HEAD.match(intent):
+        return transformed["target"], True
+    return intent, bool(ACTION_HEAD.match(intent))
+
+
+def selectable_clause(clause):
+    return not (
+        NEGATED_HEAD.match(clause)
+        or READ_ONLY_HEAD.match(clause)
+        or clause_command(clause)
+    ) and bool(
+        REQUEST_CUE.match(clause)
+        or ACTION_HEAD.match(clause)
+        or TRANSFORM_HEAD.match(clause)
+    )
+
+
+def supports_selected_kind(clause, kind):
+    region, _ = requested_region(clause)
+    if tail := CONTEXT_TAIL.search(region):
+        region = region[: tail.start()]
+    return bool(re.search(MODEL_ARTIFACTS[kind], region, re.IGNORECASE))
+
+
+def requested_outputs(clause, *, allow_shorthand):
+    if NEGATED_HEAD.match(clause) or READ_ONLY_HEAD.match(clause):
+        return []
+    intent, explicit = requested_region(clause)
     if OUTREACH_HEAD.match(intent):
         return ["email"]
-    explicit = ACTION_HEAD.match(intent)
     cutoff = CONTEXT_TAIL.search(intent)
     claimed = []
     for kind, pattern in PLANNER_RULES.items():
@@ -281,6 +510,16 @@ def requested_outputs(clause, *, allow_shorthand):
                 continue
             if not explicit and not (
                 allow_shorthand and SHORTHAND_LEAD.fullmatch(intent[:start])
+            ):
+                continue
+            if (
+                not explicit
+                and not REQUEST_CUE.match(clause)
+                and re.match(
+                    r"\s+(?:is|are|was|were|has|have|says?|sits?|contains?)\b",
+                    intent[end:],
+                    re.IGNORECASE,
+                )
             ):
                 continue
             if any(start < high and end > low for low, high, _ in claimed):
@@ -477,7 +716,13 @@ class Harness:
     """The desk persists stage and trace state. Adapters operate on the given job data."""
 
     def __init__(
-        self, directory=None, writer_mode="recorded", *, config=None, adapters=None
+        self,
+        directory=None,
+        writer_mode="recorded",
+        *,
+        config=None,
+        adapters=None,
+        workspace=False,
     ):
         self.config = config if config is not None else job_config(directory)
         self.followup_strategy = self.config.get("followup_strategy", "points")
@@ -485,9 +730,36 @@ class Harness:
             raise ValueError("Select direct or points for follow-up drafting.")
         self.adapters = adapters or {}
         self.writer_mode = writer_mode
-        self.roles = {**DEFAULT_ROLES, **self.config.get("roles", {})}
-        if writer_mode == "local" and "writer" not in self.config.get("roles", {}):
-            self.roles["writer"] = "ollama:" + WRITER_MODEL
+        self.checkpoint_directory = (
+            Path(directory) / "job-checkpoints" if directory else None
+        )
+        self.checkpoint = ContextVar("stage_checkpoint", default=None)
+        self.inference_context = ContextVar("inference_context", default=None)
+        self.inference_archive = (
+            InferenceArchive(Path(directory) / "local-traces")
+            if workspace and directory
+            else None
+        )
+        configured_roles = self.config.get("roles", {})
+        self.workspace = workspace
+        self.live_defaults = {
+            role
+            for role in WORKSPACE_DECISIONS
+            if workspace
+            and writer_mode in ("auto", "local")
+            and role not in configured_roles
+        }
+        self.roles = {**DEFAULT_ROLES, **configured_roles}
+        for role in self.live_defaults:
+            self.roles[role] = "ollama:" + followup_writer.MODEL
+        if writer_mode in ("auto", "local") and "writer" not in configured_roles:
+            self.roles["writer"] = "ollama:" + followup_writer.MODEL
+        if (
+            "editor" not in configured_roles
+            and isinstance(self.roles["writer"], str)
+            and self.requires_local_model("writer")
+        ):
+            self.roles["editor"] = self.roles["writer"]
         for role, model in self.roles.items():
             if role not in DEFAULT_ROLES or not isinstance(model, str):
                 raise ValueError(f"Invalid harness role configuration: {role}")
@@ -502,28 +774,59 @@ class Harness:
             ):
                 raise ValueError(f"Unsupported model {model!r} for role {role!r}.")
 
+    @contextmanager
+    def stage_checkpoint(self, job_id, revision, remaining_seconds):
+        checkpoint = (
+            StageCheckpoint(
+                self.checkpoint_directory, job_id, revision, remaining_seconds
+            )
+            if self.checkpoint_directory is not None
+            else None
+        )
+        token = self.checkpoint.set(checkpoint)
+        try:
+            yield checkpoint
+        finally:
+            self.checkpoint.reset(token)
+
     def plan(self, prompt, note=False):
         model = self.roles["planner"]
         if adapter := self.adapters.get(("planner", model)):
             return adapter(prompt, note=note)
         result = plan(prompt, note, strict=model == "rules-strict-v1")
-        if note or not self.requires_local_model("planner"):
+        candidates = list(
+            dict.fromkeys(
+                clause
+                for clause in request_clauses(prompt)
+                if selectable_clause(clause)
+                and not any(task["prompt"] == clause for task in result["tasks"])
+            )
+        )[:8]
+        if (
+            note
+            or not self.requires_local_model("planner")
+            or "planner" in self.live_defaults
+            and not candidates
+        ):
             return result
         trace = result["trace"]
         trace["configured_model"] = model
         response = self.decide(
             "planner",
-            "Identify only explicit requested tasks or read-only commands. Copy each task fragment verbatim.",
+            "Classify the requested deliverable in each candidate only. Copy the entire candidate verbatim into each task. "
+            "These tasks create drafts for review. Ignore existing documents being quoted or used as inputs, read-only requests, "
+            "negated actions, and tentative descriptions. Use an empty task array when no new deliverable is explicitly requested.",
             {
                 "prompt": prompt,
+                "candidates": candidates,
                 "supported_kinds": list(TEMPLATES),
                 "commands": list(COMMANDS),
             },
             PLANNER_SCHEMA,
-            timeout=2,
+            timeout=7 if "planner" in self.live_defaults else 2,
             trace=trace,
         )
-        if not response or result["command"] or result["tasks"]:
+        if not response or not candidates:
             return result
         tasks = response.get("tasks")
         command = response.get("command")
@@ -533,7 +836,8 @@ class Harness:
             or command not in ("none", *COMMANDS)
         ):
             return result
-        valid = []
+        valid = list(result["tasks"])
+        selected = {}
         for entry in tasks:
             if not isinstance(entry, dict):
                 return result
@@ -543,14 +847,19 @@ class Harness:
                 or kind not in TEMPLATES
                 or not isinstance(fragment, str)
                 or not fragment.strip()
-                or fragment not in prompt
-                or not ACTION.search(fragment)
+                or fragment.strip() not in candidates
+                or not supports_selected_kind(fragment.strip(), kind)
             ):
                 return result
-            item = {"kind": kind, "prompt": fragment}
-            if item not in valid:
-                valid.append(item)
-        command = command if command != "none" and not valid else None
+            item = {"kind": kind, "prompt": fragment.strip()}
+            if item["prompt"] in selected and selected[item["prompt"]] != kind:
+                return result
+            selected[item["prompt"]] = kind
+        valid.extend(
+            {"kind": kind, "prompt": fragment} for fragment, kind in selected.items()
+        )
+        valid = sorted(valid, key=lambda task: prompt.index(task["prompt"]))[:8]
+        command = None if valid else result["command"]
         trace.update({"model": model, "command": command, "tasks": valid})
         return {
             "kinds": list(dict.fromkeys(task["kind"] for task in valid)),
@@ -559,19 +868,29 @@ class Harness:
             "trace": trace,
         }
 
-    def retrieve(self, vault, db, query, account, *, trace=None):
+    def retrieve(self, vault, db, query, account, *, trace=None, searcher=None):
         model = self.roles["retriever"]
         if adapter := self.adapters.get(("retriever", model)):
             return adapter(vault, db, query, account=account)
-        pack = vault.search(db, query, account=account, purpose="draft")
+        if searcher is None:
+
+            def searcher(text):
+                return vault.search(db, text, account=account, purpose="draft")
+
+        pack = searcher(query)
         if len(pack) < 4 and account:
             current_ids = {row["id"] for row in pack}
-            supplement = vault.search(db, "", account=account, purpose="draft")
+            supplement = searcher("")
             pack = (pack + [row for row in supplement if row["id"] not in current_ids])[
                 :8
             ]
         pack = meeting_scope(query, pack)
-        if not pack or not self.requires_local_model("retriever"):
+        if (
+            not pack
+            or not self.requires_local_model("retriever")
+            or "retriever" in self.live_defaults
+            and (len(pack) < 4 or len(query.split()) < 3)
+        ):
             return pack
         result = self.decide(
             "retriever",
@@ -588,7 +907,7 @@ class Harness:
                 ],
             },
             object_schema(ids=strings_schema(len(pack))),
-            timeout=2,
+            timeout=4 if "retriever" in self.live_defaults else 2,
             trace=trace,
         )
         ids = result.get("ids") if result else None
@@ -608,6 +927,8 @@ class Harness:
         baseline = asdict(TEMPLATES[kind].budget)
         if kind == "email" and self.followup_model("writer"):
             baseline["seconds"] = followup_writer.SECONDS
+        elif self.requires_local_model("writer"):
+            baseline["seconds"] = 90 if self.sectioned(kind) else 35
         overrides = self.config.get("budgets", {}).get(kind, {})
         values = {**baseline, **overrides}
         if (
@@ -636,8 +957,13 @@ class Harness:
         ]
 
     def voice(self, data):
-        style = {"greeting": "Hi", "closing": "Thanks,", "max_sentence_words": 30}
-        style.update(self.config.get("voice", {}))
+        style = {
+            "greeting": "Hi",
+            "closing": "Thanks,",
+            "signature": "Alex",
+            "max_sentence_words": 30,
+        }
+        style.update(data.get("voice_profile", self.config.get("voice", {})))
         examples = [
             row["after"].strip()
             for row in data.get("voice_examples", ())
@@ -655,10 +981,19 @@ class Harness:
             not in (
                 "Thanks,",
                 "Thank you,",
+                "Best,",
+                "Regards,",
+                "Best regards,",
+                "All the best,",
+                "",
                 "Alex",
             )
+            or not isinstance(style["signature"], str)
+            or not re.fullmatch(r"(?:[^\W\d_]|[ .’'-]){0,80}", style["signature"])
             or type(style["max_sentence_words"]) is not int
-            or not 12 <= style["max_sentence_words"] <= 30
+            or not 5
+            <= style["max_sentence_words"]
+            <= followup_writer.MAX_SENTENCE_WORDS
         ):
             raise ValueError("Invalid harness voice profile.")
         if examples:
@@ -688,22 +1023,7 @@ class Harness:
         if (role, model) in self.adapters:
             return None
         if self.requires_local_model(role):
-            name = model.partition(":")[2]
-            if (
-                role == "writer"
-                and self.writer_mode == "local"
-                and "writer" not in self.config.get("roles", {})
-            ):
-                return followup_writer.MODEL
-            return name
-        if (
-            role == "writer"
-            and self.writer_mode == "auto"
-            and "writer" not in self.config.get("roles", {})
-        ):
-            return followup_writer.MODEL
-        if role == "editor" and "editor" not in self.config.get("roles", {}):
-            return self.followup_model("writer")
+            return model.partition(":")[2]
         return None
 
     def local_call(
@@ -733,15 +1053,74 @@ class Harness:
             payload["options"]["num_ctx"] = num_ctx
         if schema is not None:
             payload["format"] = schema
-        return generate(
-            payload,
-            timeout=timeout,
-            expected_digest=configured_pins.get(
-                name, WRITER_DIGEST if name == WRITER_MODEL else None
-            ),
+        expected_digest = configured_pins.get(
+            name, WRITER_DIGEST if name == WRITER_MODEL else None
         )
+        checkpoint = self.checkpoint.get()
+        scope = self.inference_context.get()
+        if not scope or not self.inference_archive:
+            if checkpoint:
+                return checkpoint.call(generate, payload, timeout, expected_digest)
+            return generate(payload, timeout=timeout, expected_digest=expected_digest)
+
+        job, phase, stage_key, pending = scope
+        observation = {}
+        token = MODEL_OBSERVATION.set(observation)
+        started = monotonic()
+        result, detail, outcome = None, None, "failed"
+        try:
+            result = (
+                checkpoint.call(
+                    generate, payload, timeout, expected_digest, observation=observation
+                )
+                if checkpoint
+                else generate(payload, timeout=timeout, expected_digest=expected_digest)
+            )
+            outcome = "resumed" if observation.get("cached") else "completed"
+            return result
+        except (OSError, TypeError, ValueError) as exc:
+            outcome = "timed out" if isinstance(exc, TimeoutError) else "failed"
+            detail = str(exc)[:240]
+            raise
+        finally:
+            MODEL_OBSERVATION.reset(token)
+            entry = {
+                "job": job,
+                "phase": phase,
+                "stage_key": stage_key,
+                "role": role,
+                "payload": payload,
+                "revision": observation.get("revision") or expected_digest,
+                "revision_observed": bool(observation.get("revision")),
+                "seconds": observation.get("seconds", monotonic() - started),
+                "outcome": outcome,
+                "response": result,
+                "detail": detail,
+            }
+            if pending is None:
+                self.archive_inference([entry])
+            else:
+                pending.append(entry)
+
+    def archive_inference(self, entries):
+        for entry in entries:
+            try:
+                self.inference_archive.record(**entry)
+            except (OSError, ValueError, sqlite3.Error):
+                # A trace write failure must not discard verified draft work.
+                pass
+
+    def start_inference_trace(self, job, phase, revision, *, pending=None):
+        scope = (
+            (job, phase, fingerprint(revision), pending)
+            if self.inference_archive
+            else None
+        )
+        return self.inference_context.set(scope)
 
     def decide(self, role, instruction, content, schema, *, timeout, trace=None):
+        if trace is not None:
+            trace.update({"question": instruction, "model": self.roles[role]})
         try:
             verdict = json.loads(
                 self.local_call(role, instruction, content, timeout, 480, schema)
@@ -768,38 +1147,87 @@ class Harness:
 
     def step_section(self, account, kind, data):
         """Advance one persisted section stage, then assemble in template order."""
-        template = TEMPLATES[kind]
         budget = self.budget(kind, data)
         work = self.section_work(account, kind, data)
+        remaining = budget.seconds - data.get("elapsed", 0)
+        if (
+            kind in document_plan.PLANNED_KINDS
+            and self.requires_local_model("writer")
+            and not data.get("document_plan_attempted")
+            and remaining > 0
+            and all(part["stage"] == "drafting" for part in work)
+        ):
+            seed = "\n\n".join(
+                [
+                    f"# {TEMPLATES[kind].title}",
+                    *(f"## {part['heading']}\n\n{part['seed']}" for part in work),
+                ]
+            )
+            data["document_plan_attempted"] = True
+            try:
+                proposed = self.local_model(
+                    account,
+                    kind,
+                    {**data, "body": seed},
+                    budget,
+                    "writer",
+                    timeout=min(remaining / 3, 12),
+                )
+                proposed = self.preserve_coverage(account, kind, data, proposed)
+                if self.accept_model_copy(account, kind, data, proposed):
+                    pieces = re.split(r"(?m)^## (.+)$", proposed)
+                    candidates = dict(zip(pieces[1::2], pieces[2::2]))
+                    for part in work:
+                        part["seed"] = candidates[part["heading"]].strip()
+            except (OSError, ValueError) as exc:
+                data.setdefault("trace", []).append(
+                    {"stage": "document plan fallback", "detail": str(exc)[:160]}
+                )
         current = next((part for part in work if part["stage"] != "ready"), None)
         if not current:
             self.finish_sections(account, kind, data)
             return True
         heading = current["heading"]
         stage = current["stage"]
-        remaining = budget.seconds - data.get("elapsed", 0)
         if stage in ("drafting", "revising"):
             role = "editor" if stage == "revising" else "writer"
             draft = current.get("body", current["seed"])
             info = {"stage": role, "section": heading, "model": self.roles[role]}
-            if self.requires_local_model(role) and remaining > 0:
+            if (
+                self.requires_local_model(role)
+                and remaining > 0
+                and not data.get("document_plan_attempted")
+            ):
                 input_data = {
                     **data,
+                    "body": draft,
                     "selected_sections": [heading],
+                    "completed_section_copy": [
+                        part["body"] for part in work if part["stage"] == "ready"
+                    ],
                     "critics": current.get("critics", []),
-                    "instruction": f"{data.get('instruction', '')}\nOnly write the copy for {heading}.",
                 }
+                open_sections = sum(part["stage"] != "ready" for part in work)
                 try:
-                    candidate = self.local_model(template, input_data, budget, role)
-                    # Ground and style-check a replacement before storing it as the current section.
-                    fragment = re.sub(
-                        rf"^## {re.escape(heading)}\s*", "", candidate
-                    ).strip()
-                    if fragment and not self.issues(account, kind, data, fragment)[0]:
-                        draft = fragment
+                    candidate = self.local_model(
+                        account,
+                        kind,
+                        input_data,
+                        budget,
+                        role,
+                        timeout=remaining / open_sections,
+                    )
                     info["candidate"] = candidate
+                    if not self.accept_model_copy(account, kind, input_data, candidate):
+                        raise ValueError(
+                            "The candidate did not pass the source and template checks."
+                        )
+                    draft = candidate.split("\n", 1)[1].strip()
                 except (OSError, ValueError) as exc:
                     info["fallback"] = str(exc)[:180]
+                    current["fallback"] = True
+                else:
+                    current.pop("fallback", None)
             elif role == "editor" and current.get("critics"):
                 # The deterministic editor restores the evidence-bound seed if a model or edit drifted.
                 draft = current["seed"]
@@ -842,37 +1270,47 @@ class Harness:
         return data["section_work"]
 
     def finish_sections(self, account, kind, data):
+        start = monotonic()
         work = self.section_work(account, kind, data)
         incomplete = [part["heading"] for part in work if part["stage"] != "ready"]
+        fallbacks = [part["heading"] for part in work if part.get("fallback")]
         if incomplete:
-            data.setdefault("warnings", []).append(
+            data.setdefault("harness_warnings", []).append(
                 "Review sections that reached the time limit: "
                 + ", ".join(incomplete)
                 + "."
             )
-        data["body"] = self.fit(
-            "\n\n".join(
-                [f"# {TEMPLATES[kind].title}"]
-                + [
-                    f"## {part['heading']}\n\n{part.get('body', part['seed'])}"
-                    for part in work
-                ]
-            ),
+        if fallbacks:
+            data.setdefault("harness_warnings", []).append(
+                "Review source-based fallback sections: " + ", ".join(fallbacks) + "."
+            )
+        assembled = "\n\n".join(
+            [f"# {TEMPLATES[kind].title}"]
+            + [
+                f"## {part['heading']}\n\n{part.get('body', part['seed'])}"
+                for part in work
+            ]
+        )
+        candidate = self.fit(
+            self.preserve_coverage(account, kind, data, assembled),
             self.budget(kind, data).tokens,
+        )
+        data["body"] = self.polish_narrative(
+            account, kind, data, candidate, "writer", start
         )
 
     def compose(self, role, account, kind, data):
+        start = monotonic()
         model = self.roles[role]
         limits = self.budget(kind, data)
-        template = TEMPLATES[kind]
         draft_text = self.extractive(account, kind, data, limits)
         chosen_model = "extractive-v1"
         attempt = None
+        previous_copy = data.get("body", "")
         if adapter := self.adapters.get((role, model)):
             attempt = adapter(account, kind, data, limits)
         elif kind == "email" and (followup_model := self.followup_model(role)):
             model = "ollama:" + followup_model
-            previous_copy = data.get("body", "")
             remaining = limits.seconds - data.get("elapsed", 0)
             verifier = self.followup_model("verifier") or followup_model
 
@@ -933,31 +1371,87 @@ class Harness:
                     )
         elif self.requires_local_model(role):
             try:
-                attempt = self.local_model(template, data, limits, role)
-            except (OSError, ValueError) as exc:
-                data.setdefault("warnings", []).append(
-                    f"The local {role} was unavailable. Used the source-based draft."
+                attempt = self.local_model(
+                    account,
+                    kind,
+                    {**data, "body": previous_copy or draft_text},
+                    limits,
+                    role,
                 )
+            except (OSError, ValueError) as exc:
                 data.setdefault("trace", []).append(
                     {"stage": f"{role} fallback", "model": model, "detail": str(exc)}
                 )
         # Local model text is usable only within the same source and style contract.
         if attempt:
             attempt = attempt.strip()
+            if kind != "email":
+                attempt = self.fit(
+                    self.preserve_coverage(account, kind, data, attempt), limits.tokens
+                )
+            fallback_preferred = False
+            if self.workspace and kind == "email":
+                candidates = self.workspace_followup(account, data)
+                draft_missing = followup_fallback.missing_details(
+                    candidates, draft_text, self.prompt(data)
+                )
+                model_missing = followup_fallback.missing_details(
+                    candidates, attempt, self.prompt(data)
+                )
+                extra_missing = [
+                    row for row in model_missing if row not in draft_missing
+                ]
+                fallback_preferred = bool(
+                    candidates
+                    and (
+                        len(model_missing) >= len(draft_missing) + 2
+                        or len(model_missing) > len(draft_missing)
+                        and any(
+                            phase in ("gate", "sender_check")
+                            for phase, _ in extra_missing
+                        )
+                    )
+                )
+                if fallback_preferred:
+                    data["writer_warning"] = (
+                        "The model omitted current conditions or actions. Review the source-based draft."
+                    )
             if (
-                self.issues(account, kind, data, attempt)[0]
-                or len(attempt.encode()) > limits.tokens
+                not self.accept_model_copy(account, kind, data, attempt)
+                or fallback_preferred
             ):
                 data.setdefault("trace", []).append(
                     {
                         "stage": f"{role} fallback",
                         "model": model,
-                        "detail": "Candidate did not pass the independent checks.",
+                        "detail": "The source-based fallback preserves more material details."
+                        if fallback_preferred
+                        else "Candidate did not pass the independent checks.",
                     }
                 )
             else:
                 draft_text = attempt
                 chosen_model = model
+        if kind != "email" and self.requires_local_model(role):
+            if chosen_model == model:
+                data.pop("harness_warnings", None)
+            else:
+                kept_previous = role == "editor" and self.accept_model_copy(
+                    account, kind, data, previous_copy
+                )
+                if kept_previous:
+                    draft_text, chosen_model = previous_copy, "previous-verified-copy"
+                data["harness_warnings"] = [
+                    f"The local {role} did not complete a verified draft. "
+                    + (
+                        "Review the prior copy."
+                        if kept_previous
+                        else "Review the source-based draft."
+                    )
+                ]
+        revised = self.polish_narrative(account, kind, data, draft_text, role, start)
+        if revised != draft_text:
+            draft_text, chosen_model = revised, model
         data.setdefault("trace", []).append(
             {
                 "stage": role,
@@ -974,34 +1468,732 @@ class Harness:
         )
         return draft_text
 
-    def local_model(self, template, data, limits, role):
+    def polish_narrative(self, account, kind, data, draft, role, start):
+        if (
+            not self.workspace
+            or kind not in narrative_prose.NARRATIVE_KINDS
+            or not self.requires_local_model(role)
+            or self.narrative_sources(kind, data, draft)
+            or self.issues(account, kind, data, draft)[0]
+        ):
+            return draft
+        budget = self.budget(kind, data)
+        left = budget.seconds - data.get("elapsed", 0) - (monotonic() - start)
+        if left < 4:
+            return draft
+        model = self.roles[role]
+        verifier_model = (
+            self.roles["verifier"] if self.requires_local_model("verifier") else model
+        )
+        audience = self.audience(kind, data)
+
+        def call(request_role, instruction, state, timeout, tokens, schema):
+            chosen = verifier_model if request_role == "verifier" else model
+            return self.local_call(
+                request_role,
+                instruction,
+                state,
+                timeout,
+                min(tokens, budget.tokens),
+                schema,
+                name=chosen.partition(":")[2],
+                num_ctx=12288,
+            )
+
+        try:
+            candidate, receipt = narrative_prose.compose(
+                call,
+                request=self.prompt(data),
+                evidence=self.customer_evidence(kind, data),
+                shape={
+                    "title": TEMPLATES[kind].title,
+                    "sections": self.sections(kind, data),
+                },
+                audience=audience,
+                model=model,
+                verifier_model=verifier_model,
+                deadline=monotonic() + min(left, 20),
+                style=self.voice(data),
+                critique=data.get("critics") if role == "editor" else None,
+                current=draft,
+                protected=self.coverage_plan(account, kind, data),
+                role=role,
+                kind=kind,
+            )
+            if (
+                not self.accept_model_copy(
+                    account, kind, {**data, "narrative_review": receipt}, candidate
+                )
+                or audience != "internal"
+                and followup_writer.private_copy(candidate)
+            ):
+                raise ValueError(
+                    "The rewritten document did not pass the final source and style checks."
+                )
+        except (OSError, TypeError, ValueError) as exc:
+            data.setdefault("trace", []).append(
+                {
+                    "stage": "narrative source copy retained",
+                    "model": model,
+                    "detail": str(exc)[:240],
+                }
+            )
+            return draft
+        data["narrative_review"] = receipt
+        data.setdefault("trace", []).append(
+            {
+                "stage": "narrative rewrite verified",
+                "model": model,
+                "verifier_model": verifier_model,
+                "revisions": receipt["revisions"],
+                "rejections": receipt["rejections"],
+            }
+        )
+        return candidate
+
+    def narrative_sources(self, kind, data, body):
+        receipt = data.get("narrative_review")
+        if not receipt:
+            return None
+        evidence = self.customer_evidence(kind, data)
+        audience = self.audience(kind, data)
+        for model in dict.fromkeys([self.roles["writer"], self.roles["editor"]]):
+            if model.startswith("ollama:"):
+                verifier = (
+                    self.roles["verifier"]
+                    if self.requires_local_model("verifier")
+                    else model
+                )
+                if sources := narrative_prose.attested(
+                    receipt, body, evidence, audience, model, verifier_model=verifier
+                ):
+                    return list(sources)
+        return None
+
+    def narrative_unchanged_lines(self, kind, data, body):
+        receipt = data.get("narrative_review")
+        if not receipt:
+            return {}
+        evidence = self.customer_evidence(kind, data)
+        audience = self.audience(kind, data)
+        for model in dict.fromkeys([self.roles["writer"], self.roles["editor"]]):
+            if model.startswith("ollama:"):
+                verifier = (
+                    self.roles["verifier"]
+                    if self.requires_local_model("verifier")
+                    else model
+                )
+                lines = narrative_prose.attested_lines(
+                    receipt, body, evidence, audience, model, verifier_model=verifier
+                )
+                if lines:
+                    return {number + 1: identity for number, identity in lines.items()}
+        return {}
+
+    def verify_narrative_edit(self, account, kind, data):
+        working = {**data, "elapsed": 0, "warnings": []}
+        if (
+            kind in narrative_prose.NARRATIVE_KINDS
+            and self.requires_local_model("verifier")
+            and self.issues(account, kind, working, working.get("body", ""))[0]
+        ):
+            self.verify_fixed_prose(kind, working)
+        working["critics"] = self.critique(account, kind, working)
+        warnings = [
+            f"{row['criterion']}: {', '.join(row['issues'])}"
+            for row in working["critics"]
+            if not row["passed"]
+        ]
+        working["warnings"].extend(warnings)
+        try:
+            working["elapsed"] = 0
+            self.verify(account, kind, working)
+            working.pop("narrative_edit_before", None)
+            data.pop("narrative_edit_before", None)
+        finally:
+            working.pop("elapsed", None)
+            data.update(working)
+
+    def verify_fixed_prose(self, kind, data):
+        receipt = data.get("narrative_review") or {}
+        previous = receipt.get("body") or data.get("narrative_edit_before")
+        headings = self.sections(kind, data)
+        if not previous or style_issues(
+            data.get("body", ""), set(headings), self.voice(data)
+        ):
+            return
+        model = receipt.get("model") or self.roles["writer"]
+        if model not in (
+            self.roles["writer"],
+            self.roles["editor"],
+        ) or not model.startswith("ollama:"):
+            return
+        verifier = self.roles["verifier"]
+        budget = self.budget(kind, data)
+
+        def call(role, instruction, state, timeout, tokens, schema):
+            return self.local_call(
+                role,
+                instruction,
+                state,
+                timeout,
+                min(tokens, budget.tokens),
+                schema,
+                num_ctx=12288,
+            )
+
+        trace = {"stage": "fixed narrative edit verification", "model": verifier}
+        data.setdefault("trace", []).append(trace)
+        try:
+            _, proof = narrative_prose.verify_existing(
+                call,
+                current=data["body"],
+                previous=previous,
+                receipt=receipt,
+                evidence=self.customer_evidence(kind, data),
+                shape={
+                    "title": TEMPLATES[kind].title,
+                    "sections": headings,
+                },
+                audience=self.audience(kind, data),
+                model=model,
+                verifier_model=verifier,
+                deadline=monotonic() + min(20, budget.seconds),
+                style=self.voice(data),
+                kind=kind,
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            trace["detail"] = str(exc)[:240]
+            raise NeedsJudgment(
+                f"Edit saved. Verification requires review. {trace['detail']}"
+            ) from exc
+        data["narrative_review"] = proof
+        trace["revisions"] = proof["revisions"]
+
+    def accept_model_copy(self, account, kind, data, candidate):
+        sections = data.get("selected_sections", self.sections(kind, data))
+        if not candidate or len(candidate.encode()) > self.budget(kind, data).tokens:
+            return False
+        if sections:
+            headings = tuple(re.findall(r"(?m)^## (.+)$", candidate))
+            expected_opening = (
+                f"## {sections[0]}\n"
+                if data.get("selected_sections")
+                else f"# {TEMPLATES[kind].title}\n"
+            )
+            if headings != tuple(sections) or not candidate.startswith(
+                expected_opening
+            ):
+                return False
+            if kind == "deck" and len(
+                re.findall(r"(?m)^Speaker notes: \S", candidate)
+            ) != len(sections):
+                return False
+        return not self.issues(account, kind, data, candidate)[0]
+
+    def statement_options(self, account, kind, data):
+        contact = contact_name(account, data)
+        voice = self.voice(data)
+        audience = self.audience(kind, data)
+        pool, seen = {}, set()
+        for fact in evidence_from(self.planning_evidence(kind, data)):
+            text = supported_forms(fact, kind, contact, sender=voice["signature"])[-1]
+            identity = (
+                normalize_claim(fact.text).casefold()
+                if kind in document_plan.PLANNED_KINDS
+                else text
+            )
+            if (
+                identity in seen
+                or (kind == "task" and not text.startswith("Task: "))
+                or style_issues(text, set(), voice)
+                or (
+                    audience != "internal"
+                    and (SENSITIVE.search(text) or GUIDANCE_ONLY.search(fact.text))
+                )
+            ):
+                continue
+            seen.add(identity)
+            roles, question = document_plan.describe(fact.text)
+            pool.setdefault(fact.source_id, []).append(
+                {
+                    "source_id": fact.source_id,
+                    "text": text,
+                    "source_kind": fact.folder,
+                    "is_scope_limit": bool(SCOPE_LIMIT.search(fact.text)),
+                    "roles": sorted(roles),
+                    "question": question,
+                }
+            )
+        if kind in document_plan.PLANNED_KINDS:
+            pinned = {
+                (item["source_id"], item["text"])
+                for item in self.coverage_plan(account, kind, data)
+            }
+            rows = [
+                row
+                for group in pool.values()
+                for row in group
+                if (row["source_id"], row["text"]) in pinned
+            ]
+            rows += [
+                group[i]
+                for i in range(48)
+                for group in pool.values()
+                if i < len(group)
+                and (group[i]["source_id"], group[i]["text"]) not in pinned
+            ]
+        else:
+            rows = [row for group in pool.values() for row in group]
+        return [{"id": number, **row} for number, row in enumerate(rows[:48], 1)]
+
+    def local_model(self, account, kind, data, limits, role, *, timeout=None):
         remaining = limits.seconds - data.get("elapsed", 0)
         if remaining <= 0:
             raise TimeoutError("The draft reached its time budget.")
-        return self.local_call(
-            role,
-            "Write GTM draft Markdown. Use intact sourced statements or direct quotes followed by "
-            "[[source-id]]. Preserve who spoke. Use brief sentence-case headings and no em dash. "
-            "Add no claims, commitments, or links of your own.",
-            {
-                "request": self.prompt(data),
-                "revision_instruction": data.get("instruction", ""),
-                "sections": data.get("selected_sections", template.sections),
-                "audience": template.audience,
-                "facts": [asdict(fact) for fact in evidence_from(data.get("pack", []))],
-                "critic_findings": data.get("critics", []) if role == "editor" else [],
-                "approved_voice_examples": data.get("voice_examples", [])[:3],
+        audience, voice = self.audience(kind, data), self.voice(data)
+        statements = self.statement_options(account, kind, data)
+        if not statements:
+            raise ValueError("There is no eligible evidence for the requested output.")
+
+        section = data.get("selected_sections")
+        headings = section or self.sections(kind, data)
+        proof_count = self.proof_count(data) if kind == "messaging" else 1
+        ids = [statement["id"] for statement in statements]
+        properties = {
+            "statements": {
+                "type": "array",
+                "items": {"type": "integer", "enum": ids},
+                "maxItems": max(3, proof_count),
             },
-            remaining,
-            min(limits.tokens, 1200),
+        }
+        if kind == "deck":
+            properties["speaker_note"] = {"type": "integer", "enum": [0, *ids]}
+        schema = object_schema(
+            sections=object_schema(
+                **{heading: object_schema(**properties) for heading in headings}
+            )
         )
+        response = json.loads(
+            self.local_call(
+                role,
+                "Select the most useful evidence for the requested headings. "
+                "Return selections only for the exact requested headings. Select statement IDs in reading order. "
+                "Use each statement ID at most once across bullets and speaker notes. "
+                "For a deck, choose one statement with more detail as its speaker note, or use 0 to explain the slide's lead evidence. "
+                "Leave statements empty where the seed is more relevant than the available statements. "
+                "Preserve explicit scope restrictions in the Approach or Proposed approach. "
+                "Answer the objection when that heading is present and supply the requested proof points when sources support them. "
+                "When revising, preserve previously covered requested facts and address criticism grounded in the copy.",
+                {
+                    "request": self.prompt(data),
+                    "output_type": kind,
+                    "revision_instruction": data.get("instruction", ""),
+                    "headings": headings,
+                    "section_purpose": {
+                        heading: SECTION_PURPOSE[heading] for heading in headings
+                    },
+                    "audience": audience,
+                    "draft_seed": data.get("body", ""),
+                    "copy_already_used": data.get("completed_section_copy", []),
+                    "statements": statements,
+                    "section_fit": {
+                        heading: [
+                            row["id"]
+                            for row in statements
+                            if document_plan.rank(heading, row) >= 6
+                        ]
+                        for heading in headings
+                    }
+                    if kind in document_plan.PLANNED_KINDS
+                    else {},
+                    "requested_proof_points": proof_count,
+                    "critic_findings": data.get("critics", [])
+                    if role == "editor"
+                    else [],
+                    "prefer_concise": bool(data.get("concise"))
+                    or voice.get(
+                        "preferred_sentence_words", voice["max_sentence_words"]
+                    )
+                    < 22,
+                },
+                remaining if timeout is None else min(remaining, timeout),
+                min(limits.tokens, 320 if section else 650),
+                schema,
+            )
+        )
+        if kind in document_plan.PLANNED_KINDS and not section:
+            checked = self.checked_selection(
+                response, kind, headings, set(ids), proof_count
+            )
+            allocated = document_plan.allocations(
+                kind,
+                headings,
+                statements,
+                checked,
+                self.coverage_plan(account, kind, data),
+                proof_count,
+            )
+            binding = key(
+                [self.prompt(data), kind, audience, headings, statements, allocated]
+            )
+            data.setdefault("trace", []).append(
+                {
+                    "stage": "document evidence plan",
+                    "binding": binding,
+                    "model": self.roles[role],
+                    "allocation": allocated,
+                }
+            )
+            response = {"sections": allocated}
+        draft = self.render_selection(
+            response,
+            kind,
+            headings,
+            statements,
+            data.get("body", ""),
+            bool(section),
+            proof_count,
+        )
+        data.setdefault("trace", []).append(
+            {"stage": f"{role} evidence selection", "selection": response}
+        )
+        return draft
+
+    @staticmethod
+    def checked_selection(response, kind, headings, identities, proof_count):
+        rows = response.get("sections") if isinstance(response, dict) else None
+        if not isinstance(rows, dict) or set(rows) != set(headings):
+            raise ValueError("Local selection did not return the requested sections.")
+        keys = {"statements", "speaker_note"} if kind == "deck" else {"statements"}
+        for heading in headings:
+            row = rows[heading]
+            if not isinstance(row, dict) or set(row) != keys:
+                raise ValueError("Local selection returned an invalid section.")
+            ids, note = row["statements"], row.get("speaker_note", 0)
+            if (
+                not isinstance(ids, list)
+                or len(ids) > max(6, proof_count)
+                or any(
+                    type(identity) is not int or identity not in identities
+                    for identity in ids
+                )
+                or type(note) is not int
+                or (note and note not in identities)
+            ):
+                raise ValueError(
+                    "The local model selected an unavailable source statement."
+                )
+        return rows
+
+    @staticmethod
+    def render_selection(
+        response, kind, headings, statements, seed, sectioned, proof_count
+    ):
+        table = {
+            row["id"]: f"{row['text']} [[{row['source_id']}]]" for row in statements
+        }
+        rows = Harness.checked_selection(
+            response, kind, headings, set(table), proof_count
+        )
+        pieces = re.split(r"(?m)^## (.+)$", seed)
+        previous = dict(zip(pieces[1::2], pieces[2::2]))
+        if sectioned and not previous:
+            previous = {headings[0]: seed}
+        rendered = [] if sectioned else [f"# {TEMPLATES[kind].title}"]
+        used = set()
+        planned = kind in document_plan.PLANNED_KINDS and not sectioned
+        for heading in headings:
+            ids, note = (
+                rows[heading]["statements"],
+                rows[heading].get("speaker_note", 0),
+            )
+            lines = []
+            for identity in ids:
+                if identity not in used:
+                    used.add(identity)
+                    lines.append(
+                        table[identity]
+                        if kind in NARRATIVE_OUTPUTS
+                        else f"- {table[identity]}"
+                    )
+            placeholder = "Confirm what should be included in this section."
+            if kind == "deck":
+                speaker = DECK_NOTE_PROMPTS[heading]
+                if note and (note not in used or note in ids):
+                    used.add(note)
+                    speaker = DECK_GUIDANCE[heading] + table[note]
+                if not lines:
+                    lines.append(placeholder)
+                lines.append(f"Speaker notes: {speaker}")
+            body = "\n\n".join(lines) or (
+                placeholder if planned else previous.get(heading, "").strip()
+            )
+            rendered.append(f"## {heading}\n\n{body}")
+        return "\n\n".join(rendered)
 
     @staticmethod
     def prompt(data):
         return data.get("task_prompt") or data.get("prompt", "")
 
+    def sections(self, kind, data):
+        sections = TEMPLATES[kind].sections
+        if kind == "deck" and EVIDENCE_COLLECTION_REQUEST.search(self.prompt(data)):
+            return (*sections[:-1], "Evidence to collect", sections[-1])
+        if kind == "messaging" and re.search(
+            r"\bobjections?\b", self.prompt(data), re.IGNORECASE
+        ):
+            return (*sections, "Objection response")
+        return sections
+
+    def proof_count(self, data):
+        if match := PROOF_COUNT.search(self.prompt(data)):
+            value = match[1].casefold()
+            return (
+                int(value)
+                if value.isdigit()
+                else {"two": 2, "three": 3, "four": 4}[value]
+            )
+        return 1
+
+    def planning_evidence(self, kind, data):
+        pack = self.customer_evidence(kind, data)
+        if kind in document_plan.PLANNED_KINDS:
+            return [
+                row for row in pack if not WITHDRAWN_RECORD.search(row.get("title", ""))
+            ]
+        return pack
+
+    def coverage_plan(self, account, kind, data):
+        if kind in ("email", "task"):
+            return []
+        sections = self.sections(kind, data)
+        scope_heading = {"deck": "Proposed approach", "white_paper": "Approach"}.get(
+            kind
+        )
+        if kind == "messaging" and "Objection response" in sections:
+            scope_heading = "Objection response"
+        track_open = bool(followup_writer.OPEN_ITEMS_REQUEST.search(self.prompt(data)))
+        track_stage = kind == "crm_note" and bool(
+            CURRENT_STAGE_REQUEST.search(self.prompt(data))
+        )
+        track_owner = kind == "crm_note" and bool(
+            OWNER_REQUEST.search(self.prompt(data))
+        )
+        if not scope_heading and not track_open and not track_stage and not track_owner:
+            return []
+        contact, voice = contact_name(account, data), self.voice(data)
+        pack = self.planning_evidence(kind, data)
+        meetings = [row for row in pack if row.get("folder") == "meetings"]
+        newest_meeting = max(
+            (row.get("meeting_date", "") for row in meetings), default=""
+        )
+        historical = {
+            row["id"]
+            for row in meetings
+            if newest_meeting
+            and row.get("meeting_date")
+            and row["meeting_date"] < newest_meeting
+        }
+        requirements, used = [], set()
+        for fact in evidence_from(pack):
+            if fact.source_id in historical or fact.text in used:
+                continue
+            if scope_heading and (
+                SCOPE_LIMIT.search(fact.text)
+                or kind == "messaging"
+                and MESSAGING_SCOPE.search(fact.text)
+            ):
+                category, heading = "scope constraint", scope_heading
+            elif kind == "white_paper" and "evaluation status" in document_plan.roles(
+                fact.text
+            ):
+                category, heading = "evaluation status", "Evaluation"
+            elif (
+                scope_heading
+                and kind != "messaging"
+                and (
+                    SCOPE_INCLUSION.search(fact.text)
+                    or TRIAL_AGREEMENT.search(fact.text)
+                )
+            ):
+                category, heading = "included scope", scope_heading
+            elif (
+                track_stage
+                and EXPLICIT_STAGE.search(fact.text)
+                and not any(row["category"] == "deal stage" for row in requirements)
+            ):
+                category, heading = "deal stage", "Account update"
+            elif (
+                track_owner
+                and EXPLICIT_OWNER.search(fact.text)
+                and not any(row["category"] == "response owner" for row in requirements)
+            ):
+                category, heading = "response owner", "Next step"
+            elif track_open and (
+                followup_writer.open_item_cue(fact.text)
+                or REQUESTED_QUESTION.search(fact.text)
+                or fact.text.endswith("?")
+                and fact.owner
+            ):
+                category, heading = "open question", sections[-1]
+            else:
+                continue
+            statement = supported_forms(fact, kind, contact, sender=voice["signature"])[
+                -1
+            ]
+            if style_issues(statement, set(), voice) or (
+                self.audience(kind, data) != "internal"
+                and (SENSITIVE.search(statement) or GUIDANCE_ONLY.search(fact.text))
+            ):
+                continue
+            used.add(fact.text)
+            requirements.append(
+                {
+                    "category": category,
+                    "heading": heading,
+                    "text": statement,
+                    "source_id": fact.source_id,
+                }
+            )
+        categories = (
+            "open question",
+            "deal stage",
+            "response owner",
+            "evaluation status",
+            "scope constraint",
+            "included scope",
+        )
+        return [
+            row
+            for category in categories
+            for row in requirements
+            if row["category"] == category
+        ][:6]
+
+    def preserve_coverage(self, account, kind, data, body):
+        requirements = self.coverage_plan(account, kind, data)
+        if not requirements:
+            return body
+        pieces = re.split(r"(?m)^## (.+)$", body)
+        sections = dict(zip(pieces[1::2], pieces[2::2]))
+        retained = set()
+        for requirement in requirements:
+            heading, text, identity = (
+                requirement[key] for key in ("heading", "text", "source_id")
+            )
+            marker = f"{text} [[{identity}]]"
+            if heading not in sections or marker in retained:
+                continue
+            retained.add(marker)
+            for name, fragment in sections.items():
+                lines = fragment.splitlines()
+                if name == heading and any(
+                    line.removeprefix("- ").strip() == marker for line in lines
+                ):
+                    continue
+                filtered = [
+                    line for line in lines if line.removeprefix("- ").strip() != marker
+                ]
+                if name == heading:
+                    filtered = [
+                        line
+                        for line in filtered
+                        if "Confirm what should be included in this section."
+                        not in line
+                    ]
+                    line = marker if kind in NARRATIVE_OUTPUTS else f"- {marker}"
+                    target = next(
+                        (
+                            i
+                            for i, line in enumerate(filtered)
+                            if line.startswith("Speaker notes: ")
+                        ),
+                        len(filtered),
+                    )
+                    filtered[target:target] = [line, ""]
+                sections[name] = re.sub(r"\n{3,}", "\n\n", "\n".join(filtered)).strip()
+        return "\n\n".join(
+            [
+                pieces[0].strip(),
+                *(
+                    f"## {name}\n\n{fragment.strip()}"
+                    for name, fragment in sections.items()
+                ),
+            ]
+        ).strip()
+
+    def coverage_findings(self, account, kind, data, body):
+        if kind in ("email", "task"):
+            return []
+        plan = self.coverage_plan(account, kind, data)
+        present = {
+            (normalize_claim(text), source)
+            for _, text, source, _ in document_lines(body)
+        }
+        findings = [
+            f"Include the source-backed {row['category']} from {row['source_id']}."
+            for row in plan
+            if (normalize_claim(row["text"]), row["source_id"]) not in present
+        ]
+        if followup_writer.OPEN_ITEMS_REQUEST.search(self.prompt(data)) and not any(
+            row["category"] == "open question" for row in plan
+        ):
+            findings.append(
+                "The retrieved sources contain no identifiable open item. Confirm what remains unresolved."
+            )
+        return findings
+
+    def audience(self, kind, data):
+        if kind == "messaging" and not re.search(
+            r"\b(?:internal|for (?:my|our|the sales) team)\b",
+            self.prompt(data),
+            re.IGNORECASE,
+        ):
+            return "customer"
+        return TEMPLATES[kind].audience
+
     def extractive(self, account, kind, data, limits):
+        if (
+            self.workspace
+            and kind == "email"
+            and (candidates := self.workspace_followup(account, data))
+        ):
+            return followup_fallback.render(
+                candidates,
+                contact_name(account, data),
+                self.voice(data),
+                self.prompt(data),
+                limits.tokens,
+                concise=bool(data.get("concise")),
+            )
+        if kind in document_plan.PLANNED_KINDS and (
+            statements := self.statement_options(account, kind, data)
+        ):
+            headings = self.sections(kind, data)
+            proof_count = self.proof_count(data) if kind == "messaging" else 1
+            allocated = document_plan.allocations(
+                kind,
+                headings,
+                statements,
+                {},
+                self.coverage_plan(account, kind, data),
+                proof_count,
+            )
+            body = self.render_selection(
+                {"sections": allocated},
+                kind,
+                headings,
+                statements,
+                "",
+                False,
+                proof_count,
+            )
+            return self.fit(
+                self.preserve_coverage(account, kind, data, body), limits.tokens
+            )
         template = TEMPLATES[kind]
+        audience = self.audience(kind, data)
         voice = self.voice(data)
         instruction = data.get("instruction", "")
         concise = data.get("concise") or bool(
@@ -1015,23 +2207,34 @@ class Harness:
         prefer_update = bool(
             {"change", "current", "latest", "updated", "update"} & terms
         )
-        pack = data.get("pack", [])
-        if kind == "email":
-            pack = followup_writer.eligible_pack(pack)
+        pack = self.customer_evidence(kind, data)
         ranks = {row["id"]: i for i, row in enumerate(pack)}
         sources = {row["id"]: row for row in pack}
         facts = [
             fact
             for fact in evidence_from(pack)
             if not style_issues(fact.text, set(), voice)
-            and not (template.audience != "internal" and SENSITIVE.search(fact.text))
+            and not (
+                audience != "internal"
+                and (SENSITIVE.search(fact.text) or GUIDANCE_ONLY.search(fact.text))
+            )
         ]
         used = set()
+        sticky_scope = (
+            set()
+            if kind not in ("white_paper", "deck")
+            else {claim_key(fact) for fact in facts if SCOPE_LIMIT.search(fact.text)}
+        )
 
         def select(category, count=1):
             choices = sorted(
                 facts,
                 key=lambda fact: (
+                    -(category == "scope" and claim_key(fact) in sticky_scope),
+                    -(
+                        category == "objection"
+                        and bool(OBJECTION_EVIDENCE.search(fact.text))
+                    ),
                     -(category == "action" and bool(COMMITMENT.match(fact.text))),
                     -(category == fact.folder),
                     -(
@@ -1058,6 +2261,8 @@ class Harness:
             for fact in choices:
                 if claim_key(fact) in used or len(selected) >= count:
                     continue
+                if claim_key(fact) in sticky_scope and category != "scope":
+                    continue
                 if category == "action" and not fact.action:
                     continue
                 if category not in ("action", "meetings") and fact.action:
@@ -1069,7 +2274,7 @@ class Harness:
         contact = contact_name(account, data)
 
         def cite(fact):
-            forms = supported_forms(fact, kind, contact)
+            forms = supported_forms(fact, kind, contact, sender=voice["signature"])
             return f"{forms[-1]} [[{fact.source_id}]]"
 
         if kind == "email":
@@ -1079,7 +2284,12 @@ class Harness:
             )
             if (
                 account not in CASES
-                and (meeting := followup_meeting_lines(pack, contact)) is not None
+                and (
+                    meeting := followup_meeting_lines(
+                        pack, contact, sender=voice["signature"]
+                    )
+                )
+                is not None
             ):
                 selected = select_followup(
                     meeting,
@@ -1092,16 +2302,16 @@ class Harness:
                 if NO_ASK.search(self.prompt(data)):
                     lines.append("Thanks for the discussion.")
                 lines.extend(f"{line.text} [[{line.source_id}]]" for line in selected)
-                lines.append(f"{voice['closing']}\nAlex")
-                return self.fit("\n\n".join(lines), limits.tokens)
+                lines.append(followup_writer.signoff(voice))
+                return self.fit("\n\n".join(filter(None, lines)), limits.tokens)
             lines = [greeting, "Thanks for the discussion."]
             lines.extend(cite(fact) for fact in select("meetings", 1 if concise else 2))
             if not concise:
                 lines.extend(cite(fact) for fact in select("action"))
             if account in CASES and not NO_ASK.search(self.prompt(data)):
                 lines.append("Could you confirm the next step?")
-            lines.append(f"{voice['closing']}\nAlex")
-            return self.fit("\n\n".join(lines), limits.tokens)
+            lines.append(followup_writer.signoff(voice))
+            return self.fit("\n\n".join(filter(None, lines)), limits.tokens)
 
         if kind == "task" and (personal_action := self.personal_task(account, data)):
             related = select("deals") or select("meetings")
@@ -1126,18 +2336,24 @@ class Harness:
             "Next step": "action",
             "Current workflow": "email",
             "Problem": "email",
+            "Approach": "scope",
+            "Objection response": "objection",
             "Evaluation": "meetings",
             "Discussion": "meetings",
             "Partner discussion": "meetings",
-            "Proposed approach": "meetings",
+            "Proposed approach": "scope",
         }
         sections = [f"# {template.title}"]
-        for heading in template.sections:
+        for heading in self.sections(kind, data):
             category = categories.get(heading, "docs")
-            facts_for_section = select(
-                category,
-                1 if concise or kind in ("deck", "white_paper", "messaging") else 2,
-            )
+            count = 1 if concise or kind in ("deck", "white_paper", "messaging") else 2
+            if heading == "Proof points":
+                count = self.proof_count(data)
+            elif category == "scope" and sticky_scope:
+                count = min(3, max(count, len(sticky_scope) + 1))
+            elif kind == "task":
+                count = 6
+            facts_for_section = select(category, count)
             if kind == "task":
                 facts_for_section = [
                     fact
@@ -1152,21 +2368,27 @@ class Harness:
                         if fact.owner and COMMITMENT.match(fact.text)
                     ][:2]
             lines = [f"## {heading}"]
-            lines.extend(f"- {cite(fact)}" for fact in facts_for_section)
+            lines.extend(
+                cite(fact) if kind in NARRATIVE_OUTPUTS else f"- {cite(fact)}"
+                for fact in facts_for_section
+            )
             if not facts_for_section:
                 lines.append("Confirm what should be included in this section.")
             if kind == "deck":
                 notes = select(category)
                 note = (
-                    cite(notes[0])
-                    if notes
+                    DECK_GUIDANCE[heading] + cite((notes or facts_for_section)[0])
+                    if notes or facts_for_section
                     else (
                         "Highlight the evidence on this slide and ask the audience to confirm the next step."
                     )
                 )
                 lines.append(f"Speaker notes: {note}")
             sections.append("\n\n".join(lines))
-        return self.fit("\n\n".join(sections), limits.tokens)
+        return self.fit(
+            self.preserve_coverage(account, kind, data, "\n\n".join(sections)),
+            limits.tokens,
+        )
 
     @staticmethod
     def fit(draft, maximum):
@@ -1205,17 +2427,19 @@ class Harness:
             r"[$<>\[\]|]|\b(?:guarantee|promise|by)\b", action, re.IGNORECASE
         ):
             return None
-        return f"Task: {action} | Owner: Alex"
+        signer = self.voice(data)["signature"] or "self"
+        return f"Task: {action} | Owner: {signer}"
 
     def allowances(self, account, kind, data=None):
         template = TEMPLATES[kind]
-        headings = {template.title, *template.sections}
+        headings = {template.title, *self.sections(kind, data or {})}
         allowed = set(SCAFFOLDING)
         contact = contact_name(account, data)
         if kind == "email":
             first = contact.split()[0] if contact else ""
             for hello in ("Hi", "Hello", "Dear"):
                 allowed.add(f"{hello} {first}," if first else f"{hello},")
+            allowed.update(followup_writer.signoff(self.voice(data or {})).splitlines())
         if (
             kind == "task"
             and data
@@ -1225,20 +2449,63 @@ class Harness:
         return headings, allowed
 
     def issues(self, account, kind, data, body):
+        voice = self.voice(data)
         if kind == "email":
+            if self.workspace:
+                candidates = self.workspace_followup(account, data)
+                conflicts = (
+                    followup_fallback.owner_reversals(candidates, body)
+                    + followup_fallback.rejected_timing(candidates, body)
+                    + followup_fallback.corrected_count_conflicts(candidates, body)
+                )
+                if conflicts:
+                    return conflicts, []
             attested = followup_writer.verified_sources(
                 data, contact_name(account, data), body
             )
             if attested:
-                return [], attested
+                visible = followup_writer.INLINE_EVIDENCE.sub("", body)
+                sentences = [
+                    sentence
+                    for line in visible.splitlines()
+                    for sentence in followup_writer.sentence_fragments(line.strip())
+                ]
+                problems = style_issues("\n".join(sentences), set(), voice)
+                issues = (
+                    problems
+                    if self.workspace
+                    else [
+                        issue
+                        for issue in problems
+                        if not issue.endswith("shorten the sentence.")
+                    ]
+                )
+                if "voice_profile" in data:
+                    issues.extend(
+                        followup_edit.draft_commitment_issues(
+                            data, contact_name(account, data), voice["signature"]
+                        )
+                    )
+                return issues, attested
         headings, allowed = self.allowances(account, kind, data)
-        style = style_issues(body, headings, self.voice(data))
+        style = style_issues(body, headings, voice)
+        if support := self.narrative_sources(kind, data, body):
+            return style, support
         pack = self.customer_evidence(kind, data)
         contact = contact_name(account, data)
+        candidates = (
+            self.workspace_followup(account, data)
+            if kind == "email" and self.workspace
+            else []
+        )
         meeting = (
-            followup_meeting_lines(pack, contact)
-            if kind == "email" and account not in CASES
-            else None
+            [row.line for row in candidates]
+            if candidates
+            else (
+                followup_meeting_lines(pack, contact, sender=voice["signature"])
+                if kind == "email" and account not in CASES
+                else None
+            )
         )
         grounding, support = verify_lines(
             body,
@@ -1248,13 +2515,41 @@ class Harness:
             headings,
             contact,
             meeting=meeting,
+            sender=voice["signature"],
+            attested_lines=self.narrative_unchanged_lines(kind, data, body),
         )
         return grounding + style, support
 
-    @staticmethod
-    def customer_evidence(kind, data):
+    def workspace_followup(self, account, data):
+        return followup_fallback.candidate_lines(
+            self.customer_evidence("email", data),
+            contact_name(account, data),
+            self.voice(data),
+            self.prompt(data),
+            organization=data.get("profile", {}).get("org", ""),
+        )
+
+    def customer_evidence(self, kind, data):
         pack = data.get("pack", [])
-        return followup_writer.eligible_pack(pack) if kind == "email" else pack
+        if kind == "email" and self.workspace:
+            pack = followup_writer.current_followup_evidence(pack)
+        return (
+            pack
+            if self.audience(kind, data) == "internal"
+            else followup_writer.eligible_pack(
+                [
+                    record
+                    for record in pack
+                    if record.get("authority") not in ("derived", "generated")
+                    and not HYPOTHETICAL.search(record.get("title", ""))
+                    and not (
+                        kind in document_plan.PLANNED_KINDS
+                        and ILLUSTRATIVE_TITLE.search(record.get("title", ""))
+                        and UNBOUND_EXAMPLE.search(record.get("body", ""))
+                    )
+                ]
+            )
+        )
 
     def critique(self, account, kind, data, *, section=None):
         model = self.roles["critics"]
@@ -1267,10 +2562,62 @@ class Harness:
         report = {"stage": "critics", "section": section, "model": model}
         remaining = self.budget(kind, data).seconds - data.get("elapsed", 0)
         if self.requires_local_model("critics") and remaining > 0:
-            findings = self.model_issues("critics", kind, data, remaining, report)
-            scores.append(score("Model critique", findings, section))
+            if "critics" in self.live_defaults:
+                scores.extend(
+                    self.workspace_critics(kind, data, section, remaining, report)
+                )
+            else:
+                findings = self.model_issues("critics", kind, data, remaining, report)
+                scores.append(
+                    score(
+                        "Model critique",
+                        findings
+                        if findings is not None
+                        else ["Local model critique was unavailable."],
+                        section,
+                    )
+                )
+        elif "critics" in self.live_defaults and remaining <= 0:
+            scores.append(
+                score(
+                    "Local critique",
+                    ["The local critics reached the job deadline."],
+                    section,
+                )
+            )
         if kind == "email" and data.get("writer_warning"):
             scores.append(score("Follow-up writer", [data["writer_warning"]]))
+        if kind == "email" and self.workspace:
+            gaps = followup_fallback.missing_details(
+                self.workspace_followup(account, data),
+                data.get("body", ""),
+                self.prompt(data),
+                concise=bool(data.get("concise")),
+            )
+            if gaps:
+                scores.append(
+                    score(
+                        "Source coverage",
+                        [
+                            f"Review the omitted {phase.replace('_', ' ')}: {sentence}"
+                            for phase, sentence in gaps[:5]
+                        ],
+                    )
+                )
+        if not section and data.get("harness_warnings"):
+            scores.append(score("Drafting progress", data["harness_warnings"]))
+        if not section:
+            pieces = re.split(r"(?m)^## (.+)$", data.get("body", ""))
+            current = dict(zip(pieces[1::2], pieces[2::2]))
+            for part in data.get("section_work", ()):
+                if (
+                    part.get("body", part.get("seed"))
+                    != current.get(part["heading"], "").strip()
+                ):
+                    continue
+                for result in part.get("critics", ()):
+                    if not result["passed"] and result not in scores:
+                        scores.append(result)
         data.setdefault("trace", []).append(
             {
                 **report,
@@ -1280,17 +2627,114 @@ class Harness:
         )
         return scores
 
+    def workspace_critics(self, kind, data, section, remaining, trace):
+        axes = {
+            "evidence": "Factual accuracy",
+            "audience": "Audience fit",
+            "voice": "Voice and style",
+            "structure": "Structure and request coverage",
+        }
+        draft = re.sub(r"\s+\[\[[\w.:/-]+\]\]", "", data.get("body", ""))
+        item = object_schema(issue={"type": "string"}, excerpt={"type": "string"})
+        response = self.decide(
+            "critics",
+            "Critique the draft independently on each axis. Flag only a concrete issue with an actionable fix. "
+            "Under evidence, look for a contradiction, changed context, misattributed action, or important lost qualifier. "
+            "Under audience, look for private content or material irrelevant to this audience. A customer or account's name is ordinary context. "
+            "Under voice, flag long sentences, promotional copy, or indirect phrasing. "
+            "Under structure, check the supplied scope, empty content, and repetition. Return an omission only when it belongs in that scope. "
+            "Quote the exact visible wording for each concern in excerpt. Use an empty excerpt only when the structure missed something. "
+            "A single-section review is limited to the provided section purpose. Do not require other sections in it. For an axis that passes, return an empty array.",
+            {
+                "output_type": kind,
+                "section": section,
+                "audience": self.audience(kind, data),
+                "draft": draft,
+                "request": SECTION_PURPOSE.get(section, self.prompt(data)),
+                "approved_voice": self.voice(data),
+                "evidence": [
+                    asdict(fact)
+                    for fact in evidence_from(self.customer_evidence(kind, data))[:40]
+                ],
+            },
+            object_schema(
+                **{
+                    axis: {"type": "array", "items": item, "maxItems": 3}
+                    for axis in axes
+                }
+            ),
+            timeout=min(remaining, 3 if section else 7),
+            trace=trace,
+        )
+        if not response or set(response) != set(axes):
+            return [
+                score(
+                    "Local critique", ["Local model critique was unavailable."], section
+                )
+            ]
+        scores = []
+        for axis, label in axes.items():
+            results = response[axis]
+            if (
+                not isinstance(results, list)
+                or len(results) > 3
+                or any(
+                    not isinstance(row, dict)
+                    or set(row) != {"issue", "excerpt"}
+                    or not self.valid_findings([row["issue"]], 1)
+                    or not isinstance(row["excerpt"], str)
+                    for row in results
+                )
+            ):
+                return [
+                    score(
+                        "Local critique",
+                        ["Local model returned an invalid rubric."],
+                        section,
+                    )
+                ]
+            visible = [
+                row["issue"]
+                for row in results
+                if row["excerpt"]
+                and row["excerpt"].casefold() in draft.casefold()
+                or axis == "structure"
+                and not row["excerpt"]
+            ]
+            scores.append(score(label, visible, section))
+        return scores
+
+    @staticmethod
+    def valid_findings(findings, maximum):
+        return (
+            isinstance(findings, list)
+            and len(findings) <= maximum
+            and all(
+                isinstance(issue, str) and 0 < len(issue.strip()) <= 240
+                for issue in findings
+            )
+        )
+
     def model_issues(self, role, kind, data, timeout, trace):
+        instruction = (
+            "Flag unsupported or contradicted factual claims only. Check attributed names, numbers, dates, and commitments against the cited source. "
+            "Preserve conditions and limits. A verbatim quote from its correctly cited source stands unless another relevant record contradicts it. "
+            "Distinguish hypothetical and real examples. Ignore custom and stylistic suggestions. "
+            "Return an empty issues array if the claims are supported."
+            if role == "verifier" and role in self.live_defaults
+            else "Report specific factual, attribution, consistency, voice, and audience issues. "
+            "Use only semantic problems directly visible in the draft or supported by the supplied evidence."
+        )
         response = self.decide(
             role,
-            "Report specific factual, attribution, consistency, voice, and audience issues. "
-            "Use only semantic problems directly visible in the draft or supported by the supplied evidence.",
+            instruction,
             {
                 "output_type": kind,
                 "draft": data["body"],
                 "request": self.prompt(data),
                 "evidence": [
-                    asdict(fact) for fact in evidence_from(data.get("pack", ()))
+                    asdict(fact)
+                    for fact in evidence_from(self.customer_evidence(kind, data))[:48]
                 ],
                 "deterministic_role": role,
             },
@@ -1299,22 +2743,111 @@ class Harness:
             trace=trace,
         )
         findings = response.get("issues") if response else None
-        if (
-            isinstance(findings, list)
-            and len(findings) <= 8
-            and all(
-                isinstance(issue, str) and 0 < len(issue) <= 240 for issue in findings
-            )
-        ):
+        if self.valid_findings(findings, 8):
             return findings
         if trace is not None:
             trace.setdefault(
                 "fallback", "The model did not return valid rubric evidence."
             )
-        return ["Local model judgment unavailable. Review the deterministic findings."]
+        return None
+
+    def review_extract_attribution(self, account, data, findings, timeout, trace):
+        if timeout < 2:
+            return None
+        _, allowed = self.allowances(account, "email", data)
+        lines = followup_fallback.attribution_evidence(
+            self.workspace_followup(account, data), data["body"], allowed=allowed
+        )
+        if not lines:
+            return None
+        trace["stage"] = "follow-up attribution verification"
+        trace["initial_issues"] = findings
+        response = self.decide(
+            "verifier",
+            "Independently verify each disputed issue against the explicit source speaker, original wording and full relevant evidence. "
+            "In the draft 'I' names the sender and 'you' names the recipient. Within a verbatim quote pronouns retain the original speaker's perspective. "
+            "A reported statement keeps its named subject. An equivalent reference to the same event or item may omit a possessive. "
+            "Reject every real change of actor, promise, scope, amount, time or qualification, and every material contradiction from current evidence. "
+            "For each finding report its one-based number, the relevant one-based draft line numbers, and whether source evidence resolves it. "
+            "Uncertain findings remain unresolved. Use only the supplied evidence.",
+            {
+                "request": self.prompt(data),
+                "sender": self.voice(data)["signature"],
+                "recipient": contact_name(account, data),
+                "draft_attribution": [
+                    {"line": number, **line} for number, line in enumerate(lines, 1)
+                ],
+                "initial_issues": [
+                    {"finding": number, "issue": issue}
+                    for number, issue in enumerate(findings, 1)
+                ],
+                "evidence": [
+                    asdict(fact)
+                    for fact in evidence_from(self.customer_evidence("email", data))[
+                        :48
+                    ]
+                ],
+            },
+            object_schema(
+                decisions={
+                    "type": "array",
+                    "minItems": len(findings),
+                    "maxItems": len(findings),
+                    "items": object_schema(
+                        finding={
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": len(findings),
+                        },
+                        lines={
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": len(lines),
+                            "items": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": len(lines),
+                            },
+                        },
+                        resolved={"type": "boolean"},
+                    ),
+                }
+            ),
+            timeout=timeout,
+            trace=trace,
+        )
+        decisions = response.get("decisions") if response else None
+        trace["decisions"] = decisions
+        if not isinstance(decisions, list) or len(decisions) != len(findings):
+            return None
+        resolved = {}
+        for decision in decisions:
+            if not isinstance(decision, dict) or set(decision) != {
+                "finding",
+                "lines",
+                "resolved",
+            }:
+                return None
+            number, citations = decision["finding"], decision["lines"]
+            if (
+                type(number) is not int
+                or not 1 <= number <= len(findings)
+                or number in resolved
+                or type(decision["resolved"]) is not bool
+                or not isinstance(citations, list)
+                or not citations
+                or not all(
+                    type(line) is int and 1 <= line <= len(lines) for line in citations
+                )
+            ):
+                return None
+            resolved[number] = decision["resolved"]
+        return [
+            issue for number, issue in enumerate(findings, 1) if not resolved[number]
+        ]
 
     def rubrics(self, account, kind, data):
-        template = TEMPLATES[kind]
+        audience = self.audience(kind, data)
         body = data.get("body", "")
         headings, allowed = self.allowances(account, kind, data)
         pack = self.customer_evidence(kind, data)
@@ -1326,18 +2859,49 @@ class Harness:
         attested = kind == "email" and followup_writer.verified_sources(
             data, contact, body
         )
+        narrative_attested = self.narrative_sources(kind, data, body)
 
+        candidates = (
+            self.workspace_followup(account, data)
+            if kind == "email" and self.workspace
+            else []
+        )
         meeting = (
-            followup_meeting_lines(pack, contact)
-            if kind == "email" and account not in CASES
-            else None
+            [row.line for row in candidates]
+            if candidates
+            else (
+                followup_meeting_lines(pack, contact, sender=voice["signature"])
+                if kind == "email" and account not in CASES
+                else None
+            )
         )
 
         def evidence_check(fragment):
-            if attested:
+            if attested or narrative_attested:
                 return []
+            matching_heading = next(
+                (
+                    key
+                    for key, value in zip(actual_sections, fragments[2::2])
+                    if value == fragment
+                ),
+                "",
+            )
+            partial = self.narrative_unchanged_lines(
+                kind, data, f"## {matching_heading}\n{fragment}"
+            )
             return verify_lines(
-                fragment, pack, kind, allowed, headings, contact, meeting=meeting
+                fragment,
+                pack,
+                kind,
+                allowed,
+                headings,
+                contact,
+                meeting=meeting,
+                sender=voice["signature"],
+                attested_lines={
+                    number - 1: identity for number, identity in partial.items()
+                },
             )[0]
 
         def audience_check(fragment):
@@ -1345,18 +2909,25 @@ class Harness:
                 r"^(?:Hi|Hello|Dear)(?:\s|,)", fragment
             ):
                 return ["Add a greeting for the customer."]
-            if template.audience != "internal" and SENSITIVE.search(fragment):
+            if audience != "internal" and SENSITIVE.search(fragment):
                 return [
                     "Review whether the cited information can be shared with this audience."
                 ]
             return []
 
         def structure_check(fragment):
-            if kind == "deck" and "Speaker notes: " not in fragment:
-                return ["Add speaker notes to this slide."]
-            if not fragment.strip():
-                return ["Add copy to this section."]
-            return []
+            findings = []
+            if kind == "deck":
+                if "Speaker notes: " not in fragment:
+                    findings.append("Add speaker notes to this slide.")
+                elif "Speaker notes: Highlight the evidence on this slide" in fragment:
+                    findings.append("Confirm specific speaker notes for this slide.")
+            if (
+                not fragment.strip()
+                or "Confirm what should be included in this section." in fragment
+            ):
+                findings.append("Add evidence-backed copy to this section.")
+            return findings
 
         checks = (
             ("Evidence", evidence_check),
@@ -1387,8 +2958,20 @@ class Harness:
                 scores = list(pool.map(run, probes))
 
         issue = []
-        if template.sections and actual_sections != template.sections:
+        expected_sections = self.sections(kind, data)
+        if expected_sections and actual_sections != expected_sections:
             issue.append("Restore the template sections and their order.")
+        if kind == "messaging" and "Proof points" in actual_sections:
+            proof = dict(sections)["Proof points"]
+            distinct = {
+                line
+                for line in proof.splitlines()
+                if line.startswith("- ") and " [[" in line
+            }
+            if len(distinct) < self.proof_count(data):
+                issue.append(
+                    "Add the requested number of distinct, supported proof points or guardrails."
+                )
         if (
             kind == "email"
             and not attested
@@ -1397,9 +2980,17 @@ class Harness:
             and not NO_ASK.search(self.prompt(data))
         ):
             issue.append("Finish with a clear question for the recipient.")
-        supports = re.findall(r"(?m)^(.+?)\s+\[\[[\w./-]+\]\]\s*$", body)
-        if len(supports) != len(set(supports)):
+        support_groups = [
+            {
+                normalize_claim(text).casefold()
+                for _, text, identity, _ in document_lines(fragment)
+                if identity
+            }
+            for _, fragment in sections
+        ]
+        if sum(map(len, support_groups)) != len(set().union(*support_groups)):
             issue.append("Remove repeated evidence across sections.")
+        issue.extend(self.coverage_findings(account, kind, data, body))
         if len(body.encode()) > self.budget(kind, data).tokens:
             issue.append("Shorten the draft to stay within its task budget.")
         scores.append(score("Whole-document coherence", issue))
@@ -1409,39 +3000,116 @@ class Harness:
         model = self.roles["verifier"]
         body = data.get("body", "")
         issues, support = self.issues(account, kind, data, body)
-        if TEMPLATES[kind].audience != "internal" and SENSITIVE.search(body):
+        if self.audience(kind, data) != "internal" and (
+            SENSITIVE.search(body) or followup_writer.private_copy(body)
+        ):
             issues.append("The draft includes material labeled for internal use.")
         if len(body.encode()) > self.budget(kind, data).tokens:
             issues.append("The draft exceeds its task budget.")
         if adapter := self.adapters.get(("verifier", model)):
             issues.extend(adapter(account, kind, data))
         report = {"stage": "verifier", "model": model}
+        if trace:
+            coverage = self.coverage_findings(account, kind, data, body)
+            if coverage:
+                warnings = data.setdefault("warnings", [])
+                warnings.extend(
+                    finding
+                    for finding in coverage
+                    if not any(finding in warning for warning in warnings)
+                )
+            report["coverage"] = coverage
         remaining = self.budget(kind, data).seconds - data.get("elapsed", 0)
         reviewed_followup = kind == "email" and followup_writer.verified_sources(
             data, contact_name(account, data), body
         )
+        verifier_enabled = self.requires_local_model("verifier")
+        verification_key = key(
+            [
+                VERIFICATION_CONTRACT,
+                account,
+                kind,
+                body,
+                data.get("pack", []),
+                data.get("profile", {}),
+                self.voice(data),
+                self.prompt(data),
+                data.get("instruction", ""),
+                model,
+                self.config.get("model_digests", {}),
+                support,
+            ]
+        )
+        existing = data.get("verification", {})
+        previously_checked = not trace and existing.get("key") == verification_key
+        method = "deterministic"
         if reviewed_followup:
             report["model"] = "ollama:" + data["followup_review"].get(
                 "verifier", "local follow-up verifier"
             )
-        if (
-            trace
-            and not issues
-            and not reviewed_followup
-            and self.requires_local_model("verifier")
-        ):
-            if remaining > 0:
-                issues.extend(
-                    self.model_issues("verifier", kind, data, remaining, report)
+            method = "follow-up model and deterministic"
+        elif verifier_enabled and not issues:
+            if previously_checked:
+                method = existing["method"]
+                report["reused"] = True
+            elif trace:
+                started = monotonic()
+                timeout = (
+                    min(remaining, 6) if "verifier" in self.live_defaults else remaining
                 )
-            else:
+                findings = (
+                    self.model_issues("verifier", kind, data, timeout, report)
+                    if timeout > 0
+                    else None
+                )
+                if findings is not None:
+                    method = "model and deterministic"
+                    if findings and self.workspace and kind == "email":
+                        attribution = {}
+                        reviewed = self.review_extract_attribution(
+                            account,
+                            data,
+                            findings,
+                            min(8, remaining - (monotonic() - started)),
+                            attribution,
+                        )
+                        if attribution:
+                            data.setdefault("trace", []).append(attribution)
+                        if reviewed == []:
+                            method = "model and source attribution"
+                            warning = (
+                                "The first model check questioned source attribution. "
+                                "A separate check accepted the explicitly attributed evidence."
+                            )
+                            warnings = data.setdefault("warnings", [])
+                            if warning not in warnings:
+                                warnings.append(warning)
+                            findings = []
+                        elif reviewed:
+                            findings = reviewed
+                    issues.extend(findings)
+                else:
+                    message = "The local verifier was unavailable. Review the cited evidence before approval."
+                    if "verifier" in self.live_defaults:
+                        method = "deterministic with model unavailable"
+                        warnings = data.setdefault("warnings", [])
+                        if message not in warnings:
+                            warnings.append(message)
+                    else:
+                        issues.append(
+                            message
+                            if remaining > 0
+                            else "The configured local verifier did not finish within the job budget."
+                        )
+            elif self.workspace:
                 issues.append(
-                    "The configured local verifier did not finish within the job budget."
+                    "This exact copy has no saved verification. Regenerate or verify the edit before approval."
                 )
         if trace:
             data.setdefault("trace", []).append(
                 {
                     **report,
+                    "method": method,
                     "issues": issues,
                     "support": support,
                     "passed": not issues,
@@ -1449,6 +3117,8 @@ class Harness:
             )
         if issues:
             raise NeedsJudgment("Verification requires review. " + " ".join(issues[:4]))
+        if trace:
+            data["verification"] = {"key": verification_key, "method": method}
         data["source_ids"] = support
 
     def evaluate(self, case):
@@ -1463,19 +3133,31 @@ class Harness:
                 }
             )
             pack = [row for row in records if row["id"].startswith(account + "-")]
-        data = {"prompt": case["prompt"], "pack": pack, "trace": []}
+        data = {"prompt": case["prompt"], "pack": pack, "trace": [], "elapsed": 0}
+        if "profile" in case:
+            data["profile"] = case["profile"]
+        if "voice_profile" in case:
+            data["voice_profile"] = case["voice_profile"]
         start = monotonic()
-        data["body"] = self.draft(account, kind, data)
         limits = self.budget(kind)
+        if self.sectioned(kind):
+            while data["elapsed"] < limits.seconds and not self.step_section(
+                account, kind, data
+            ):
+                data["elapsed"] = monotonic() - start
+            if not data.get("body"):
+                self.finish_sections(account, kind, data)
+        else:
+            data["body"] = self.draft(account, kind, data)
+        data["elapsed"] = monotonic() - start
         for round_number in range(limits.rounds):
             data["critics"] = self.critique(account, kind, data)
+            data["elapsed"] = monotonic() - start
             if all(row["passed"] for row in data["critics"]):
                 break
-            if (
-                round_number + 1 < limits.rounds
-                and monotonic() - start < limits.seconds
-            ):
+            if round_number + 1 < limits.rounds and data["elapsed"] < limits.seconds:
                 data["body"] = self.revise(account, kind, data)
+                data["elapsed"] = monotonic() - start
         self.verify(account, kind, data)
         expected = [
             value for value in case.get("required", []) if value not in data["body"]
@@ -1522,8 +3204,9 @@ def main():
         "--eval", type=Path, default=ROOT / "fixtures/harness-eval.json"
     )
     parser.add_argument("--data", type=Path, default=ROOT / "workspace")
+    parser.add_argument("--writer", choices=("recorded", "auto"), default="recorded")
     args = parser.parse_args()
-    harness = Harness(args.data)
+    harness = Harness(args.data, writer_mode=args.writer)
     results = []
     for case in json.loads(args.eval.read_text()):
         try:

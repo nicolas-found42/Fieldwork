@@ -10,6 +10,18 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => escapeC
 const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
+const routes = ["desk", "queue", "vault", "activity", "connections", "settings"];
+const destinationConnections = {
+  "Gmail drafts": "gmail", "Gmail sent": "gmail", "Drive documents": "drive", "Drive presentations": "drive",
+  "Google Slides": "drive", "HubSpot notes": "hubspot", "HubSpot tasks": "hubspot", "Asana tasks": "asana",
+  Notion: "notion", "Taming the Dragon": "dragon",
+};
+const workspacePresets = [
+  "Draft a follow-up to the latest customer meeting.",
+  "Draft an internal brief on this account.",
+  "Draft a customer follow-up and a partner brief.",
+  "What's in the queue?",
+];
 const priorities = { high: 0, normal: 1, low: 2 };
 const titleCase = (value) => String(value ?? "").replace(/(^|[ _-])(\w)/g, (_, prefix, letter) => `${prefix === "_" ? " " : prefix}${letter.toUpperCase()}`);
 const labels = {
@@ -40,6 +52,8 @@ let selected = "fenwick";
 let promptText;
 let view = "";
 let queueFilter = "All";
+const chosenDestinations = new Map();
+let reviewReconnect = false;
 let searchText = "";
 let searchScope = "all";
 let searchResults;
@@ -47,9 +61,15 @@ let sourceLimit = 12;
 let sessionResponse;
 let openJob;
 let openRevision;
+let loadedJob;
+let loadedTrace;
+let editSources = [];
+let jobRequest;
+let inspectionSequence = 0;
 let modalType;
 let modalTrigger;
 let modalReturn;
+let draftReturn;
 let bulkSelection;
 let pendingAccount;
 let pollTimer;
@@ -59,6 +79,8 @@ let writeQueue = Promise.resolve();
 let voice;
 let voiceStatus = "idle";
 let sessionTransition;
+let localModels;
+let checkingModels = false;
 
 const stamp = (date) => {
   const value = new Date(date);
@@ -68,15 +90,81 @@ const stamp = (date) => {
   });
 };
 const account = (key) => state.accounts[key] || { org: "Local workspace" };
+const isDemo = () => inBrowserDemo || state.mode !== "workspace";
+const presets = () => isDemo() ? state.requests : workspacePresets;
 const changes = (job) => job.changes || [];
 const warnings = (job) => job.warnings || [];
+const changeCount = (job) => job.change_count ?? changes(job).length;
+const warningCount = (job) => job.warning_count ?? warnings(job).length;
 const records = () => state.records || [];
 const entities = () => state.entities || [];
-const currentJob = () => state.jobs.find((job) => job.id === openJob);
+const listedJob = (id) => state.jobs.find((job) => job.id === id);
+const currentJob = () => loadedJob?.id === openJob ? loadedJob : listedJob(openJob);
 const isRunning = (job) => !reviewable.includes(job.stage) && !archive.includes(job.stage);
 const needsAttention = (job) => !archive.includes(job.stage)
-  && (changes(job).length || job.stage === "blocked" || warnings(job).length);
-const canApprove = (job) => job.stage === "ready" && state.online && !changes(job).length && !job.output?.delivery_issue;
+  && (changeCount(job) || job.stage === "blocked" || warningCount(job) || sourceBlock(job));
+
+function approvalDestination(job) {
+  return chosenDestinations.get(job.id) || job.destination;
+}
+
+function deliveryOptions(job) {
+  const options = (job.output?.delivery_options || job.output?.destination_options || []).map((option) => (
+    typeof option === "string" ? { name: option } : { ...option, name: option.destination || option.name }
+  ));
+  if (options.length && !options.some(({ name }) => name === job.destination)) options.unshift({ name: job.destination });
+  return options;
+}
+
+function deliveryConnection(destination) {
+  return sourceByKey(destinationConnections[destination]);
+}
+
+function providerReady(connection, destination) {
+  return !connection || (connection.status === "connected" && connection.allow_write
+    && (destination !== "Gmail sent" || connection.allow_send));
+}
+
+function waitingForProvider(job) {
+  if (isDemo()) return "";
+  const destination = approvalDestination(job);
+  const option = deliveryOptions(job).find(({ name }) => name === destination);
+  const connection = deliveryConnection(destination);
+  if (option?.issue) return option.issue;
+  if (option?.ready === false || !providerReady(connection, destination)) {
+    return `Approval will be saved. Configure ${connection?.name || destination} in Connections, then continue delivery in Activity.`;
+  }
+  return "";
+}
+
+function deliveryReceipts(job) {
+  return (state.outbox || []).filter((entry) => entry.job === job.id || entry.job_id === job.id);
+}
+
+function isDeliveryIssue(receipt) {
+  return ["failed", "error", "awaiting_connection", "uncertain", "needs_review"].includes(receipt.status);
+}
+
+function externalURL(raw) {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+const canApprove = (job) => job.stage === "ready" && state.online && !state.syncing
+  && (isDemo() || !state.sync_error) && !changeCount(job) && !job.output?.delivery_issue && !sourceBlock(job);
+
+function sourceBlock(job) {
+  if (isDemo()) return "";
+  const cited = new Set(job.source_names || job.pack?.map((record) => record.source) || []);
+  const importing = state.sources?.find((source) => source.catching_up);
+  if (importing) return `${importing.name} is still importing. Wait for sync before approving.`;
+  const failed = state.sources?.find((source) => source.status === "error" && cited.has(source.name));
+  return failed ? `Retry ${failed.name} in Connections before approving.` : "";
+}
 
 function groupBy(values, pickKey) {
   const groups = new Map();
@@ -104,19 +192,48 @@ function toast(message) {
 }
 
 function status(job) {
-  if (changes(job).length) return badge("Sources changed", "warn");
-  if (job.stage === "ready" && warnings(job).length) return badge("Review findings", "warn");
+  if (changeCount(job)) return badge("Sources changed", "warn");
+  if (job.stage === "ready" && sourceBlock(job)) return badge("Waiting for source sync", "warn");
+  if (!isDemo() && job.stage === "approved") {
+    const receipts = deliveryReceipts(job);
+    if (receipts.some((entry) => ["uncertain", "needs_review"].includes(entry.status))) return badge("Delivery needs review", "warn");
+    if (receipts.some((entry) => ["error", "failed"].includes(entry.status))) return badge("Delivery failed", "warn");
+    if (receipts.some((entry) => ["queued", "pending", "delivering", "awaiting_connection"].includes(entry.status))) return badge("Approved · delivery pending");
+    if (receipts.length && receipts.every((entry) => ["delivered", "sent", "succeeded"].includes(entry.status))) return badge("Delivered");
+  }
+  if (job.stage === "ready" && warningCount(job)) return badge("Review findings", "warn");
   const cls = job.stage === "blocked" ? "warn" : job.stage === "ready" ? "" : "neutral";
   return badge(labels[job.stage] || titleCase(job.stage), cls);
 }
 
 function accountSelector(id) {
-  return `<select id="${id}" aria-label="Account">${Object.entries(state.accounts).map(([key, item]) =>
-    `<option value="${esc(key)}" ${key === selected ? "selected" : ""}>${esc(item.org)}</option>`,
+  const accounts = Object.entries(state.accounts);
+  const labels = groupBy(accounts, ([, item]) => item.org?.toLocaleLowerCase());
+  return `<select id="${id}" aria-label="Account">${!isDemo() || !accounts.length ? '<option value="">No account selected</option>' : ""}${accounts.map(([key, item]) =>
+    `<option value="${esc(key)}" ${key === selected ? "selected" : ""}>${esc(labels.get(item.org?.toLocaleLowerCase()).length > 1 ? identityLabel(item, key, item.org) : item.org)}</option>`,
   ).join("")}</select>`;
 }
 
+function deskAccountControls() {
+  return `<label for="account">Account</label>${accountSelector("account")}
+    ${!isDemo() && selected ? btn("Add account", "add-account-form", "small quiet") : ""}`;
+}
+
+function identityLabel(item, id, title) {
+  return [title, item.email || item.domain || item.person || item.deal || id.slice(-8)].filter(Boolean).join(" · ");
+}
+
+function belongsToAccount(entry, key) {
+  if (!key) return false;
+  if (entry.account === key || entry.accounts?.includes(key)) return true;
+  return isDemo() && !entry.account && entry.org === account(key).org;
+}
+
 function connection() {
+  if (!isDemo()) {
+    const label = state.syncing ? "Syncing sources" : state.sync_enabled === false ? "Sync paused" : state.online ? "Online" : "Offline";
+    return `<span class="connection-indicator" role="status">${badge(label, state.online ? "" : "neutral")}</span>`;
+  }
   return `${badge(state.online ? "Simulated connection" : "Offline", state.online ? "" : "neutral")}${btn(
     state.online ? "Go offline" : "Reconnect & sync", "connection", "small",
   )}`;
@@ -127,7 +244,7 @@ function top(title, description) {
 }
 
 function jobSummary(job) {
-  const text = (job.task_prompt || job.prompt || job.body || "").replace(/\s+/g, " ").trim();
+  const text = (job.preview || job.task_prompt || job.prompt || job.body || "").replace(/\s+/g, " ").trim();
   const excerpt = text.length > 112 ? `${text.slice(0, 109)}…` : text;
   return [stamp(job.created), excerpt].filter(Boolean).join(" · ");
 }
@@ -164,8 +281,8 @@ function sessionControls() {
     idle: "Dictate", listening: "Stop dictation", starting: "Starting microphone…",
     processing: "Stop dictation", stopping: "Finishing dictation…",
   }[voiceStatus] || "Stop dictation";
-  return btn("Run request", "run", "primary")
-    + btn("Save as note", "note")
+  return btn("Run request", "run", "primary", "", !isDemo() && !promptText?.trim())
+    + btn("Save as note", "note", "", "", !isDemo() && !promptText?.trim())
     + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", "", ["starting", "stopping"].includes(voiceStatus)) : "")
     + btn("End session", "session", "quiet", "", !!sessionTransition);
 }
@@ -183,17 +300,20 @@ function voiceMessage() {
 }
 
 function accountContext() {
+  if (!isDemo() && !selected) {
+    return `<h2>Account context</h2><p class="sub">Add an account to group its people, opportunities, and drafts. You can also search across the entire vault.</p>
+      <div class="wrap actions">${btn("Add account", "add-account-form", "small")}<a class="quiet-link" href="#connections">Connect a source</a></div>`;
+  }
   const item = account(selected);
-  const summaries = entities().filter((entry) => entry.org === item.org
-    || (entry.kind === "org" && entry.title === item.org));
-  const sourceNotes = records().filter((entry) => entry.org === item.org && !entry.kind && entry.source !== "Fieldwork");
+  const summaries = entities().filter((entry) => belongsToAccount(entry, selected));
+  const sourceNotes = records().filter((entry) => belongsToAccount(entry, selected) && !entry.kind && entry.source !== "Fieldwork");
   const list = summaries.length ? summaries : sourceNotes;
   return `<div class="between"><h2>Account context</h2></div>
     <div class="account">${esc(item.org)}</div><p class="muted">${[item.person, item.deal].filter(Boolean).map(esc).join(" · ")}</p>
-    <div class="source-list">${list.slice(0, 5).map((entry) => `<div class="source-row">
+    ${list.length ? `<div class="source-list">${list.slice(0, 5).map((entry) => `<div class="source-row">
       ${btn(entry.title, "source", "linkbtn", attr("id", entry.id))}
-      <span class="meta">${esc(entry.kind ? titleCase(entry.kind) : entry.source)}</span>
-    </div>`).join("")}</div>
+      ${entry.identity_review ? badge("Check identity", "warn") : `<span class="meta">${esc(entry.kind ? titleCase(entry.kind) : entry.source)}</span>`}
+    </div>`).join("")}</div>` : '<p class="hint">No notes have been linked to this account.</p>'}
     <div class="wrap actions">${btn("Prepare for this account", "research-account", "small")}
     <a class="quiet-link" href="#vault">Browse vault</a></div>`;
 }
@@ -231,21 +351,21 @@ function notebook() {
   if (!state.notes?.length) return '<p class="sub">Requests and notes are saved to the local vault.</p>';
   const groups = groupBy(state.notes, (note) => note.session);
   return `<div class="panel notebook">${[...groups].map(([sessionId, notes], index) => `<details ${index === 0 ? "open" : ""}>
-      <summary>${sessionId === state.session ? "Current session" : `Session · ${esc(stamp(notes.at(-1).stamp))}`} <span class="meta">· ${notes.length} entries</span></summary>
+      <summary>${sessionId === state.session ? "Current session" : `Session · ${esc(stamp(notes.at(-1).stamp))}`} <span class="meta">· ${notes.length} ${notes.length === 1 ? "entry" : "entries"}</span></summary>
       ${notes.slice().reverse().map((note) => `<div class="box-row"><div class="meta">${esc([
-        stamp(note.stamp), account(note.account).org, note.input ? titleCase(note.input) : "",
+        stamp(note.stamp), state.accounts[note.account]?.org, note.input ? titleCase(note.input) : "",
       ].filter(Boolean).join(" · "))}</div>${notebookEntry(note)}</div>`).join("")}
     </details>`).join("")}</div>`;
 }
 
 function desk() {
   const requestLabels = ["Follow-up", "Account brief", "Both drafts", "Queue status"];
-  return top("Flight desk", inBrowserDemo
+  return top("Flight desk", isDemo()
     ? "Work offline with fictional customer records. Drafts wait in your review queue."
     : "Draft from your local vault. Review the work when you reconnect.")
     + `<div class="grid"><section class="panel"><div class="between"><h2>Work session</h2>
       <span id="session-state">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
-      <div class="form-row"><label for="account">Account</label>${accountSelector("account")}</div>
+      <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
       <label class="label" for="composer">Request</label>
       <textarea class="composer" id="composer" maxlength="8000" placeholder="Draft a follow-up or ask about this account" spellcheck="true">${esc(promptText)}</textarea>
       <div class="wrap">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div>
@@ -271,11 +391,11 @@ function queueOrder(a, b) {
 function queueContent() {
   const jobs = state.jobs.filter((job) => (
     queueFilter === "All"
-    || (queueFilter === "Needs attention" ? needsAttention(job) : job.stage === queueFilter.toLowerCase())
+    || (queueFilter === "Needs attention" ? needsAttention(job) || deliveryReceipts(job).some(isDeliveryIssue) : job.stage === queueFilter.toLowerCase())
   )).sort(queueOrder);
   if (!jobs.length) return table([], "No drafts match this view.");
   return [...groupBy(jobs, (job) => job.destination)].map(([destination, rows]) => {
-    const ready = rows.filter((job) => canApprove(job) && !warnings(job).length);
+    const ready = rows.filter((job) => canApprove(job) && !warningCount(job));
     return `<div class="section-title"><h2>${esc(destination)}</h2>
       ${btn(`Approve ready (${ready.length})`, "bulk-form", "small", attr("ids", ready.map((job) => job.id).join(",")), !ready.length)}</div>
       ${table(rows, undefined, false)}`;
@@ -283,17 +403,20 @@ function queueContent() {
 }
 
 function queue() {
-  return top("Review queue", "Check sources and approve each draft before it reaches a simulated destination.")
+  return top("Review queue", isDemo() ? "Check sources and approve each draft before it reaches a simulated destination." : "Check each draft against its sources, then approve delivery to its destination.")
     + `<div class="bar queue-tools">
       <label>Show <select id="filter">${["All", "Ready", "Needs attention", "Snoozed", "Approved", "Rejected"].map((filter) =>
         `<option ${filter === queueFilter ? "selected" : ""}>${filter}</option>`,
       ).join("")}</select></label>
-      ${state.settings ? `<label class="check"><input type="checkbox" id="send-on-approve" ${state.settings.send_on_approve ? "checked" : ""}> Simulate sending email on approval</label>` : ""}
+      ${state.settings && isDemo() ? `<label class="check"><input type="checkbox" id="send-on-approve" ${state.settings.send_on_approve ? "checked" : ""}> Simulate sending email on approval</label>` : ""}
     </div>
-    <p class="hint" id="approval-mode">${state.settings?.send_on_approve
-      ? "Approving an email records a simulated send."
-      : "Approving an email creates a simulated Gmail draft."}</p>
+    <p class="hint" id="approval-mode">${approvalMode()}</p>
     <div id="queue-content">${queueContent()}</div>`;
+}
+
+function approvalMode() {
+  if (isDemo()) return state.settings?.send_on_approve ? "Approving an email records a simulated send." : "Approving an email creates a simulated Gmail draft.";
+  return state.settings?.send_on_approve ? "Approving an email sends it through Gmail." : "Approving an email creates a Gmail draft.";
 }
 
 function sourceCard(entry) {
@@ -303,7 +426,8 @@ function sourceCard(entry) {
     .replace(/^\s*[-*+]\s+/gm, "")
     .replace(/\s+/g, " ").trim();
   return `<article class="panel source-card">
-    <span class="meta">${esc([sourceLabel, entry.version ? `v${entry.version}` : ""].filter(Boolean).join(" · "))}</span>
+    <div class="wrap"><span class="meta">${esc([sourceLabel, entry.version ? `v${entry.version}` : ""].filter(Boolean).join(" · "))}</span>
+      ${entry.identity_review ? badge("Check identity", "warn") : ""}</div>
     <h3>${btn(entry.title || entry.id, "source", "linkbtn", attr("id", entry.id))}</h3>
     ${entry.org && entry.org !== entry.title ? `<div class="muted">${esc(entry.org)}</div>` : ""}
     <p>${esc(snippet.length > 205 ? `${snippet.slice(0, 202)}…` : snippet)}</p>
@@ -316,7 +440,7 @@ function sourceResults() {
   const results = searchResults || [...all.values()];
   const scoped = results.filter((entry) => (
     searchScope === "all"
-    || (searchScope === "account" ? entry.org === account(selected).org : entry.kind === searchScope)
+    || (searchScope === "account" ? belongsToAccount(entry, selected) : entry.kind === searchScope)
   ));
   const visible = scoped.slice(0, sourceLimit);
   return scoped.length
@@ -326,13 +450,17 @@ function sourceResults() {
     : '<p class="sub">No matching vault notes.</p>';
 }
 
+function searchAccount() {
+  return searchScope === "account" ? selected : undefined;
+}
+
 function vault() {
   return top("Context vault", "Search people, accounts, deals, and source notes on this device.")
     + `<div class="vault-tools"><form id="vault-search" class="search-bar" role="search">
       <label class="label" for="search">Search vault</label>
       <input type="search" id="search" placeholder="Try a name, company, or topic" value="${esc(searchText)}">
       <label class="visually-hidden" for="source-scope">Filter notes</label>
-      <select id="source-scope">${Object.entries({ all: "All notes", account: "Selected account", person: "People", org: "Organizations", deal: "Deals" }).map(([value, label]) =>
+      <select id="source-scope">${Object.entries({ all: "All notes", ...(selected ? { account: "Selected account" } : {}), person: "People", org: "Organizations", deal: "Deals" }).map(([value, label]) =>
         `<option value="${value}" ${searchScope === value ? "selected" : ""}>${label}</option>`,
       ).join("")}</select>
       <button type="submit">Search</button>
@@ -350,8 +478,11 @@ function cursorStatus(item) {
   return item.cursor == null ? "Pending first sync" : `Cursor ${item.cursor}`;
 }
 
-function sourceMaintenance() {
+function sourceMaintenance(kind = "person", primary = "", duplicate = "") {
   const connectors = Array.isArray(state.sources) ? state.sources : [];
+  const merge = entities().length ? `<details><summary>Merge duplicate entities</summary><div id="merge-controls">${mergeForm(kind, primary, duplicate)}</div></details>` : "";
+  if (!isDemo()) return `<div class="wrap"><a class="action small" href="#connections">Manage connections</a></div>
+    ${merge || '<p class="sub">People, companies, and deals appear here as the vault imports sources.</p>'}`;
   const hasPreparedReply = Object.hasOwn(state.remote || {}, selected);
   return `${connectors.length ? `<details>
     <summary>Simulated connectors · ${connectors.length}</summary>
@@ -361,7 +492,7 @@ function sourceMaintenance() {
       ${Number.isFinite(item.freshness_seconds) ? `<div class="meta">Last staged change indexed in ${esc(item.freshness_seconds)} s</div>` : ""}
     </div>`).join("")}</div>
   </details>${state.sync_policy ? syncPolicy(connectors) : ""}` : ""}
-  ${entities().length ? `<details><summary>Merge duplicate entities</summary><div id="merge-controls">${mergeForm()}</div></details>` : ""}
+  ${merge}
   <details open>
     <summary>Simulate a customer reply</summary>
     <p class="hint">Stage a customer update to check how it changes drafts already in review.</p>
@@ -396,11 +527,11 @@ function sourceIntake(connectors) {
 
 function syncPolicy(connectors) {
   const { enabled_sources: enabled, retention_days: days } = state.sync_policy;
-  return `<details><summary>Source sync settings</summary>
+  return `<details ${isDemo() ? "" : "open"}><summary>Source sync settings</summary>
     <form id="sync-policy">
       <fieldset><legend>Sources to sync</legend>
         <div class="connector-list">${connectors.map((item) => `<label class="check">
-          <input name="source" type="checkbox" value="${esc(item.name)}" ${enabled.includes(item.name) ? "checked" : ""}>${esc(item.name)}</label>`).join("")}</div>
+          <input name="source" type="checkbox" value="${esc(item.name)}" ${(enabled || []).includes(item.name) ? "checked" : ""}>${esc(item.name)}</label>`).join("")}</div>
       </fieldset>
       <div class="form-row"><label for="retention-days">Keep source records for</label>
         <input type="number" id="retention-days" name="retention_days" min="1" placeholder="Unlimited" value="${esc(days)}">
@@ -410,16 +541,138 @@ function syncPolicy(connectors) {
   </details>`;
 }
 
-function mergeForm(kind = "person", primary = "") {
+function connectionStatus(item) {
+  if (item.status === "paused") return ["Sync paused", "neutral"];
+  if (item.status === "connected") return ["Connected", ""];
+  if (item.configured || item.status === "setup required") return ["Setup saved", "neutral"];
+  return ["Not connected", "neutral"];
+}
+
+function connectionCards() {
+  const items = state.connections || [];
+  if (!items.length) return '<p class="sub">No source connections are available.</p>';
+  return items.map((item) => {
+    const sync = state.sources?.find(({ name }) => name === item.name);
+    const isFolder = item.name === "Local folders";
+    let [label, color] = connectionStatus(sync?.status === "paused" ? { status: "paused" } : item);
+    if (sync?.status === "error") [label, color] = ["Sync needs attention", "warn"];
+    else if (sync?.catching_up && sync.status !== "paused") {
+      label = state.online || isFolder || state.syncing ? "Import in progress" : "Waiting to reconnect";
+      color = "neutral";
+    }
+    const configured = item.configured || item.status === "connected";
+    const oauthReady = item.oauth && item.client_id && state.online;
+    return `<article class="panel connection-card">
+      <div class="between"><h2>${esc(item.name)}</h2>${badge(label, color)}</div>
+      ${item.account_label ? `<p class="muted">${esc(item.account_label)}</p>` : ""}
+      ${isFolder && item.paths?.length ? `<p class="meta">${item.paths.length} ${item.paths.length === 1 ? "folder" : "folders"}</p>` : ""}
+      ${sync && item.status === "connected" ? `<p class="meta">${esc(sync.count ?? 0)} vault records${sync.last_sync ? ` · Synced ${esc(stamp(sync.last_sync))}` : ` · ${esc(cursorStatus(sync))}`}</p>` : ""}
+      ${item.error || sync?.detail ? `<p class="callout">${esc(item.error || sync.detail)}</p>` : ""}
+      ${sync?.retry_at ? `<p class="hint">Next automatic retry · ${esc(stamp(sync.retry_at))}</p>` : ""}
+      ${isFolder && Number(sync?.skipped_count) > 0 ? `<details class="folder-skips">
+        <summary>${esc(sync.skipped_count)} ${Number(sync.skipped_count) === 1 ? "file skipped" : "files skipped"}</summary>
+        ${Array.isArray(sync.skipped_detail) ? `<ul>${sync.skipped_detail.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`
+          : `<p class="hint preserve">${esc(sync.skipped_detail || "Some files could not be imported.")}</p>`}</details>` : ""}
+      <div class="wrap actions">${btn(configured ? "Configure" : "Set up", "connection-form", "small", attr("id", item.key || item.name))}
+        ${oauthReady ? btn(item.status === "connected" ? "Authorize again" : "Authorize", "authorize-source", "small quiet", attr("id", item.key)) : ""}
+        ${configured ? btn("Disconnect", "disconnect-form", "small quiet", attr("id", item.key || item.name)) : ""}</div>
+    </article>`;
+  }).join("");
+}
+
+function syncSummary() {
+  const lastSync = stamp(state.last_synced);
+  return `<div class="between sync-bar">
+    <div><h2>Vault sync</h2><p class="hint">${state.syncing ? "Checking connected sources…" : state.sync_enabled === false
+      ? "Source sync is paused. Local drafting is available." : state.online
+        ? lastSync ? `Last synced ${esc(lastSync)}` : "Connected sources sync automatically."
+        : "Waiting for a network connection. Local drafting is available."}</p></div>
+    <div class="wrap">${btn("Sync now", "sync-now", "small", "", !state.online || state.syncing)}
+      ${btn(state.sync_enabled === false ? "Resume sync" : "Pause sync", "connection", "small quiet")}</div></div>
+    ${state.sync_error ? `<p class="callout" role="status">${esc(state.sync_error)}</p>` : ""}`;
+}
+
+function connections() {
+  return top("Connections", "Keep the vault current with your accounts and local folders.")
+    + `<section class="panel" id="sync-summary">${syncSummary()}</section>
+      <div class="section-title"><h2>Sources</h2></div>
+      <section class="cards connection-cards" id="connection-cards" aria-label="Source connections">${connectionCards()}</section>`;
+}
+
+function managedSettings() {
+  const policy = state.managed_policy;
+  if (!policy) return "";
+  const names = policy.enabled_sources || policy.allowed_sources;
+  const days = policy.retention_days;
+  return `<section class="panel settings-panel"><h2>Managed workspace</h2>
+    <p>${esc(policy.organization || policy.org || "Your organization")} controls source access and retention.</p>
+    ${names ? `<p class="hint">Sources · ${esc(names.join(", ") || "None")}</p>` : ""}
+    ${days != null ? `<p class="hint">Retention · ${esc(days)} days</p>` : ""}</section>`;
+}
+
+function modelCheck() {
+  const button = btn(checkingModels ? "Checking local models…" : "Check local models", "check-models", "small", "", checkingModels);
+  if (!localModels) return button;
+  if (!localModels.available) return `${button}<p class="hint" role="status">Ollama is unavailable on this device. Start Ollama and check again.</p>`;
+  const labels = { installed: "Installed", missing: "Missing locally", revision_mismatch: "Different revision installed" };
+  return `${button}<dl class="local-models" aria-live="polite">${localModels.models.map((model) =>
+    `<dt>${esc(model.name)}</dt><dd>${esc(labels[model.status])} · ${esc(model.roles.map(titleCase).join(", "))}
+    ${model.revision ? `<span class="meta" title="${esc(model.revision)}">Revision ${esc(model.revision.slice(0, 12))}</span>` : ""}</dd>`
+  ).join("")}</dl>`;
+}
+
+async function checkModels() {
+  if (checkingModels) return;
+  checkingModels = true;
+  updateRegion("local-model-check", modelCheck());
+  try {
+    localModels = await inspect("models", {});
+  } catch (error) {
+    reportError(error);
+  } finally {
+    checkingModels = false;
+    updateRegion("local-model-check", modelCheck());
+  }
+}
+
+function settings() {
+  const profile = state.voice_profile || {};
+  const connectors = state.sources || [];
+  const managed = managedSettings();
+  const options = (values, selected) => values.map((value) => `<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(value || "None")}</option>`).join("");
+  return top("Settings", "Set your email delivery preference, writing profile, and vault policy.")
+    + `<div class="settings-grid">
+      <section class="panel settings-panel"><h2>Email delivery</h2>
+        <label class="check"><input type="checkbox" id="send-on-approve" ${state.settings?.send_on_approve ? "checked" : ""}> Send email on approval</label>
+        <p class="hint" id="approval-mode">${approvalMode()}</p></section>
+      <section class="panel settings-panel"><h2>Local workspace</h2>
+        <p>${esc(state.storage?.label || "Vault and drafts on this device")}</p>
+        ${state.storage?.path ? `<p class="meta note-path">${esc(state.storage.path)}</p>` : ""}
+        <p class="hint">${esc(voiceAvailable() ? "On-device dictation is available." : "On-device dictation is unavailable.")}</p>
+        <p class="hint">${esc(state.storage?.description)}</p>
+        <div id="local-model-check">${modelCheck()}</div></section>
+      <section class="panel settings-panel"><h2>Writing profile</h2>
+        <p class="hint">Set the greeting, closing, and signature for new email drafts.</p>
+        <form id="voice-profile" class="settings-form">
+          <label for="voice-greeting">Greeting</label><select id="voice-greeting" name="greeting">${options(["Hi", "Hello", "Dear"], profile.greeting)}</select>
+          <label for="voice-closing">Closing</label><select id="voice-closing" name="closing">${options(["Thanks,", "Thank you,", "Best,", "Regards,", "Best regards,", "All the best,", ""], profile.closing)}</select>
+          <label for="voice-signature">Signature</label><input type="text" id="voice-signature" name="signature" value="${esc(profile.signature)}" maxlength="80">
+          <label for="voice-sentence-length">Maximum words per sentence</label><input type="number" id="voice-sentence-length" name="max_sentence_words" value="${esc(profile.max_sentence_words ?? 24)}" min="5" max="55" required>
+          <button type="submit">Save writing profile</button></form></section>
+      ${managed || (state.sync_policy && connectors.length ? `<section class="panel settings-panel"><h2>Vault policy</h2>${syncPolicy(connectors)}</section>` : "")}
+    </div>`;
+}
+
+function mergeForm(kind = "person", primary = "", duplicate = "") {
   const options = entities().filter((entry) => entry.kind === kind);
-  const candidate = primary || options[0]?.id;
-  const option = (entry, chosen) => `<option value="${esc(entry.id)}" ${entry.id === chosen ? "selected" : ""}>${esc(entry.title)}</option>`;
+  const candidate = options.some((entry) => entry.id === primary) ? primary : options[0]?.id;
+  const option = (entry, chosen) => `<option value="${esc(entry.id)}" ${entry.id === chosen ? "selected" : ""}>${esc(entry.identity_review ? identityLabel(entry, entry.id, entry.title) : entry.title)}</option>`;
   return `<div class="merge-fields">
     <div><label for="merge-kind">Entity type</label><select id="merge-kind">${["person", "org", "deal"].map((value) =>
       `<option value="${value}" ${kind === value ? "selected" : ""}>${{ person: "Person", org: "Organization", deal: "Deal" }[value]}</option>`,
     ).join("")}</select></div>
     <div><label for="merge-primary">Keep</label><select id="merge-primary">${options.map((entry) => option(entry, candidate)).join("")}</select></div>
-    <div><label for="merge-duplicate">Merge into it</label><select id="merge-duplicate">${options.filter((entry) => entry.id !== candidate).map((entry) => option(entry)).join("")}</select></div>
+    <div><label for="merge-duplicate">Merge into it</label><select id="merge-duplicate">${options.filter((entry) => entry.id !== candidate).map((entry) => option(entry, duplicate)).join("")}</select></div>
     ${btn("Merge entities", "merge-form", "", "", options.length < 2)}
   </div>`;
 }
@@ -433,58 +686,158 @@ function payload(row) {
   }
 }
 
+function inspectionAttrs(kind, id, destination = "", revision = "") {
+  return [attr("inspection", kind), attr("id", id), attr("destination", destination), attr("revision", revision)].join(" ");
+}
+
+function inspectionKey(element) {
+  const { inspection, id, destination, revision } = element.dataset;
+  return JSON.stringify([inspection, id, destination, revision]);
+}
+
+async function inspect(kind, data) {
+  const response = await fetch(`/api/${kind}?${new URLSearchParams(data)}`, { cache: "no-store" });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "Could not open this item.");
+  return result;
+}
+
+async function inspectDisclosure(element) {
+  if (!element.open || element.dataset.loaded || element.dataset.loading) return;
+  const content = element.querySelector("[data-inspection-content]");
+  const { inspection, id, destination, revision } = element.dataset;
+  element.dataset.loading = "true";
+  content.setAttribute("aria-busy", "true");
+  content.textContent = "Loading from the local workspace…";
+  try {
+    let result;
+    if (inspection === "trace" && loadedTrace?.job === id && loadedTrace.revision === revision) {
+      result = { trace: loadedTrace.rows, inferences: loadedTrace.inferences, revision };
+    } else if (inspection === "inference") {
+      result = await inspect(inspection, { id, call: destination });
+    } else result = await inspect(inspection, destination ? { id, destination } : { id });
+    if (!element.isConnected) return;
+    if (inspection === "trace") {
+      if (result.revision !== revision) throw Error("The draft changed. Reopen it to inspect the new trace.");
+      loadedTrace = { job: id, revision, rows: result.trace || [], inferences: result.inferences || [] };
+      content.innerHTML = traceBody(loadedTrace.rows, id, loadedTrace.inferences);
+    } else if (inspection === "delivery") content.innerHTML = deliveryBody(payload(result));
+    else if (inspection === "inference") content.innerHTML = inferenceBody(result);
+    else content.innerHTML = editBody(result);
+    element.dataset.loaded = "true";
+  } catch (error) {
+    if (element.isConnected) content.textContent = error.message;
+  } finally {
+    content.removeAttribute("aria-busy");
+    delete element.dataset.loading;
+  }
+}
+
+function deliveryLabel(receipt) {
+  return {
+    pending: "Awaiting delivery", delivering: "Delivering", awaiting_connection: "Waiting for connection",
+    failed: "Delivery failed", uncertain: "Delivery needs review", delivered: "Delivered", simulated: "Simulated",
+  }[receipt.status] || titleCase(receipt.status);
+}
+
+function deliveries(receipts, { controls = false } = {}) {
+  return receipts.map((row) => {
+    const item = payload(row);
+    const pending = ["pending", "delivering", "awaiting_connection"].includes(row.status);
+    const remote = externalURL(row.remote_url || row.url);
+    const id = row.job || row.job_id;
+    const waiting = row.status === "awaiting_connection";
+    const inspect = state.compact && row.has_content ? inspectionAttrs("delivery", id, row.destination) : "";
+    return `<details class="delivery-receipt" ${inspect}><summary>${esc(row.destination)}${item.title ? ` · ${esc(item.title)}` : ""}
+      ${row.status && row.status !== "simulated" ? badge(deliveryLabel(row), isDeliveryIssue(row) ? "warn" : pending ? "neutral" : "") : ""}</summary>
+      <span class="meta">${esc(stamp(row.stamp))}${item.mode ? ` · ${esc(titleCase(item.mode))}` : ""}</span>
+      ${row.detail ? `<p class="preserve">${esc(row.detail)}</p>` : ""}
+      ${remote ? `<p><a class="quiet-link" href="${esc(remote)}" target="_blank" rel="noopener noreferrer">Open delivered item</a></p>` : ""}
+      ${Array.isArray(row.receipts) && row.receipts.length ? `<ul>${row.receipts.map((entry) => {
+        const link = externalURL(entry.url || entry.remote_url);
+        const name = entry.destination || entry.provider || entry.id || "Delivery record";
+        return `<li>${link ? `<a class="quiet-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>` : esc(name)}${entry.id ? ` · ${esc(entry.id)}` : ""}</li>`;
+      }).join("")}</ul>` : ""}
+      ${waiting ? '<p class="hint">Configure the destination in <a class="quiet-link" href="#connections">Connections</a>, then continue delivery.</p>' : ""}
+      ${controls && id && (waiting || row.status === "failed") ? btn(waiting ? "Continue delivery" : "Retry delivery", "retry-delivery", "small", `${attr("id", id)} ${attr("destination", row.destination)}`, !state.online || (waiting && !providerReady(deliveryConnection(row.destination), row.destination))) : ""}
+      ${controls && id && row.status === "uncertain" ? btn("Record provider receipt", "resolve-delivery-form", "small", `${attr("id", id)} ${attr("destination", row.destination)}`) : ""}
+      ${inspect ? '<div data-inspection-content></div>' : deliveryBody(item)}</details>`;
+  }).join("");
+}
+
+function deliveryBody(item) {
+  return `${emailMetadata(item)}${markdown(item.body || item.note || "")}${taskList(item.tasks)}
+    ${item.source_ids?.length ? `<p class="meta note-path">Sources · ${item.source_ids.map(esc).join(", ")}</p>` : ""}`;
+}
+
+function editBody(edit) {
+  const currentVault = { resolveVault: true, pack: [] };
+  return `<h3>Before</h3>${markdown(edit.before, currentVault)}<h3>After</h3>${markdown(edit.after, currentVault)}`;
+}
+
 function activityContent() {
   return `<section class="panel"><h2>Event log</h2>${state.events.map((item) => `<div class="box-row">
     <span class="meta">${esc(stamp(item.stamp))}</span><h3>${esc(item.kind)}</h3><div class="preserve">${esc(item.detail)}</div></div>`).join("")}</section>
-    <section class="panel outbox-panel"><h2>Mock outbox</h2>${state.outbox.map((row) => {
-      const item = payload(row);
-      return `<details><summary>${esc(row.destination)}${item.title ? ` · ${esc(item.title)}` : ""}</summary>
-      <span class="meta">${esc(stamp(row.stamp))}${item.mode ? ` · ${esc(titleCase(item.mode))}` : ""}</span>
-      ${emailMetadata(item)}${markdown(item.body || item.note || "")}${taskList(item.tasks)}
-      ${item.source_ids?.length ? `<p class="meta note-path">Sources · ${item.source_ids.map(esc).join(", ")}</p>` : ""}</details>`;
-    }).join("") || '<p class="sub">Approved copies appear here.</p>'}</section>`;
+    <section class="panel outbox-panel"><h2>${isDemo() ? "Mock outbox" : "Delivery log"}</h2>${deliveries(state.outbox || [], { controls: !isDemo() }) || '<p class="sub">Approved copies appear here.</p>'}</section>`;
 }
 
 function activity() {
-  return top("Activity", "Inspect simulated delivery receipts and local workspace events.")
+  return top("Activity", isDemo() ? "Inspect simulated delivery receipts and local workspace events." : "Review delivery receipts, session events, and draft quality measurements.")
     + `<div class="grid" id="activity-content">${activityContent()}</div>`
     + (state.metrics ? `<div class="section-title"><h2>Quality measurements</h2></div><section class="panel" id="metrics">${metricsMarkup()}</section>` : "")
     + (state.edits?.length ? `<div class="section-title"><h2>Draft edit history</h2></div>
-      <section class="panel">${state.edits.map((edit) => `<details>
+      <section class="panel">${state.edits.map((edit) => `<details ${state.compact ? inspectionAttrs("edit", edit.id) : ""}>
         <summary>${esc(state.jobs.find((job) => job.id === edit.job)?.title || "Edited draft")} <span class="meta">· ${esc(stamp(edit.stamp))}</span></summary>
-        <h3>Before</h3>${markdown(edit.before)}<h3>After</h3>${markdown(edit.after)}
+        ${state.compact ? '<div data-inspection-content></div>' : editBody(edit)}
       </details>`).join("")}</section>` : "");
 }
 
 function metricsMarkup() {
-  const names = { offline_completion: "Offline completion", light_edit_acceptance: "Light-edit acceptance", context_hit_rate: "Context hit rate", followup_words_changed: "Follow-up words changed", followup_light_acceptance: "Follow-ups approved with light edits" };
+  const names = { offline_completion: "Offline completion", light_edit_acceptance: "Light-edit acceptance", edit_size: "Words changed", context_hit_rate: "Context hit rate", followup_words_changed: "Follow-up words changed", followup_light_acceptance: "Follow-ups approved with light edits" };
+  const audits = state.metrics.unsupported_claims;
+  const timings = Object.entries(state.metrics.time_to_ready || {});
+  const timingLabels = { email: "Follow-up email", brief: "Internal brief", partner_brief: "Partner brief", white_paper: "White paper", deck: "Sales presentation", messaging: "Messaging", task: "Tasks", crm_note: "CRM note" };
+  const medians = timings.map(([kind, measurement]) => `<tr><td>${esc(timingLabels[kind] || titleCase(kind))}</td><td>${esc(Math.round(measurement.median_seconds))} s</td><td>${esc(measurement.count)}</td></tr>`).join("");
+  const hasApprovals = state.jobs.some((job) => job.stage === "approved");
+  const reviewSet = isDemo() ? "" : `<div class="wrap actions">
+    ${btn("Save private review set", "save-evaluation", "small", "", !hasApprovals)}
+    <span class="hint">${hasApprovals ? "Keep approved drafts and their original evidence together in your vault for comparison." : "Approve a draft to start a review set in your vault."}</span></div>`;
   return `<dl class="metrics">${Object.entries(names).map(([key, label]) => {
     const metric = state.metrics?.[key];
     const measured = metric?.rate != null && metric.denominator > 0;
     return `<div><dt>${label}</dt><dd>${measured ? `${Math.round(metric.rate * 100)}%` : "Unmeasured"}</dd>
       ${measured ? `<div class="meta">${esc(metric.numerator)} of ${esc(metric.denominator)}</div>` : ""}</div>`;
-  }).join("")}</dl>`;
+  }).join("")}${audits ? `<div><dt>Unsupported claims</dt><dd>${audits.audited_drafts ? esc(audits.count) : "Unmeasured"}</dd><div class="meta">${esc(audits.audited_drafts)} customer-facing ${audits.audited_drafts === 1 ? "draft" : "drafts"} audited</div></div>` : ""}</dl>
+    ${medians ? `<details><summary>Time from request to review</summary><table class="timings"><thead><tr><th>Draft type</th><th>Median</th><th>Drafts</th></tr></thead><tbody>${medians}</tbody></table></details>` : ""}${reviewSet}`;
 }
 
 function focusWithin(region) {
   const active = document.activeElement;
   if (!region.contains(active)) return null;
+  const peers = active.hasAttribute("data-action") ? matchingActions(region, active.dataset.action, focusKey(active)) : [];
   return {
     id: active.id,
     action: active.dataset?.action,
-    key: active.dataset?.id || active.dataset?.preset || active.dataset?.ids,
+    key: focusKey(active),
+    position: peers.indexOf(active),
     selection: active.matches("textarea, input[type=search], input[type=text]")
       ? [active.selectionStart, active.selectionEnd] : null,
   };
 }
 
+function focusKey(element) {
+  const { id, preset, ids, example } = element.dataset || {};
+  return id || preset || ids || example;
+}
+
+function matchingActions(region, action, key) {
+  return [...region.querySelectorAll("[data-action]")].filter((element) => element.dataset.action === action && focusKey(element) === key);
+}
+
 function restoreFocus(region, previous) {
   if (!previous) return;
   const replacement = previous.id ? document.getElementById(previous.id)
-    : [...region.querySelectorAll("[data-action]")].find((element) => (
-      element.dataset.action === previous.action
-      && (element.dataset.id || element.dataset.preset || element.dataset.ids) === previous.key
-    ));
+    : matchingActions(region, previous.action, previous.key)[Math.max(0, previous.position)];
   replacement?.focus({ preventScroll: true });
   if (previous.selection && replacement?.setSelectionRange) replacement.setSelectionRange(...previous.selection);
 }
@@ -493,11 +846,20 @@ function updateRegion(id, markup) {
   const element = document.getElementById(id);
   if (!element || element.fieldworkMarkup === markup) return;
   const focus = focusWithin(element);
-  const open = [...element.querySelectorAll("details")].map((section) => section.open);
+  const parts = [...element.querySelectorAll("details")];
+  const open = parts.map((section) => section.open);
+  const inspected = new Map(parts.filter((section) => section.dataset.inspection)
+    .map((section) => [inspectionKey(section), section]));
   element.innerHTML = markup;
   element.fieldworkMarkup = markup;
   if (open.length) [...element.querySelectorAll("details")].forEach((section, index) => {
-    if (index < open.length) section.open = open[index];
+    const previous = inspected.get(inspectionKey(section));
+    if (previous?.dataset.loaded) {
+      section.querySelector("[data-inspection-content]").replaceWith(previous.querySelector("[data-inspection-content]"));
+      section.dataset.loaded = "true";
+    }
+    if (section.dataset.inspection) section.open = !!previous?.open;
+    else if (index < open.length) section.open = open[index];
   });
   restoreFocus(element, focus);
 }
@@ -513,10 +875,11 @@ function publishShellState() {
 function render() {
   if (!state) return;
   view = location.hash.slice(1) || "desk";
-  const views = { desk, queue, vault, activity };
-  if (!Object.hasOwn(views, view)) view = "desk";
-  selected = Object.hasOwn(state.accounts, selected) ? selected : Object.keys(state.accounts)[0];
+  const views = { desk, queue, vault, activity, connections, settings };
+  if (!Object.hasOwn(views, view) || (isDemo() && ["connections", "settings"].includes(view))) view = "desk";
+  selected = Object.hasOwn(state.accounts, selected) ? selected : isDemo() ? Object.keys(state.accounts)[0] : "";
   for (const link of document.querySelectorAll("nav a")) {
+    if (link.hasAttribute("data-workspace-only")) link.hidden = isDemo();
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -529,21 +892,34 @@ function render() {
 
 function refreshLiveRegions() {
   updateRegion("connection", connection());
+  if (!isDemo() && selected && !Object.hasOwn(state.accounts, selected)) selected = "";
   if (view === "desk") {
+    updateRegion("desk-accounts", deskAccountControls());
     updateRegion("recent-drafts", table(state.jobs.slice(0, 5)));
     updateRegion("notebook", notebook());
     updateRegion("account-context", accountContext());
   } else if (view === "queue") updateRegion("queue-content", queueContent());
-  else if (view === "vault" && !searchResults) updateRegion("hits", sourceResults());
-  else if (view === "activity") {
+  else if (view === "vault") {
+    if (!searchResults) updateRegion("hits", sourceResults());
+    if (!isDemo()) updateRegion("source-maintenance", sourceMaintenance(
+      $("#merge-kind")?.value, $("#merge-primary")?.value, $("#merge-duplicate")?.value,
+    ));
+  }
+  else if (view === "connections") {
+    updateRegion("sync-summary", syncSummary());
+    updateRegion("connection-cards", connectionCards());
+  } else if (view === "activity") {
     updateRegion("activity-content", activityContent());
     updateRegion("metrics", metricsMarkup());
   }
-  if (modalType === "job") {
-    const job = currentJob();
-    if (job && !detailInteraction() && jobDetailKey(job) !== $("#details").fieldworkKey) detail(job.id);
-    else updateApproval();
-  }
+  refreshOpenDraft();
+}
+
+function refreshOpenDraft() {
+  if (modalType !== "job") return;
+  const job = listedJob(openJob);
+  if (job && !detailInteraction() && jobDetailKey(job) !== $("#details").fieldworkKey) void detail(job.id, true);
+  else updateApproval();
 }
 
 function detailInteraction() {
@@ -552,6 +928,7 @@ function detailInteraction() {
 }
 
 function openModal(type, label, html) {
+  inspectionSequence += 1;
   const dialog = $("#modal");
   const details = $("#details");
   if (!dialog.open) {
@@ -569,21 +946,27 @@ function openModal(type, label, html) {
 const formattedText = (value) => esc(value).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 
 function recordForPointer(pointer, candidates) {
-  const clean = pointer.replace(/\.md$/, "");
-  return candidates.find((record) => record.id === clean
-    || record.note_path?.replace(/\.md$/, "") === clean
-    || (record.folder && `${record.folder}/${record.id}` === clean));
+  const normalize = (value) => value?.trim().replace(/\.md$/i, "");
+  const clean = normalize(pointer);
+  return candidates.find((record) => normalize(record.id) === clean
+    || normalize(record.note_path) === clean
+    || (record.folder && normalize(`${record.folder}/${record.id}`) === clean));
 }
 
 function inline(value, job) {
   return value.split(/(\[\[[^\[\]\n]+\]\])/).map((segment) => {
     if (!segment.startsWith("[[")) return formattedText(segment);
-    const pointer = segment.slice(2, -2);
+    const [pointer, display] = segment.slice(2, -2).split("|", 2);
     const candidates = job?.resolveVault ? [...(job.pack || []), ...records(), ...entities()] : job?.pack || [];
     const entry = recordForPointer(pointer, candidates);
-    if (!entry) return formattedText(segment);
-    return btn(entry.title || entry.id, "source", "linkbtn inline-source",
-      job?.id ? `${attr("id", entry.id)} ${attr("return-job", job.id)}` : attr("id", entry.id));
+    const name = entry?.title || display || "Vault note";
+    const index = job?.pack?.findIndex(({ id }) => id === entry?.id) ?? -1;
+    if (!entry) return isDemo() || !job?.pack ? formattedText(segment)
+      : `<span class="unresolved-source" title="${esc(pointer)}">[Source unavailable]</span>`;
+    const number = index + 1;
+    const label = number ? `Source ${number}: ${name}` : name;
+    return btn(number && !isDemo() ? `[${number}]` : name, "source", "linkbtn inline-source",
+      `${attr("id", entry.id)} ${job?.id ? attr("return-job", job.id) : ""} aria-label="${esc(label)}" title="${esc(name)}"`);
   }).join("");
 }
 
@@ -618,22 +1001,51 @@ function markdown(text, job) {
   }).join("")}</div>`;
 }
 
-function source(id, returnJob) {
-  const job = state.jobs.find((item) => item.id === returnJob);
-  const entry = [...(job?.pack || []), ...(searchResults || []), ...(sessionResponse?.sources || []), ...records(), ...entities()].find((item) => item.id === id);
+async function source(id, returnJob, useCurrent = false) {
+  const job = returnJob ? (loadedJob?.id === returnJob ? loadedJob : listedJob(returnJob)) : null;
+  const latest = [...records(), ...entities()].find((item) => item.id === id);
+  const traced = returnJob && loadedTrace?.job === returnJob ? loadedTrace.rows.flatMap((step) => step.chunks || []) : [];
+  const captured = [...(job?.pack || []), ...traced].find((item) => item.id === id);
+  const ticket = ++inspectionSequence;
+  let entry;
+  try {
+    if (!useCurrent && captured) entry = captured;
+    else if (state.compact) entry = await inspect("note", { id });
+    else entry = latest || [...(searchResults || []), ...(sessionResponse?.sources || [])].find((item) => item.id === id);
+  } catch (error) {
+    if (ticket === inspectionSequence) reportError(error);
+    return;
+  }
+  if (ticket !== inspectionSequence) return;
   if (!entry) {
     toast("This source is no longer in the vault.");
     return;
   }
+  if (job && modalType === "job") {
+    const fields = [...$("#details").querySelectorAll("input[id], textarea[id], select[id]")];
+    draftReturn = {
+      id: job.id, revision: openRevision, focus: focusWithin($("#details")), scroll: $("#modal").scrollTop,
+      fields: fields.map((element) => [element.id, element.value, element.checked]),
+      open: [...$("#details").querySelectorAll("details")].map((element) => element.open),
+    };
+  }
   const links = Array.isArray(entry.links) ? entry.links : [];
+  const url = externalURL(entry.url);
   const context = { resolveVault: true, id: returnJob };
   openModal("source", "Vault note", `<h2>${esc(entry.title || entry.id)}</h2>
     ${returnJob ? btn("Back to draft", "detail", "small", attr("id", returnJob)) : ""}
     <p class="meta note-path">${esc([entry.source, entry.version ? `v${entry.version}` : "", entry.note_path || entry.id].filter(Boolean).join(" · "))}</p>
     ${entry.source_id && entry.source_id !== entry.id ? `<p class="meta note-path">Source record ID · ${esc(entry.source_id)}</p>` : ""}
+    ${url || entry.synced_at || entry.last_synced ? `<p class="wrap">${url ? `<a class="quiet-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original source</a>` : ""}
+      ${entry.synced_at || entry.last_synced ? `<span class="meta">Synced ${esc(stamp(entry.synced_at || entry.last_synced))}</span>` : ""}</p>` : ""}
     <p class="muted">${[entry.org, entry.person].filter(Boolean).map(esc).join(" · ")}</p>
+    ${entry.identity_review ? `<p class="callout"><strong>Check identity</strong> · ${esc(entry.identity_review)} ${entry.email ? esc(entry.email) : ""}</p>` : ""}
+    ${entry === captured ? `<p class="hint">Evidence captured when this draft was generated.
+      ${latest && latest.body !== entry.body ? btn("Open current vault note", "source", "linkbtn", `${attr("id", id)} ${attr("return-job", returnJob)} data-current="true"`) : ""}</p>` : ""}
     ${markdown(entry.body, context)}
     ${links.length ? `<p class="meta note-path">Related notes · ${links.map((link) => inline(link, context)).join(" · ")}</p>` : ""}`);
+  $("#modal").scrollTop = 0;
+  if (returnJob) $('#details [data-action="detail"]').focus({ preventScroll: true });
 }
 
 function toText(value) {
@@ -666,17 +1078,20 @@ function fileLinks(job) {
 
 function reviewControls(job) {
   if (!reviewable.includes(job.stage)) return "";
+  const routes = deliveryOptions(job);
   return `<div class="review-actions">
-    ${job.stage === "ready" ? `<div class="form-row"><label for="context-complete">Did the agent find the context already in your vault?</label>
-      <select id="context-complete"><option value="">Unrated</option><option value="yes">Yes</option><option value="no">No</option></select></div>` : ""}
+    ${job.stage === "ready" && routes.length ? `<div class="form-row"><label for="delivery-destination">Destination</label>
+      <select id="delivery-destination">${routes.map((option) => `<option value="${esc(option.name)}" ${option.name === approvalDestination(job) ? "selected" : ""}>${esc(option.name)}</option>`).join("")}</select></div>` : ""}
+    ${job.body ? `<details><summary>Rate the first draft</summary><div class="form-row"><label for="context-complete">Did the agent find the context already in your vault?</label>
+      <select id="context-complete"><option value="">Unrated</option><option value="yes">Yes</option><option value="no">No</option></select></div>
+      ${job.external_audience ? '<div class="form-row"><label for="claim-count">How many claims lacked source support?</label><input id="claim-count" type="number" min="0" max="10000" step="1" placeholder="Unrated"></div>' : ""}</details>` : ""}
     <div class="wrap actions">
-      ${btn(job.destination === "Gmail sent" ? "Approve and simulate send" : "Approve to " + job.destination,
+      ${btn(approvalLabel(job),
         "approve", "primary", "", !canApprove(job) || !!warnings(job).length)}
       ${btn("Edit", "edit-form", "", "", !job.body)}
       ${btn("Reject", "reject", "quiet")}
     </div>
-    ${state.online ? "" : '<p class="hint">Reconnect to approve.</p>'}
-    <div id="review-status" class="hint" role="status"></div>
+    <div id="review-status" class="hint" role="status">${esc(reviewAvailability(job))}</div>
     <details><summary>Regenerate with notes</summary>
       <label for="regenerate-notes" class="label">Revision notes</label>
       <textarea id="regenerate-notes" placeholder="Keep the next step. Shorten the introduction." maxlength="3000"></textarea>
@@ -694,20 +1109,87 @@ function reviewControls(job) {
   </div>`;
 }
 
-function jobTrace(job) {
-  return `<details><summary>Local job trace</summary>${(job.trace || []).map((entry) => `<div class="box-row">
+function approvalLabel(job) {
+  const destination = approvalDestination(job);
+  if (destination === "Gmail sent") return isDemo() ? "Approve and simulate send" : "Approve and send email";
+  return `Approve to ${destination}`;
+}
+
+function traceText(value) {
+  if (value == null) return "";
+  if (typeof value !== "object") return String(value);
+  return JSON.stringify(value, null, 2);
+}
+
+function traceIssues(values) {
+  if (!values) return "";
+  const items = Array.isArray(values) ? values : [values];
+  return items.length ? `<ul class="trace-issues">${items.map((issue) =>
+    `<li>${esc(traceText(issue?.message || issue?.issue || issue))}</li>`).join("")}</ul>` : "";
+}
+
+function traceScores(scores) {
+  if (!scores || typeof scores !== "object") return "";
+  const rows = Array.isArray(scores)
+    ? scores.map((item, index) => [typeof item === "object" && item?.criterion ? item.criterion : `Score ${index + 1}`, item])
+    : Object.entries(scores);
+  if (!rows.length) return "";
+  return `<ul class="trace-scores">${rows.map(([name, entry]) => {
+    const object = entry && typeof entry === "object" ? entry : null;
+    const value = object ? object.score ?? object.probability : entry;
+    const number = typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : traceText(value);
+    const result = object?.passed === true ? "Pass" : object?.passed === false ? "Needs review" : "";
+    return `<li><strong>${esc(titleCase(name))}</strong>${object?.section ? ` · ${esc(object.section)}` : ""}${number ? ` · ${esc(number)}` : ""}${result ? ` · ${esc(result)}` : ""}${traceIssues(object?.issues)}${object && !object.issues && value == null ? `<pre class="trace-code">${esc(traceText(object))}</pre>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
+
+function traceEvidence(title, value) {
+  if (value == null || value === "" || (Array.isArray(value) && !value.length)) return "";
+  return `<details><summary>${esc(title)}</summary><pre class="trace-code">${esc(traceText(value))}</pre></details>`;
+}
+
+function inferenceBody({ request = {}, response }) {
+  return `${request.system ? `<strong>System instructions</strong><pre class="trace-code">${esc(request.system)}</pre>` : ""}
+    ${request.prompt ? `<strong>Prompt</strong><pre class="trace-code">${esc(request.prompt)}</pre>` : ""}
+    ${response ? `<strong>Model response</strong><pre class="trace-code">${esc(response)}</pre>` : ""}
+    ${traceEvidence("Generation settings", request.options)}${traceEvidence("Response schema", request.format)}`;
+}
+
+function traceCalls(calls, id) {
+  if (!calls.length) return "";
+  return `<div class="box-row"><strong>Local model calls</strong>${calls.map((call) => {
+    const seconds = typeof call.seconds === "number" ? ` · ${call.seconds.toFixed(2)} s` : "";
+    return `<details ${inspectionAttrs("inference", id, call.id)}><summary>${esc(titleCase(call.role))} · ${esc(call.model)} · ${esc(titleCase(call.outcome))}${esc(seconds)}</summary>
+      <p class="meta">${esc(titleCase(call.phase))} · ${esc(stamp(call.stamp))}</p>
+      ${call.revision ? `<p class="meta note-path">${call.revision_observed ? "Model revision" : "Configured revision"} · ${esc(call.revision)}</p>` : ""}
+      ${call.redacted ? '<p class="hint">Credential-like strings were omitted from this record.</p>' : ""}
+      ${call.detail ? `<p class="preserve">${esc(call.detail)}</p>` : ""}<div data-inspection-content></div></details>`;
+  }).join("")}</div>`;
+}
+
+function traceBody(entries, id, calls = []) {
+  return traceCalls(calls, id) + entries.map((entry) => `<div class="box-row">
     <strong>${esc(labels[entry.stage] || titleCase(entry.stage))}</strong> <span class="meta">${esc(stamp(entry.time))}</span>
-    ${entry.scores ? `<div class="trail">${Object.entries(entry.scores).map(([name, value]) =>
-      esc(`${titleCase(name)} ${typeof value === "number" ? value.toFixed(2) : value}`)).join(" · ")}</div>` : ""}
-    ${entry.issues?.length ? `<ul>${entry.issues.map((issue) => `<li>${esc(issue.message || issue.issue || issue)}</li>`).join("")}</ul>` : ""}
-    ${entry.instructions ? `<p class="preserve">${esc(entry.instructions)}</p>` : ""}
+    ${entry.model || entry.section ? `<p class="meta">${[entry.model, entry.section].filter(Boolean).map(esc).join(" · ")}</p>` : ""}
+    ${entry.configured_model && entry.configured_model !== entry.model ? `<p class="meta">Configured model · ${esc(entry.configured_model)}</p>` : ""}
+    ${traceScores(entry.scores)}${traceIssues(entry.issues)}
+    ${entry.detail || entry.fallback ? `<p class="preserve">${esc(traceText(entry.detail || entry.fallback))}</p>` : ""}
+    ${entry.instructions || entry.instruction || entry.question ? `<p class="preserve">${esc(entry.instructions || entry.instruction || entry.question)}</p>` : ""}
     ${entry.query ? `<p class="preserve">${esc(entry.query)}</p>` : ""}
-    ${Array.isArray(entry.chunks) && entry.chunks.length ? `<details><summary>Retrieved chunks · ${entry.chunks.length}</summary>${sourceList(entry.chunks, job.id)}</details>` : ""}
-    ${entry.draft ? markdown(entry.draft) : ""}</div>`).join("")}</details>`;
+    ${traceEvidence("Request", entry.prompt)}${traceEvidence("Planned tasks", entry.tasks)}${traceEvidence("Decision", entry.local_response || entry.command)}
+    ${traceEvidence("Retrieval decision", entry.rerank)}${traceEvidence("Revision details", entry.revisions)}${traceEvidence("Previous copy", entry.revision_of)}
+    ${Array.isArray(entry.chunks) && entry.chunks.length ? `<details><summary>Retrieved chunks · ${entry.chunks.length}</summary>${sourceList(entry.chunks, id)}</details>` : ""}
+    ${entry.draft ? markdown(entry.draft) : ""}</div>`).join("");
+}
+
+function jobTrace(job) {
+  return `<details ${state.compact ? inspectionAttrs("trace", job.id, "", job.revision) : ""}>
+    <summary>Local job trace</summary>${state.compact ? '<div data-inspection-content></div>' : traceBody(job.trace || [], job.id)}</details>`;
 }
 
 function jobDetailKey(job) {
-  return JSON.stringify([job.revision, job.stage, state.online, changes(job), warnings(job), job.priority, job.snoozed_until, job.output?.delivery_issue, job.output?.recipient_options]);
+  return JSON.stringify([job.revision, job.stage, state.online, state.syncing, job.review_key ?? changes(job), warningCount(job), job.priority,
+    job.snoozed_until, job.output?.delivery_issue, deliveryReceipts(job).map((row) => [row.destination, row.status, row.updated, row.detail])]);
 }
 
 const criticDimensions = {
@@ -731,7 +1213,7 @@ function criticFindings(job) {
   });
 }
 
-function sourceChange(record) {
+function sourceChange(record, jobId) {
   const fieldNames = {
     title: "Title", source: "Source", version: "Version", links: "Linked notes",
     note_path: "Vault path", source_id: "Source record ID", url: "Source URL",
@@ -743,19 +1225,44 @@ function sourceChange(record) {
     }
     return text === null || text === undefined || text === "" ? "None" : text;
   };
-  const textChanged = record.before !== record.after || ["added", "deleted"].includes(record.reason);
+  const distinctExcerpt = record.before !== record.after || ["added", "deleted"].includes(record.reason);
   const metadata = record.metadata || [];
   return `<div class="box-row"><strong class="note-path">${esc(record.title || record.id)}</strong>
-    ${textChanged ? `<p><strong>Earlier</strong> · ${esc(record.before)}</p><p><strong>Current</strong> · ${esc(record.after)}</p>`
-      : '<p class="hint">Note text is unchanged. Source details changed.</p>'}
+    ${distinctExcerpt ? `<p><strong>Earlier</strong> · ${esc(record.before)}</p><p><strong>Current</strong> · ${esc(record.after)}</p>`
+      : record.body_changed ? '<p class="hint">The source text changed beyond the shown excerpt. Open the latest note in the vault to inspect it.</p>'
+        : '<p class="hint">Source details changed.</p>'}
+    ${records().some((entry) => entry.id === record.id) ? btn("Open current vault note", "source", "linkbtn", `${attr("id", record.id)} ${attr("return-job", jobId)} data-current="true"`) : ""}
     ${metadata.length ? `<ul class="note-path">${metadata.map(({ field, before, after }) =>
       `<li><strong>${esc(fieldNames[field] || titleCase(field))}</strong> · ${esc(value(field, before))} → ${esc(value(field, after))}</li>`,
     ).join("")}</ul>` : ""}</div>`;
 }
 
-function detail(id) {
-  const job = state.jobs.find((item) => item.id === id);
-  if (!job) return;
+async function detail(id, background = false) {
+  const preview = listedJob(id);
+  if (!preview) return;
+  const key = jobDetailKey(preview);
+  if (!state.compact) return paintDetail(preview, key);
+  if (background && jobRequest?.id === id && jobRequest.key === key) return;
+  const ticket = ++inspectionSequence;
+  jobRequest = { id, key, ticket };
+  try {
+    const job = await inspect("job", { id });
+    if (ticket !== inspectionSequence) return;
+    loadedJob = job;
+    if (loadedTrace?.revision !== job.revision) loadedTrace = null;
+    paintDetail(job, key);
+    updateApproval();
+  } catch (error) {
+    if (ticket === inspectionSequence) reportError(error);
+  } finally {
+    if (jobRequest?.ticket === ticket) jobRequest = null;
+  }
+}
+
+function paintDetail(job, key) {
+  const id = job.id;
+  const returnFromSource = modalType === "source" && draftReturn?.id === id && draftReturn.revision === job.revision ? draftReturn : null;
+  draftReturn = null;
   openJob = id;
   openRevision = job.revision;
   const stale = changes(job);
@@ -768,11 +1275,11 @@ function detail(id) {
     <p class="meta">${esc([job.destination, account(job.account).org].filter(Boolean).join(" · "))}</p>
     ${evidence.length ? btn(`View ${evidence.length} evidence ${evidence.length === 1 ? "source" : "sources"}`, "jump-evidence", "linkbtn evidence-jump") : ""}
     ${stale.length ? `<details class="callout" open><summary>Sources changed since drafting</summary>
-      ${stale.map(sourceChange).join("")}
+      ${stale.map((record) => sourceChange(record, job.id)).join("")}
       ${stale.some((record) => record.id.startsWith("outputs/")) ? btn("Import Markdown edit", "import-edit", "small") : ""}</details>` : ""}
     ${job.issue ? `<p class="callout">${esc(job.issue)}</p>` : ""}
     ${emailMetadata(output)}
-    ${output.delivery_issue ? `<p class="hint">${esc(output.delivery_issue)}</p>` : ""}
+    ${output.delivery_issue && !reviewable.includes(job.stage) ? `<p class="hint">${esc(output.delivery_issue)}</p>` : ""}
     ${job.kind === "email" && reviewable.includes(job.stage) && output.recipient_options?.length
       ? btn("Edit email headers", "edit-headers-form", "small") : ""}
     ${job.body ? markdown(job.body, job) : '<p class="sub">Preparing the draft from local sources.</p>'}
@@ -781,18 +1288,39 @@ function detail(id) {
     ${pack.length > evidence.length ? `<details><summary>Full context pack · ${pack.length} sources</summary>${sourceList(pack, job.id)}</details>` : ""}
     ${exam.length ? `<div class="callout"><strong>${reviewable.includes(job.stage) ? "Open critic findings" : "Critic findings"}</strong><ul>${exam.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       ${reviewable.includes(job.stage) && warnings(job).length ? '<label class="check"><input id="ack" type="checkbox"> I reviewed these findings.</label>' : ""}</div>` : ""}
-    ${reviewControls(job)}${jobTrace(job)}`);
-  $("#details").fieldworkKey = jobDetailKey(job);
+    ${reviewControls(job)}${!isDemo() && deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job), { controls: true })}</section>` : ""}${jobTrace(job)}`);
+  $("#details").fieldworkKey = key;
+  if (returnFromSource) {
+    for (const [name, value, checked] of returnFromSource.fields) {
+      const field = document.getElementById(name);
+      if (!field) continue;
+      field.value = value;
+      if (field.type === "checkbox") field.checked = checked;
+    }
+    [...$("#details").querySelectorAll("details")].forEach((element, index) => { element.open = !!returnFromSource.open[index]; });
+    $("#modal").scrollTop = returnFromSource.scroll;
+    restoreFocus($("#details"), returnFromSource.focus);
+    updateApproval();
+  }
+}
+
+function reviewAvailability(job) {
+  if (!state.online) return state.sync_enabled === false && !isDemo() ? "Resume sync in Connections to approve." : "Reconnect to approve.";
+  if (state.syncing) return "Wait for source sync to finish before approving.";
+  if (!isDemo() && state.sync_error) return "Check Connections and retry source sync before approving.";
+  return sourceBlock(job) || job.output?.delivery_issue || waitingForProvider(job);
 }
 
 function updateApproval() {
   const job = currentJob();
+  const preview = listedJob(openJob);
   const approve = $('#details [data-action="approve"]');
-  if (!job || !approve) return;
-  const outdated = openRevision !== job.revision;
-  approve.disabled = outdated || !canApprove(job) || (!!warnings(job).length && !$("#ack")?.checked);
-  $("#review-status").textContent = outdated ? "This draft changed. Reopen it before approving." : changes(job).length
-    ? "Sources changed. Review the update before approving." : job.output?.delivery_issue || "";
+  if (!job || !preview || !approve) return;
+  const outdated = openRevision !== preview.revision;
+  approve.textContent = approvalLabel(job);
+  approve.disabled = outdated || !canApprove(preview) || (!!warningCount(preview) && !$("#ack")?.checked);
+  $("#review-status").textContent = outdated ? "This draft changed. Reopen it before approving." : changeCount(preview)
+    ? "Sources changed. Review the update before approving." : reviewAvailability(job);
 }
 
 function showBulk(ids) {
@@ -819,12 +1347,89 @@ function showMerge() {
       [attr("kind", kind), attr("primary", primaryId), attr("duplicate", duplicateId)].join(" "))}${btn("Cancel", "cancel-dialog")}</div>`);
 }
 
+function sourceByKey(id) {
+  return state.connections?.find((item) => (item.key || item.name) === id);
+}
+
+function connectionForm(id) {
+  const item = sourceByKey(id);
+  if (!item) return;
+  const local = item.name === "Local folders";
+  const setup = externalURL(item.setup_url);
+  const fields = (item.fields || []).map((field, index) => {
+    const id = `connection-field-${index}`;
+    if (field.type === "checkbox") return `<label class="check"><input id="${id}" type="checkbox" name="${esc(field.name)}"> ${esc(field.label)}</label>`;
+    const secret = field.type === "password";
+    return `<label for="${id}">${esc(field.label)}</label><input id="${id}" name="${esc(field.name)}"
+      type="${field.type === "url" ? "url" : secret ? "password" : "text"}" ${secret ? 'autocomplete="new-password"' : 'spellcheck="false"'}
+      value="${esc(secret ? "" : item[field.name])}" placeholder="${esc(field.placeholder || (secret && item.configured ? "Leave blank to keep saved value" : ""))}">`;
+  });
+  openModal("connection", "Source connection", `<h2>${esc(item.name)}</h2>
+    ${local ? '<p class="hint">Enter an absolute folder path on each line. Fieldwork imports supported documents from those folders.</p>'
+      : `<p class="hint">${item.oauth ? "Save a desktop OAuth client, then authorize your account when ready." : "You can save this setup and add an access token when ready."}</p>`}
+    ${setup ? `<p><a class="quiet-link" href="${esc(setup)}" target="_blank" rel="noopener noreferrer">Open ${esc(item.name)} setup</a></p>` : ""}
+    <form id="connection-setup" class="settings-form" ${attr("source", id)}>
+      ${local ? `<label for="folder-paths">Folder paths</label><textarea id="folder-paths" name="paths" spellcheck="false">${esc((item.paths || []).join("\n"))}</textarea>`
+        : `<label for="connection-account">Account label</label><input id="connection-account" name="account_label" value="${esc(item.account_label)}" placeholder="Optional" maxlength="120">${fields.join("")}`}
+      ${item.supports_write || item.supports_send ? `<fieldset><legend>Account permissions</legend>
+        ${item.supports_write ? `<label class="check"><input type="checkbox" name="allow_write" ${item.allow_write ? "checked" : ""}> Create approved items in ${esc(item.name)}</label>` : ""}
+        ${item.supports_send ? `<label class="check"><input type="checkbox" name="allow_send" ${item.allow_send ? "checked" : ""}> Grant permission to send approved email</label>` : ""}</fieldset>` : ""}
+      <div class="wrap actions"><button class="primary" type="submit">Save setup</button>${btn("Cancel", "cancel-dialog", "quiet")}</div></form>`);
+}
+
+function disconnectForm(id) {
+  const item = sourceByKey(id);
+  if (!item) return;
+  openModal("disconnect", "Source connection", `<h2>Disconnect ${esc(item.name)}?</h2>
+    <p>This stops sync and delivery through this connection.</p>
+    <div class="wrap actions">${btn("Disconnect", "disconnect-source", "primary", attr("id", id))}${btn("Cancel", "cancel-dialog")}</div>`);
+}
+
+function authorizeSource(id) {
+  const item = sourceByKey(id);
+  if (!item) return;
+  return post("connect_source", { source: id }).then((updated) => {
+    const url = externalURL(updated?.response?.oauth_url || updated?.oauth_url);
+    if (!updated) return;
+    if (!url || new URL(url).hostname !== "accounts.google.com") {
+      return reportError(Error("Couldn't open Google authorization. Check the desktop OAuth client settings."));
+    }
+    openModal("authorize", "Account authorization", `<h2>Authorize ${esc(item.name)}</h2>
+      <p>Sign in with Google and grant the permissions shown there. Return here after approval.</p>
+      <div class="wrap actions"><a class="action small" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Continue to Google</a>${btn("Close", "cancel-dialog", "quiet")}</div>`);
+  });
+}
+
+function showAccountForm() {
+  openModal("account", "Account context", `<h2>Add account</h2>
+    <form id="add-account" class="settings-form">
+      <label for="account-name">Organization name</label><input id="account-name" name="label" required maxlength="160" autocomplete="organization">
+      <div class="wrap actions"><button class="primary" type="submit">Add account</button>${btn("Cancel", "cancel-dialog", "quiet")}</div>
+    </form>`);
+  $("#account-name").focus();
+}
+
+function showResolutionForm(id, destination) {
+  openModal("resolve", "Delivery receipt", `<h2>Record provider receipt</h2>
+    <p>Find the approved item in ${esc(destination)} and enter its record ID to confirm delivery.</p>
+    <form id="resolve-delivery" class="settings-form" ${attr("id", id)} ${attr("destination", destination)}>
+      <label for="remote-id">Provider record ID</label><input id="remote-id" name="remote_id" required maxlength="500" spellcheck="false">
+      <div class="wrap actions"><button class="primary" type="submit">Record receipt</button>${btn("Cancel", "cancel-dialog")}</div>
+    </form>`);
+  $("#remote-id").focus();
+}
+
 async function exchange(args) {
   if (browserDesk) return (await browserDesk).exchange(args);
-  const response = args === undefined ? await fetch("/api/state")
-    : await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) });
+  const validator = state?.validator;
+  const response = args === undefined ? await fetch("/api/state?view=desktop", {
+    cache: "no-store", headers: validator ? { "If-None-Match": validator } : undefined,
+  })
+    : await fetch("/api/action?view=desktop", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) });
+  if (response.status === 304) return null;
   const reply = await response.json();
   if (!response.ok) throw Error(reply.error || "Could not load the workspace.");
+  if (args === undefined) reply.validator = response.headers.get("ETag");
   return reply;
 }
 
@@ -855,7 +1460,7 @@ function applyMutation(action, previous, args) {
     return;
   }
   if (action === "search") {
-    if (args.query === searchText.trim()) {
+    if (args.query === searchText.trim() && args.account === searchAccount()) {
       searchResults = state.response?.sources || [];
       sourceLimit = 12;
       updateRegion("hits", sourceResults());
@@ -867,7 +1472,7 @@ function applyMutation(action, previous, args) {
     render();
     return;
   }
-  if (action === "connection" && state.online && !previous.online) {
+  if (action === "connection" && isDemo() && state.online && !previous.online) {
     if (pendingAccount && Object.hasOwn(state.accounts, pendingAccount)) {
       selected = pendingAccount;
       pendingAccount = null;
@@ -876,6 +1481,26 @@ function applyMutation(action, previous, args) {
     toast("Vault synced. Check the review queue for changed sources.");
     return;
   }
+  if (action === "connect_source") return;
+  if (!isDemo() && action === "connection") {
+    handleReconnect(previous);
+    refreshLiveRegions();
+    return;
+  }
+  if (action === "sync_now") {
+    refreshLiveRegions();
+    toast("Source sync requested.");
+    return;
+  }
+  if (["configure_connection", "disconnect_source", "add_account", "resolve_delivery"].includes(action)) {
+    if (action === "add_account" && state.response?.account) selected = state.response.account;
+    if ($("#modal").open) $("#modal").close();
+    toast({ configure_connection: "Connection setup saved.", disconnect_source: "Source disconnected.",
+      add_account: "Account added.", resolve_delivery: "Delivery receipt saved." }[action]);
+  }
+  if (action === "save_voice_profile") toast("Writing profile saved.");
+  if (action === "save_evaluation") toast("Private review set saved in the vault. See the event log for its path.");
+  if (action === "retry_delivery") toast("Delivery retry queued.");
   if (action === "add_source") {
     pendingAccount = state.response?.account;
     if (pendingAccount && Object.hasOwn(state.accounts, pendingAccount)) {
@@ -890,7 +1515,7 @@ function applyMutation(action, previous, args) {
   }
   if (action === "bulk" || action === "merge" || action === "settings") {
     if ($("#modal").open) $("#modal").close();
-    if (action === "bulk") toast("Approval recorded in the mock outbox.");
+    if (action === "bulk") toast(isDemo() ? "Approval recorded in the mock outbox." : "Approval recorded. Check the delivery log for status.");
     if (action === "merge") {
       searchResults = undefined;
       searchText = "";
@@ -905,8 +1530,25 @@ function applyMutation(action, previous, args) {
       toast("Recipient updated. Refreshing the draft.");
     }
   }
-  if (action === "approve") toast("Approval recorded in the mock outbox.");
+  if (action === "approve") toast(isDemo() ? "Approval recorded in the mock outbox." : "Approval recorded. Check the delivery log for status.");
   if (action === "simulate") toast(state.online ? "Reply synced to the vault." : "Reply staged for the next sync.");
+}
+
+function handleReconnect(previous) {
+  if (isDemo()) return;
+  if (state.online && !previous.online && state.jobs.length) reviewReconnect = true;
+  if (!state.online) reviewReconnect = false;
+  if (!reviewReconnect || state.syncing || !state.online) return;
+  const activeInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if ($("#modal").open || (view === "desk" && promptText?.trim()) || activeInput || view === "settings") {
+    toast("Connection restored. The review queue has your drafts.");
+  } else {
+    navigate("#queue");
+    $("#main").focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    toast(state.sync_error ? "Connection restored. Some sources need attention." : "Connection restored. Review drafts for source changes.");
+  }
+  reviewReconnect = false;
 }
 
 function post(action, args = {}) {
@@ -932,18 +1574,20 @@ function post(action, args = {}) {
 
 function schedule() {
   clearTimeout(pollTimer);
-  const wait = state.jobs.some(isRunning) ? 600 : 15000;
+  const waitingForDelivery = state.outbox?.some((row) => ["pending", "delivering"].includes(row.status));
+  const wait = state.jobs.some(isRunning) ? 600 : state.syncing || waitingForDelivery || view === "connections" ? 2500 : 8000;
   pollTimer = setTimeout(async () => {
     if (mutationCount) return schedule();
     const before = state;
     try {
       const fetched = await exchange();
-      if (!mutationCount && before === state) {
+      if (fetched && !mutationCount && before === state) {
         state = fetched;
-        if (state.session === before.session && state.online === before.online) refreshLiveRegions();
-        else render();
+        if (state.session !== before.session) render();
+        else refreshLiveRegions();
+        handleReconnect(before);
         publishShellState();
-      }
+      } else if (!mutationCount) refreshOpenDraft();
     } catch {
       // A local engine restart can interrupt one poll. Explicit actions report errors.
     } finally {
@@ -1002,10 +1646,10 @@ window.fieldworkToggleSession = async (active) => {
 window.addEventListener("fieldwork-toggle-session", () => window.fieldworkToggleSession());
 
 function changeConnection(online) {
-  if (state && (state.online !== online || mutationCount)) return post("connection", { online });
+  if (state && ((!isDemo() ? state.sync_enabled : state.online) !== online || mutationCount)) return post("connection", { online });
 }
-window.addEventListener("online", () => changeConnection(true));
-window.addEventListener("offline", () => changeConnection(false));
+window.addEventListener("online", () => state && isDemo() && changeConnection(true));
+window.addEventListener("offline", () => state && isDemo() && changeConnection(false));
 
 async function exportArtifact(id, format) {
   try {
@@ -1019,12 +1663,33 @@ async function exportArtifact(id, format) {
   }
 }
 
+function editorSources(job) {
+  const used = new Set(Array.from(job.body.matchAll(/\[\[([^\[\]\n]+)\]\]/g), (match) => match[1]));
+  return (job.pack || []).filter((note) => note.id && !/[\[\]\r\n]/.test(note.id)).map((note, index) => {
+    let marker = String(index + 1);
+    while (used.has(marker)) marker = "#" + marker;
+    return { id: note.id, title: note.title || note.source || note.id, marker };
+  });
+}
+
+function mapEditorCitations(body, sources, toStoredIds) {
+  const replacements = new Map(sources.map(({ id, marker }) => toStoredIds ? [marker, id] : [id, marker]));
+  return body.replace(/\[\[([^\[\]\n]+)\]\]/g, (original, pointer) =>
+    replacements.has(pointer) ? `[[${replacements.get(pointer)}]]` : original);
+}
+
 function editDraft() {
   const job = currentJob();
+  editSources = isDemo() ? [] : editorSources(job);
   openModal("edit", "Edit draft", `<h2>${esc(job.title)}</h2>
     <p class="hint">Your wording is saved locally and verified before approval.</p>
     <label class="label" for="editbody">Draft text</label>
-    <textarea class="detail-input" id="editbody">${esc(job.body)}</textarea>
+    <textarea class="detail-input" id="editbody">${esc(mapEditorCitations(job.body, editSources, false))}</textarea>
+    ${editSources.length ? `<label class="label" for="edit-evidence">Evidence source</label>
+      <div class="wrap"><select id="edit-evidence">${editSources.map((note) =>
+        `<option value="${esc(note.marker)}">[${esc(note.marker)}] ${esc(note.title)}</option>`).join("")}</select>
+      ${btn("Insert citation", "insert-citation", "small")}</div>
+      <p class="hint">Place the cursor after a claim to insert its source.</p>` : ""}
     <div class="wrap">${btn("Save edit", "edit", "primary")}${btn("Cancel", "detail", "", attr("id", job.id))}</div>`);
   $("#editbody").focus();
 }
@@ -1056,17 +1721,41 @@ function editEmailHeaders() {
 
 function sendSetting(enabled) {
   if (!enabled) return post("settings", { send_on_approve: false });
-  openModal("settings", "Email delivery", `<h2>Simulate send on approval?</h2>
-    <p>Approving an email will record a send in the mock Gmail outbox.</p>
-    <div class="wrap actions">${btn("Enable simulated sends", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
+  openModal("settings", "Email delivery", `<h2>${isDemo() ? "Simulate send on approval?" : "Send email on approval?"}</h2>
+    <p>${isDemo() ? "Approving an email will record a send in the mock Gmail outbox." : "When you approve an email, Fieldwork will send it through Gmail. Gmail must grant permission to send."}</p>
+    <div class="wrap actions">${btn(isDemo() ? "Enable simulated sends" : "Enable send on approval", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
 }
 
 function runRequest(note = false) {
-  return post("request", { account: selected, prompt: promptText, input: "typed", note });
+  const prompt = promptText?.trim();
+  if (!prompt) return;
+  if (isDemo()) return post("request", { account: selected, prompt, input: "typed", note });
+  promptText = "";
+  $("#composer").value = "";
+  updateRequestControls();
+  return post("request", { account: selected, prompt, input: "typed", note }).then((updated) => {
+    if (!updated && !promptText) {
+      promptText = prompt;
+      if ($("#composer")) {
+        $("#composer").value = prompt;
+        updateRequestControls();
+      }
+    }
+  });
+}
+
+function updateRequestControls() {
+  if (isDemo()) return;
+  for (const button of document.querySelectorAll('#session-controls [data-action="run"], #session-controls [data-action="note"]')) {
+    button.disabled = !promptText?.trim();
+  }
 }
 
 document.addEventListener("input", (event) => {
-  if (event.target.id === "composer") promptText = event.target.value;
+  if (event.target.id === "composer") {
+    promptText = event.target.value;
+    updateRequestControls();
+  }
   if (event.target.id === "search") {
     searchText = event.target.value;
     if (!searchText.trim()) {
@@ -1077,7 +1766,38 @@ document.addEventListener("input", (event) => {
   }
 });
 
+document.addEventListener("toggle", (event) => {
+  if (event.target.dataset?.inspection) void inspectDisclosure(event.target);
+}, true);
+
 document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (form.id === "connection-setup") {
+    event.preventDefault();
+    if (mutationCount) return;
+    const source = form.dataset.source;
+    const item = sourceByKey(source);
+    const options = Object.fromEntries(new FormData(form));
+    for (const field of item?.fields || []) {
+      if (field.type === "checkbox") options[field.name] = form.elements[field.name].checked;
+    }
+    if (item?.name === "Local folders") options.paths = options.paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (item?.supports_write) options.allow_write = form.elements.allow_write.checked;
+    if (item?.supports_send) options.allow_send = form.elements.allow_send.checked;
+    post("configure_connection", { source, options });
+    return;
+  }
+  if (form.id === "add-account" || form.id === "voice-profile" || form.id === "resolve-delivery") {
+    event.preventDefault();
+    if (mutationCount) return;
+    const fields = Object.fromEntries(new FormData(form));
+    if (form.id === "add-account") post("add_account", fields);
+    else if (form.id === "voice-profile") {
+      fields.max_sentence_words = Number(fields.max_sentence_words);
+      post("save_voice_profile", { profile: fields });
+    } else post("resolve_delivery", { ...fields, id: form.dataset.id, destination: form.dataset.destination });
+    return;
+  }
   if (event.target.id === "edit-email-headers") {
     event.preventDefault();
     if (mutationCount) return;
@@ -1096,16 +1816,26 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = new FormData(event.target);
     const days = data.get("retention_days");
-    post("sync_policy", {
+    const policy = {
       enabled_sources: data.getAll("source"),
       retention_days: days ? Number(days) : null,
-    });
+    };
+    const previous = state.sync_policy.retention_days;
+    if (!isDemo() && policy.retention_days && (!previous || policy.retention_days < previous)) {
+      openModal("retention", "Vault retention", `<h2>Keep ${esc(policy.retention_days)} days of source records?</h2>
+        <p>Applying this setting removes locally synced records that fall outside the retention window.</p>
+        <div class="wrap actions">${btn("Apply retention policy", "confirm-retention", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
+      $('[data-action="confirm-retention"]').onclick = () => {
+        if (mutationCount) return;
+        post("sync_policy", policy).then((updated) => { if (updated) $("#modal").close(); });
+      };
+    } else post("sync_policy", policy);
     return;
   }
   if (event.target.id !== "vault-search") return;
   event.preventDefault();
   const query = searchText.trim();
-  if (query) post("search", { query, account: searchScope === "account" ? selected : undefined });
+  if (query) post("search", { query, account: searchAccount() });
 });
 
 document.addEventListener("change", (event) => {
@@ -1117,8 +1847,16 @@ document.addEventListener("change", (event) => {
     }
   }
   if (target.id === "ack") updateApproval();
+  if (target.id === "delivery-destination" && openJob) {
+    chosenDestinations.set(openJob, target.value);
+    updateApproval();
+  }
   if (target.id === "account" || target.id === "simulate-account") {
     selected = target.value;
+    if (!selected && searchScope === "account") {
+      searchScope = "all";
+      searchResults = undefined;
+    }
     if (view === "desk") updateRegion("account-context", accountContext());
     else {
       updateRegion("source-maintenance", sourceMaintenance());
@@ -1130,9 +1868,13 @@ document.addEventListener("change", (event) => {
     updateRegion("queue-content", queueContent());
   }
   if (target.id === "source-scope") {
+    const previous = searchAccount();
     searchScope = target.value;
     sourceLimit = 12;
-    if (searchText.trim()) $("#vault-search").requestSubmit();
+    if (searchText.trim() && previous !== searchAccount()) {
+      searchResults = [];
+      $("#vault-search").requestSubmit();
+    }
     updateRegion("hits", sourceResults());
   }
   if (target.id === "merge-kind" || target.id === "merge-primary") {
@@ -1140,23 +1882,34 @@ document.addEventListener("change", (event) => {
   }
   if (target.id === "send-on-approve") {
     const requested = target.checked;
-    target.checked = !!state.settings.send_on_approve;
+    target.checked = !!state.settings?.send_on_approve;
     sendSetting(requested);
   }
 });
 
+function reviewRatings() {
+  const context = $("#context-complete")?.value;
+  const count = $("#claim-count")?.value;
+  return {
+    context_complete: context ? context === "yes" : undefined,
+    unsupported_claims: count ? Number(count) : undefined,
+  };
+}
+
 const draftActions = {
   "import-edit": () => post("edit", { id: openJob, from_file: true }),
-  edit: () => post("edit", { id: openJob, body: $("#editbody").value }),
-  reject: () => post("reject", { id: openJob }),
+  edit: () => post("edit", { id: openJob, body: mapEditorCitations($("#editbody").value, editSources, true) }),
+  reject: () => post("reject", { id: openJob, ...reviewRatings() }),
   wake: () => post("wake", { id: openJob }),
   regenerate: () => post("regenerate", { id: openJob, instruction: $("#regenerate-notes").value, revision_mode: $("#revision").value }),
   prioritize: () => post("prioritize", { id: openJob, priority: $("#priority").value }),
   approve: () => {
-    const rating = $("#context-complete")?.value;
+    const job = currentJob();
+    const selectedOption = deliveryOptions(job).find((option) => option.name === approvalDestination(job));
     return post("approve", {
       id: openJob, acknowledged: !!$("#ack")?.checked,
-      context_complete: rating ? rating === "yes" : undefined,
+      ...reviewRatings(),
+      delivery_provider: selectedOption?.provider,
     });
   },
   snooze: () => {
@@ -1168,11 +1921,21 @@ const draftActions = {
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button || button.disabled) return;
-  const { action, id, returnJob, preset, example, ids, format, kind, primary, duplicate } = button.dataset;
+  const { action, id, returnJob, preset, example, ids, format, kind, primary, duplicate, destination } = button.dataset;
+  if (action === "connection-form") return connectionForm(id);
+  if (action === "disconnect-form") return disconnectForm(id);
+  if (action === "add-account-form") return showAccountForm();
+  if (action === "resolve-delivery-form") return showResolutionForm(id, destination);
+  if (action === "authorize-source" && !mutationCount) return authorizeSource(id);
+  if (action === "disconnect-source" && !mutationCount) return post("disconnect_source", { source: id });
+  if (action === "sync-now" && !mutationCount) return post("sync_now");
+  if (action === "save-evaluation" && !mutationCount) return post("save_evaluation");
+  if (action === "check-models") return checkModels();
+  if (action === "retry-delivery" && !mutationCount) return post("retry_delivery", { id, destination });
   if (action === "dictate") return toggleVoice();
   if (action === "session" || action === "voice-session") return toggleSession(action === "voice-session");
   if (action === "detail") return detail(id);
-  if (action === "source") return source(id, returnJob);
+  if (action === "source") return source(id, returnJob, button.dataset.current === "true");
   if (action === "jump-source-maintenance") {
     const heading = $("#maintenance-heading");
     heading.focus({ preventScroll: true });
@@ -1192,13 +1955,23 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "preset" || action === "example") {
-    promptText = action === "preset" ? state.requests[Number(preset)] : draftExamples[example];
+    promptText = action === "preset" ? presets()[Number(preset)] : draftExamples[example];
     $("#composer").value = promptText;
     $("#composer").focus();
+    updateRequestControls();
     return;
   }
   if (action === "run" || action === "note") return runRequest(action === "note");
   if (action === "edit-form") return editDraft();
+  if (action === "insert-citation") {
+    const field = $("#editbody");
+    const position = field.selectionEnd;
+    const prefix = position && !/\s/.test(field.value[position - 1]) ? " " : "";
+    const suffix = /[\p{L}\p{N}]/u.test(field.value.charAt(position)) ? " " : "";
+    field.setRangeText(`${prefix}[[${$("#edit-evidence").value}]]${suffix}`, position, position, "end");
+    field.focus();
+    return;
+  }
   if (action === "edit-headers-form") return editEmailHeaders();
   if (Object.hasOwn(draftActions, action)) {
     if (mutationCount) return;
@@ -1214,7 +1987,7 @@ document.addEventListener("click", (event) => {
   if (action === "enable-send") return post("settings", { send_on_approve: true });
   if (action === "cancel-dialog") return $("#modal").close();
   if (action === "simulate") return post("simulate", { account: selected });
-  if (action === "connection" && !mutationCount) return changeConnection(!state.online);
+  if (action === "connection" && !mutationCount) return changeConnection(!(isDemo() ? state.online : state.sync_enabled));
   if (action === "export") return exportArtifact(id, format);
   if (action === "research-account") {
     const item = account(selected);
@@ -1223,6 +1996,7 @@ document.addEventListener("click", (event) => {
     promptText = prompt;
     $("#composer").value = prompt;
     $("#composer").focus();
+    updateRequestControls();
     toast("Start a session to research this account.");
     return;
   }
@@ -1243,15 +2017,21 @@ document.addEventListener("keydown", (event) => {
 
 $("#close").onclick = () => $("#modal").close();
 $("#modal").addEventListener("close", () => {
+  inspectionSequence += 1;
   openJob = null;
   openRevision = null;
+  loadedJob = null;
+  loadedTrace = null;
   modalType = null;
+  draftReturn = null;
   if (modalTrigger?.isConnected) modalTrigger.focus({ preventScroll: true });
   else if (modalReturn?.view === view) restoreFocus($("#main"), modalReturn.focus);
   modalReturn = null;
   modalTrigger = null;
 });
 function routeChanged() {
+  if (location.hash === "#main") return;
+  inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
   render();
 }
@@ -1267,15 +2047,22 @@ document.addEventListener("click", (event) => {
   const link = event.target.closest('a[href^="#"]');
   if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
       || event.altKey || event.shiftKey || link.target || link.hasAttribute("download")) return;
-  if (!["#desk", "#queue", "#vault", "#activity"].includes(link.hash)) return;
+  if (link.classList.contains("skip-link")) {
+    event.preventDefault();
+    $("#main").focus();
+    return;
+  }
+  if (!routes.includes(link.hash.slice(1))) return;
   event.preventDefault();
   navigate(link.hash);
+  $("#main").focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 });
 window.addEventListener("hashchange", routeChanged);
 exchange().then((initial) => {
   state = initial;
   sessionResponse = state.response;
-  promptText = state.requests[0];
+  promptText = isDemo() ? presets()[0] : "";
   render();
   schedule();
 }).catch((error) => {

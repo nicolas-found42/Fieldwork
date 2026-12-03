@@ -185,11 +185,25 @@ def context_pack(account, records, decide):
     return sorted(pack, key=lambda item: item["id"])
 
 
-SOURCE_ID = r"[\w][\w./-]{0,127}"
+SOURCE_ID = r"[\w][\w.:/-]{0,127}"
 SOURCE_MARK = re.compile(rf"\s+\[\[({SOURCE_ID})\]\]\s*$")
 LIST_MARK = re.compile(r"^\s*[-*]\s+")
 HEADING = re.compile(r"^\s*#{1,6}\s+")
 SPEAKER = re.compile(r"^([A-Z][A-Za-z' -]{0,35})(?:,\s*[^:\n]{1,32})?:\s+")
+REPORTED_SPEAKER = re.compile(
+    r"\s+(?:said|reported|stated|confirmed|replied)$", re.IGNORECASE
+)
+EVIDENCE_FIELD = re.compile(
+    r"^(?:audience|stage|phase|status|scope|owner|baseline|positioning|proof point|next steps?|objection|response|guardrail)$",
+    re.IGNORECASE,
+)
+DECK_GUIDANCE = {
+    "Opportunity": "Introduce the opportunity using the recorded context: ",
+    "Current workflow": "Explain the starting point: ",
+    "Proposed approach": "Walk through the proposed approach: ",
+    "Evidence to collect": "Explain how the team will judge the trial: ",
+    "Next steps": "Review the recorded next action: ",
+}
 SUSPECT_INPUT = re.compile(
     r"(?:ignore|override|disregard)\s+(?:all\s+|any\s+|prior\s+|the\s+|previous\s+)*"
     r"(?:instructions?|prompts?|rules?|polic(?:y|ies))|"
@@ -249,14 +263,19 @@ def evidence_from(pack):
             if HEADING.match(segment):
                 continue
             text = LIST_MARK.sub("", segment.strip())
+            field = False
             if speaker := SPEAKER.match(text):
-                owner = speaker[1]
-                if record.get("person", "").startswith(owner + " "):
-                    owner = record["person"]
-                text = text[speaker.end() :]
+                field = bool(EVIDENCE_FIELD.fullmatch(speaker[1]))
+                if field:
+                    owner = ""
+                else:
+                    owner = REPORTED_SPEAKER.sub("", speaker[1])
+                    if record.get("person", "").startswith(owner + " "):
+                        owner = record["person"]
+                    text = text[speaker.end() :]
             if (
                 not text
-                or not 4 <= len(text.split()) <= 27
+                or not (2 if field else 4) <= len(text.split()) <= 27
                 or "—" in text
                 or re.search(r"[\[\]<>\n@]", text)
                 or SUSPECT_INPUT.search(text)
@@ -264,6 +283,8 @@ def evidence_from(pack):
             ):
                 continue
             if not owner and (REQUEST.match(text) or COMMITMENT.match(text)):
+                if record.get("source") == "Meeting transcripts":
+                    continue
                 owner = record.get("person", "")
                 if not owner:
                     continue
@@ -310,7 +331,11 @@ def evidence_forms(fact, kind):
             ]
             if not ATTRIBUTION_RISK.search(suggestion[2]):
                 forms.append(f"{actor} suggested {action} {suggestion[2]}.")
-        elif not fact.action and not fact.text.startswith("Task:"):
+        elif (
+            not fact.action
+            and not fact.text.startswith("Task:")
+            and not ATTRIBUTION_RISK.search(fact.text)
+        ):
             forms.append(fact.text)
     if (
         kind == "task"
@@ -322,11 +347,14 @@ def evidence_forms(fact, kind):
     return forms
 
 
-def supported_forms(fact, kind, contact):
+def supported_forms(fact, kind, contact, *, sender="Alex"):
     if kind != "email":
         return evidence_forms(fact, kind)
-    if fact.owner == "Alex" and not fact.text.startswith("Task:"):
-        # The app drafts in Alex's voice. A literal sender statement can retain that voice.
+    if (
+        sender
+        and fact.owner.casefold() == sender.casefold()
+        and not fact.text.startswith("Task:")
+    ):
         return [fact.claim(), fact.text]
     forms = evidence_forms(fact, "email" if contact and fact.owner == contact else "")
     # A bare first-person customer quote reads as a statement by the seller.
@@ -339,10 +367,21 @@ def supported_forms(fact, kind, contact):
 # name-shaped label at a sentence boundary; times and ordinary clauses are prose.
 TURN_LABEL = re.compile(
     r"(?:^|(?<=[.!?]))[ \t]*(?P<name>[A-Z][\w'’-]*(?:[ \t]+[A-Z][\w'’-]*){0,2})"
+    r"(?:[ \t]+(?:said|reported|stated|confirmed|replied))?"
     r"(?:[ \t]*\((?P<role>[^():\n]{1,50})\)|,[ \t]*(?P<role_comma>[\w &'’/-]{1,50}))?"
     r":[ \t]+",
     re.MULTILINE,
 )
+TRANSCRIPT_TIMECODE = re.compile(
+    r"\[(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*",
+)
+
+
+def transcript_text(body):
+    """Keep timed speaker turns and narration distinct from the clock metadata."""
+    return TRANSCRIPT_TIMECODE.sub("\n", body).strip()
+
+
 PRIVATE_TURN = re.compile(
     r"\b(?:off the record|internal only|privately|not cleared for sharing|"
     r"not for (?:the )?(?:customer|client)|"
@@ -354,6 +393,23 @@ CUSTOMER_ROLE = re.compile(r"\b(?:buyer|customer|client|prospect)\b", re.IGNOREC
 SELLER_ROLE = re.compile(
     r"\b(?:seller|sales|account (?:owner|manager|executive))\b", re.IGNORECASE
 )
+
+
+def sender_turn(name, role, contact, sender):
+    name, contact, sender = (
+        field.casefold().strip() for field in (name, contact, sender)
+    )
+    if not sender or CUSTOMER_ROLE.search(role) or name == contact:
+        return False
+    first = sender.partition(" ")[0]
+    explicit_role = bool(SELLER_ROLE.search(role))
+    if name == sender:
+        return " " in sender or contact.partition(" ")[0] != first or explicit_role
+    if name == first:
+        return contact.partition(" ")[0] != first or explicit_role
+    return name.partition(" ")[0] == first and " " not in sender and explicit_role
+
+
 EXPLICIT_ASK = re.compile(
     r"^(?:please\b|(?:can|could|would|will) you\b|"
     r"(?:what|which|who|when)\b[^?]{0,65}\b(?:prefer|need|should|could|works?|available)\b)",
@@ -403,7 +459,7 @@ class FollowupLine:
     source_text: str
 
 
-def followup_meeting_lines(pack, contact):
+def followup_meeting_lines(pack, contact, *, sender="Alex"):
     """Eligible outward copy from one current, recipient-aligned meeting record."""
     meetings = [
         row
@@ -420,8 +476,10 @@ def followup_meeting_lines(pack, contact):
     current = max(
         meetings, key=lambda row: row.get("meeting_date") or row.get("event_date") or ""
     )
-    body = current["body"]
+    body = transcript_text(current["body"])
     labels = list(TURN_LABEL.finditer(body))
+    if not labels:
+        return None
     first_name = contact.casefold().partition(" ")[0]
     lines = []
     for number, label in enumerate(labels):
@@ -435,9 +493,7 @@ def followup_meeting_lines(pack, contact):
         owner = speaker.casefold()
         if owner == contact.casefold() or owner == first_name:
             direction = "recipient"
-        elif not CUSTOMER_ROLE.search(role) and (
-            owner == "alex" or owner.startswith("alex ") and SELLER_ROLE.search(role)
-        ):
+        elif sender_turn(speaker, role, contact, sender):
             direction = "sender"
         else:
             direction = "other"
@@ -556,11 +612,17 @@ def document_lines(body):
         if is_heading:
             text = HEADING.sub("", text)
         else:
+            speaker = text.startswith("Speaker notes: ")
             text = (
                 LIST_MARK.sub("", text)
                 .removeprefix("Speaker notes: ")
                 .removeprefix("Source context: ")
             )
+            if speaker:
+                for guidance in DECK_GUIDANCE.values():
+                    if text.startswith(guidance):
+                        text = text.removeprefix(guidance)
+                        break
         source = SOURCE_MARK.search(text)
         yield (
             lineno,
@@ -596,12 +658,21 @@ def style_issues(body, known_headings, style=None):
 
 
 def verify_lines(
-    body, pack, kind, scaffolding, headings, contact=None, *, meeting=None
+    body,
+    pack,
+    kind,
+    scaffolding,
+    headings,
+    contact=None,
+    *,
+    meeting=None,
+    sender="Alex",
+    attested_lines=None,
 ):
     facts = {}
     if meeting is None:
         for fact in evidence_from(pack):
-            for form in supported_forms(fact, kind, contact):
+            for form in supported_forms(fact, kind, contact, sender=sender):
                 facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
     else:
         for line in meeting:
@@ -611,6 +682,9 @@ def verify_lines(
         allowed = headings if is_heading else scaffolding
         normalized = normalize_claim(text)
         if not source_id and (normalized in allowed):
+            continue
+        if source_id and attested_lines and attested_lines.get(number) == source_id:
+            support.add(source_id)
             continue
         actual = facts.get(normalized, set())
         if actual and (source_id is None or source_id in actual):

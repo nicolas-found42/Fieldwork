@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,7 +13,8 @@ from time import monotonic
 from uuid import uuid4
 
 import followup_edit
-from evaluation import readout
+from context_excerpt import block_fingerprints, changed_passage, excerpt
+from evaluation import approved_edit_pairs, readout
 from followup_writer import verified_sources
 from harness import Harness
 from judgments import (
@@ -39,6 +40,8 @@ from outputs import (
 )
 from scenarios import CASES, KINDS, REQUESTS, heading, writer
 from vault import Vault, digest, frontmatter, now
+from vault_index import apply_dense_updates, prepare_search, rank_search
+from vault_sources import SHARING_FIELDS
 
 SCHEMA = """
 create table if not exists settings(key text primary key,value text not null);
@@ -75,11 +78,16 @@ SOURCE_METADATA = (
     "person",
     "email",
     "deal",
+    *SHARING_FIELDS,
 )
 RETRIEVAL_FALLBACK = {
     "crm_note": "opportunity deal pipeline context",
     "task": "meeting action next steps commitment follow-up",
 }
+
+
+class RetrievalChanged(Exception):
+    """The captured vault evidence changed while a job was retrieving it."""
 
 
 def get(db, key):
@@ -132,6 +140,8 @@ def resolve_profile(prompt, default, profiles):
     if len(targets) > 1 or any(len(contacts) > 1 for contacts in targets.values()):
         return None
     identity = next(iter(targets), default)
+    if identity not in profiles:
+        return None
     profile = dict(profiles[identity])
     explicit = next(iter(targets.get(identity, {}).values()), None)
     if explicit:
@@ -142,16 +152,58 @@ def resolve_profile(prompt, default, profiles):
 
 
 class Desk:
-    def __init__(self, directory, writer_mode="recorded"):
+    def __init__(
+        self, directory, writer_mode="recorded", *, mode=None, managed_policy=None
+    ):
         self.writer_mode = writer_mode
-        self.vault = Vault(Path(directory) / "vault")
         self.path = Path(directory) / "desk.sqlite3"
         self.lock = threading.RLock()
         self.worker_lock = threading.Lock()
-        self.harness = Harness(directory, writer_mode=writer_mode)
+        self.managed_policy = managed_policy
+        self.sync_requested = threading.Event()
+        self.syncing = False
+        self.network_available = False
+        self.sync_generation = 0
+        self.connections = None
+        self.deliveries = None
         self.last_sync = monotonic()
+        self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
             db.executescript(SCHEMA)
+            stored_mode = get(db, "workspace_mode")
+            if stored_mode is None and get(db, "online") is not None:
+                # All workspaces predating live accounts used simulated providers.
+                stored_mode = "demo"
+            if mode == "demo" and stored_mode == "workspace":
+                raise ValueError("Choose a separate directory for the fictional demo.")
+            self.mode = stored_mode or mode or "demo"
+            if self.mode not in ("demo", "workspace"):
+                raise ValueError("Unknown workspace mode.")
+            self.harness = Harness(
+                directory, writer_mode=writer_mode, workspace=self.mode == "workspace"
+            )
+            put(db, "workspace_mode", self.mode)
+            if self.mode == "workspace":
+                from cloud_sources import CloudConnections
+                from outbound import Outbox
+
+                self.connections = CloudConnections(directory)
+                self.vault = Vault(
+                    Path(directory) / "vault",
+                    adapters=self.connections.adapters(),
+                    include_fixtures=False,
+                )
+                self.deliveries = Outbox(self.path, self.connections)
+                self.deliveries.prepare(db)
+                if stored_mode is None:
+                    put(db, "sync_enabled", True)
+                put(db, "online", False)
+                self.sync_requested.set()
+                self.harness.config.setdefault("voice", {}).setdefault("signature", "")
+                if saved_voice := get(db, "voice_profile"):
+                    self.harness.config["voice"].update(saved_voice)
+            else:
+                self.vault = Vault(Path(directory) / "vault")
             columns = {r["name"] for r in db.execute("pragma table_info(messages)")}
             if "input" not in columns:
                 db.execute(
@@ -165,7 +217,14 @@ class Desk:
             if get(db, "online") is None:
                 put(db, "online", False)
                 put(db, "remote", dict.fromkeys(CASES, 0))
-            count = self.vault.seed(db, get(db, "remote"), get(db, "online"))
+            if get(db, "remote") is None:
+                put(db, "remote", {})
+            self.apply_managed_policy(db)
+            count = (
+                self.vault.seed(db, get(db, "remote"), get(db, "online"))
+                if self.mode == "demo"
+                else 0
+            )
             if count:
                 event(
                     db,
@@ -174,6 +233,79 @@ class Desk:
                 )
         with self.tx(write=True) as db:
             self.project_work(db)
+
+    def apply_managed_policy(self, db):
+        if self.managed_policy is not None:
+            policy = self.managed_policy()
+            available = {adapter.name for adapter in self.vault.adapters}
+            enabled = [name for name in policy["enabled_sources"] if name in available]
+            if self.vault.policy(db) != {
+                "enabled_sources": enabled,
+                "retention_days": policy["retention_days"],
+            }:
+                previous = self.vault.policy(db)
+                self.vault.configure_policy(db, enabled, policy["retention_days"])
+                if self.vault.policy(db) != previous:
+                    self.request_sync()
+
+    def request_sync(self):
+        self.sync_generation += 1
+        self.sync_requested.set()
+
+    def sync_workspace(self, network_available):
+        """Fetch outside the workflow lock, then publish only a current sync plan."""
+        with self.tx(write=True) as db:
+            self.apply_managed_policy(db)
+            self.network_available = network_available
+            online = network_available and bool(get(db, "sync_enabled"))
+            if online != get(db, "online"):
+                put(db, "online", online)
+                self.request_sync()
+                if online:
+                    self.mark_reconnected(db)
+                event(
+                    db,
+                    "Reconnected" if online else "Working offline",
+                    "Checking connected sources."
+                    if online
+                    else "Local work remains available.",
+                )
+            due = (
+                self.sync_requested.is_set()
+                or monotonic() - self.last_sync >= self.sync_interval
+            )
+            if due:
+                self.sync_requested.clear()
+                generation = self.sync_generation
+                self.syncing = True
+                plan = self.vault.plan_sync(db, online=online)
+        if due:
+            try:
+                results = self.vault.fetch_sync(plan, {})
+                with self.tx(write=True) as db:
+                    self.apply_managed_policy(db)
+                    if generation != self.sync_generation:
+                        return
+                    count = self.vault.apply_sync(db, plan, results)
+                    self.sync_interval = (
+                        2 if online and self.vault.has_backlog(db) else SYNC_INTERVAL
+                    )
+                    put(db, "last_synced", now())
+                    put(db, "sync_error", None)
+                    if count:
+                        event(db, "Vault synced", f"Updated {count} local records.")
+            finally:
+                with self.lock:
+                    self.last_sync = monotonic()
+                    self.syncing = False
+        with self.tx() as db:
+            deliver = get(db, "online") and not self.sync_requested.is_set()
+        if deliver:
+            self.deliveries.drain(online=self.can_deliver)
+
+    def can_deliver(self):
+        with self.tx() as db:
+            return bool(get(db, "online")) and not self.sync_requested.is_set()
 
     @contextmanager
     def tx(self, *, write=False):
@@ -211,7 +343,7 @@ class Desk:
         accounts = {r["account"] for r in rows}
         profiles = self.vault.accounts(db)
         body = "\n\n".join(
-            f"**{r['stamp']} · {profiles.get(r['account'], {}).get('org', r['account'])} · {r['input'].capitalize()}**\n\n{r['body']}"
+            f"**{r['stamp']} · {profiles.get(r['account'], {}).get('org') or r['account'] or 'Workspace'} · {r['input'].capitalize()}**\n\n{r['body']}"
             for r in rows
         )
         self.write_note(
@@ -301,15 +433,84 @@ class Desk:
         ]
 
     def source_snapshot(self, records):
-        return {
-            r["id"]: {key: r[key] for key in ("body", *SOURCE_METADATA) if key in r}
-            for r in records
-            if r.get("folder") != "outputs"
-            and (r.get("folder") != "sessions" or r.get("note_kind") == "decision")
-            and r.get("authority") in ("provider", "human", None)
-        }
+        snapshots = {}
+        for record in records:
+            if (
+                record.get("folder") == "outputs"
+                or record.get("folder") == "sessions"
+                and record.get("note_kind") != "decision"
+                or record.get("authority") not in ("provider", "human", None)
+            ):
+                continue
+            snapshot = {key: record[key] for key in SOURCE_METADATA if key in record}
+            if self.mode == "workspace":
+                snapshot.update(
+                    source_digest=digest(record["body"]), body=record["body"][:600]
+                )
+                if len(record["body"]) > 600:
+                    snapshot["body_blocks"] = block_fingerprints(record["body"])
+            else:
+                snapshot["body"] = record["body"]
+            snapshots[record["id"]] = snapshot
+        return snapshots
 
-    def changed(self, db, row, data, *, records=None, fixtures=None):
+    def bounded_pack(self, kind, data, query):
+        originals = {source["id"]: source["body"] for source in data["pack"]}
+        external = self.harness.audience(kind, data) != "internal"
+        sources = (
+            self.harness.customer_evidence(kind, data) if external else data["pack"]
+        )
+        selected = []
+        for source in sources[:8]:
+            if external and source.get("authority") == "generated":
+                continue
+            text, offset = excerpt(
+                source["body"], query, meeting=source.get("folder") == "meetings"
+            )
+            if not text.strip():
+                continue
+            original = originals[source["id"]]
+            if original != source["body"]:
+                offset = original.find(text)
+                if offset < 0:
+                    # Removing private paragraphs can join non-contiguous passages.
+                    offset = None
+            selected.append(
+                {
+                    **source,
+                    "body": text,
+                    "source_digest": digest(original),
+                    "excerpt_start": offset,
+                    "excerpt_length": len(text),
+                }
+            )
+        return selected
+
+    def review_sources(self, records):
+        current = {record["id"]: record for record in records}
+        grouped = {}
+        position = {}
+        for offset, record in enumerate(records):
+            if (
+                record.get("folder") == "outputs"
+                or (
+                    record.get("folder") == "sessions"
+                    and record.get("note_kind") != "decision"
+                )
+                or record.get("authority") not in ("provider", "human", None)
+            ):
+                continue
+            identity = record["id"]
+            position[identity] = offset
+            for account in {record.get("account"), *record.get("accounts", ())} - {
+                None
+            }:
+                grouped.setdefault(account, set()).add(identity)
+        return current, grouped, position, {}
+
+    def changed(
+        self, db, row, data, *, records=None, fixtures=None, review_sources=None
+    ):
         if data.get("legacy", True):
             current = (
                 fixtures if fixtures is not None else self.vault.fixture_records(db)
@@ -317,16 +518,13 @@ class Desk:
             current = {r["id"]: r for r in current}
             previous = {r["id"]: r for r in data.get("pack", [])}
             ids = list(previous)
+            digests = {}
         else:
-            records = self.vault.evidence(db) if records is None else records
-            current = {r["id"]: r for r in records}
-            account = self.profile(row, data)["org"]
-            relevant = self.source_snapshot(
-                r
-                for r in records
-                if r.get("org") == account
-                or r.get("account") in (row["account"], "all")
-            )
+            if review_sources is None:
+                records = self.vault.evidence(db) if records is None else records
+                review_sources = self.review_sources(records)
+            current, grouped, position, digests = review_sources
+            relevant = grouped.get(row["account"], set()) | grouped.get("all", set())
             snapshot = data.get("source_snapshot", {})
             previous = {r["id"]: r for r in data.get("pack", [])}
             if not previous and not snapshot:
@@ -335,21 +533,38 @@ class Desk:
             # reveal newly added or changed sources even if the old pack missed them.
             for identity, old in snapshot.items():
                 previous.setdefault(identity, old)
-            ids = list(previous) + [
-                identity for identity in relevant if identity not in previous
+            ids = [
+                *previous,
+                *sorted(relevant.difference(previous), key=position.__getitem__),
             ]
         changes = []
         for identity in ids:
             old, new = previous.get(identity), current.get(identity)
             metadata = []
+            same_body = False
+            before = old["body"][:4000] if old else ""
+            after = new["body"][:4000] if new else "Deleted"
             if old is not None and new is not None:
                 # Older snapshots contain only fields known during drafting.
                 metadata = [
-                    {"field": key, "before": old[key], "after": new.get(key)}
+                    {"field": key, "before": old.get(key), "after": new.get(key)}
                     for key in SOURCE_METADATA
-                    if key in old and old[key] != new.get(key)
+                    if (key in old or key in SHARING_FIELDS)
+                    and old.get(key) != new.get(key)
                 ]
-                if old["body"] == new["body"] and not metadata:
+                if expected := old.get("source_digest"):
+                    if identity not in digests:
+                        digests[identity] = digest(new["body"])
+                    same_body = expected == digests[identity]
+                    if not same_body:
+                        before, after = changed_passage(
+                            old, new["body"], snapshot.get(identity, {})
+                        )
+                    else:
+                        after = before
+                else:
+                    same_body = old["body"] == new["body"]
+                if same_body and not metadata:
                     continue
             changes.append(
                 {
@@ -361,8 +576,9 @@ class Desk:
                     else "deleted"
                     if new is None
                     else "changed",
-                    "before": old["body"] if old else "",
-                    "after": new["body"] if new else "Deleted",
+                    "before": before,
+                    "after": after,
+                    "body_changed": not same_body,
                     "metadata": metadata,
                 }
             )
@@ -372,8 +588,13 @@ class Desk:
         account, kind = row["account"], row["kind"]
         if data.get("title"):
             return data["title"]
-        if account in CASES and kind in KINDS:
+        if self.mode == "demo" and account in CASES and kind in KINDS:
             return heading(account, kind)
+        if self.mode == "workspace" and kind == "email":
+            profile = self.profile(row, data)
+            subject = profile.get("deal") or profile.get("topic") or profile["org"]
+            subject = " ".join(subject.split())[:170]
+            return f"{subject} follow-up"
         label = OUTPUTS[kind].label
         if kind != "crm_note":
             label = label[:1].lower() + label[1:]
@@ -410,10 +631,21 @@ class Desk:
             data.get("pack", []),
             send_email=bool(get(db, "send_on_approve")),
             headers=data.get("email_headers"),
+            delivery_provider=data.get("delivery_provider"),
             verified_source_ids=self.followup_sources(row, data),
         )
 
-    def visible_job(self, db, row, *, records=None, fixtures=None, profiles=None):
+    def visible_job(
+        self,
+        db,
+        row,
+        *,
+        records=None,
+        fixtures=None,
+        profiles=None,
+        review_sources=None,
+        compact=False,
+    ):
         data = json.loads(row["data"])
         job = dict(row)
         del job["data"]
@@ -423,15 +655,27 @@ class Desk:
             "approved_output",
             "profile",
             "followup_review",
+            "narrative_review",
+            "narrative_edit_before",
             "reviewer_verification",
         }
         job.update({key: value for key, value in data.items() if key not in internal})
         job["revision"] = self.revision(db, row)
         job["title"] = self.title(row, data)
-        job["priority"] = data.get("priority", "normal")
-        job["output"] = data.get("approved_output") or self.delivery_metadata(
-            db, row, data, profiles
+        job["external_audience"] = (
+            self.harness.audience(row["kind"], data) != "internal"
         )
+        job["priority"] = data.get("priority", "normal")
+        if compact and row["kind"] != "email":
+            job["output"] = data.get("approved_output") or {
+                "destination": destination(
+                    row["kind"], delivery_provider=data.get("delivery_provider")
+                )
+            }
+        else:
+            job["output"] = data.get("approved_output") or self.delivery_metadata(
+                db, row, data, profiles
+            )
         if (
             row["stage"] == "approved"
             and row["kind"] == "email"
@@ -448,27 +692,64 @@ class Desk:
             "approved_destination", job["output"]["destination"]
         )
         job["changes"] = (
-            self.changed(db, row, data, records=records, fixtures=fixtures)
+            self.changed(
+                db,
+                row,
+                data,
+                records=records,
+                fixtures=fixtures,
+                review_sources=review_sources,
+            )
             + self.output_change(db, row["id"])
             if row["stage"] in REVIEWABLE
             else []
         )
+        if compact:
+            from desk_views import job_preview
+
+            return job_preview(job)
         return job
 
-    def state(self):
+    def state(self, *, compact=False):
+        compact = compact and self.mode == "workspace"
         with self.tx() as db:
             records, fixtures = self.vault.evidence(db), self.vault.fixture_records(db)
             profiles = self.vault.accounts(db)
+            review_sources = self.review_sources(records)
             jobs = [
                 self.visible_job(
-                    db, row, records=records, fixtures=fixtures, profiles=profiles
+                    db,
+                    row,
+                    records=records,
+                    fixtures=fixtures,
+                    profiles=profiles,
+                    review_sources=review_sources,
+                    compact=compact,
                 )
                 for row in db.execute(
                     "select * from jobs order by created desc,rowid desc"
                 )
             ]
-            return {
+            state = {
+                "mode": self.mode,
                 "online": get(db, "online"),
+                "connections": self.connections.list() if self.connections else [],
+                "sync_enabled": bool(get(db, "sync_enabled")),
+                "network_available": self.network_available,
+                "syncing": self.syncing
+                or (self.mode == "workspace" and self.sync_requested.is_set()),
+                "last_synced": get(db, "last_synced"),
+                "sync_error": get(db, "sync_error"),
+                "managed_policy": self.managed_policy()
+                if self.managed_policy
+                else None,
+                "voice_profile": {
+                    "greeting": "Hi",
+                    "closing": "Thanks,",
+                    "signature": "",
+                    "max_sentence_words": 30,
+                    **self.harness.config.get("voice", {}),
+                },
                 "accounts": {
                     identity: {
                         key: profile.get(key)
@@ -504,7 +785,9 @@ class Desk:
                         "select * from messages order by id desc limit 30"
                     )
                 ],
-                "outbox": [
+                "outbox": self.deliveries.rows(db)
+                if self.deliveries
+                else [
                     dict(r)
                     for r in db.execute("select * from outbox order by stamp desc")
                 ],
@@ -515,6 +798,83 @@ class Desk:
                     )
                 ],
             }
+            if compact:
+                from desk_views import (
+                    delivery_preview,
+                    fields,
+                    note_card,
+                    search_preview,
+                    source_status,
+                )
+
+                state.update(
+                    compact=True,
+                    records=[note_card(note) for note in records],
+                    entities=[note_card(note) for note in state["entities"]],
+                    sources=[source_status(source) for source in state["sources"]],
+                    outbox=[delivery_preview(row) for row in state["outbox"]],
+                    edits=[
+                        fields(edit, ("id", "job", "stamp")) for edit in state["edits"]
+                    ],
+                    response=search_preview(state["response"]),
+                )
+            return state
+
+    def inspect_job(self, job_id, *, trace=False):
+        with self.tx() as db:
+            row = self.job(db, job_id)
+            if trace:
+                result = {
+                    "trace": json.loads(row["data"]).get("trace", []),
+                    "revision": self.revision(db, row),
+                }
+            else:
+                job = self.visible_job(db, row)
+                job.pop("trace", None)
+                return job
+        if archive := self.harness.inference_archive:
+            result["inferences"] = archive.summary(job_id)
+        return result
+
+    def inspect_inference(self, job_id, call_id):
+        with self.tx() as db:
+            self.job(db, job_id)
+        if not self.harness.inference_archive or not re.fullmatch(
+            r"[a-f0-9]{64}", call_id
+        ):
+            raise ValueError("This local model call is unavailable.")
+        return self.harness.inference_archive.inspect(job_id, call_id)
+
+    def inspect_note(self, identity):
+        with self.tx() as db:
+            for record in self.vault.evidence(db):
+                if record["id"] == identity:
+                    return record
+        raise ValueError("This source is no longer in the vault.")
+
+    def inspect_delivery(self, job_id, destination):
+        with self.tx() as db:
+            row = db.execute(
+                "select payload from outbox where job=? and destination=?",
+                (job_id, destination),
+            ).fetchone()
+            if row:
+                payload = json.loads(row["payload"])
+                return {
+                    "payload": {
+                        key: value
+                        for key, value in payload.items()
+                        if not key.startswith("_")
+                    }
+                }
+        raise ValueError("This delivery record is unavailable.")
+
+    def inspect_edit(self, identity):
+        with self.tx() as db:
+            row = db.execute("select * from edits where id=?", (identity,)).fetchone()
+            if row:
+                return dict(row)
+        raise ValueError("This draft edit is unavailable.")
 
     def export(self, job_id, format):
         with self.tx() as db:
@@ -526,18 +886,113 @@ class Desk:
                 raise ValueError("This job has no draft to export.")
             return export_artifact(job, format)
 
-    def action(self, action, args):
+    def action(self, action, args, *, compact=False):
         with self.lock:
             session_id, output_ids = self.apply_action(action, args)
             if session_id or output_ids:
                 with self.tx(write=True) as db:
                     self.project_work(db, session_id=session_id, job_ids=output_ids)
-            return self.state()
+            return self.state(compact=compact)
 
     def apply_action(self, action, args):
         session_id, output_ids = None, ()
         with self.tx(write=True) as db:
-            if action == "session":
+            if self.mode == "workspace" and action in ("simulate", "add_source"):
+                raise ValueError("Use Connections to add workspace sources.")
+            if self.managed_policy is not None and action == "sync_policy":
+                raise ValueError(
+                    "Your administrator manages the source and retention policy."
+                )
+            if action == "configure_connection" and self.connections:
+                source, settings = args["source"], args["options"]
+                if (
+                    isinstance(settings, dict)
+                    and settings.get("export_confirmation") is True
+                    and isinstance(settings.get("export_path"), str)
+                    and settings["export_path"].strip()
+                    and self.connections.options(source)["key"] == "dragon"
+                ):
+                    self.apply_managed_policy(db)
+                    if (
+                        "Taming the Dragon"
+                        not in self.vault.policy(db)["enabled_sources"]
+                    ):
+                        raise ValueError(
+                            "Enable Taming the Dragon before attaching its export."
+                        )
+                self.connections.configure(source, settings)
+                self.request_sync()
+                event(db, "Connection updated", args["source"])
+            elif action == "disconnect_source" and self.connections:
+                self.connections.disconnect(args["source"])
+                self.request_sync()
+                event(db, "Connection removed", args["source"])
+            elif action == "sync_now" and self.connections:
+                self.request_sync()
+            elif action == "save_evaluation" and self.mode == "workspace":
+                from golden_eval import save_workspace_cohort
+
+                saved = save_workspace_cohort(db, self.vault.root)
+                count = saved["captured"]
+                detail = f"Saved {count} approved {'draft' if count == 1 else 'drafts'} to {saved['note_path']}."
+                if saved["skipped"]:
+                    detail += (
+                        f" Skipped {saved['skipped']} without replayable evidence."
+                    )
+                event(db, "Private review set saved", detail)
+            elif action == "retry_delivery" and self.deliveries:
+                self.deliveries.retry(db, args["id"], args["destination"])
+            elif action == "resolve_delivery" and self.deliveries:
+                self.deliveries.resolve(
+                    db, args["id"], args["destination"], args["remote_id"]
+                )
+            elif action == "add_account" and self.connections:
+                account = self.vault.ensure_account(db, args["label"])
+                put(
+                    db,
+                    "response",
+                    {"kind": "notice", "account": account, "text": "Account saved."},
+                )
+            elif action == "save_voice_profile" and self.connections:
+                profile = args["profile"]
+                if not isinstance(profile, dict):
+                    raise ValueError("Enter a voice profile.")
+                style = {}
+                for field in ("greeting", "closing", "signature"):
+                    value = profile.get(field, "")
+                    if (
+                        not isinstance(value, str)
+                        or len(value) > 80
+                        or len(value.splitlines()) > 1
+                    ):
+                        raise ValueError("Use a short, single-line voice preference.")
+                    style[field] = value.strip()
+                words = profile.get("max_sentence_words")
+                if style["greeting"] not in ("Hi", "Hello", "Dear"):
+                    raise ValueError("Choose Hi, Hello, or Dear.")
+                if style["closing"] not in (
+                    "Thanks,",
+                    "Thank you,",
+                    "Best,",
+                    "Regards,",
+                    "Best regards,",
+                    "All the best,",
+                    "",
+                ):
+                    raise ValueError("Choose a closing from the writing profile.")
+                if any(not (c.isalpha() or c in " .’'-") for c in style["signature"]):
+                    raise ValueError("Use a name for the signature, or leave it empty.")
+                if type(words) is not int or not 5 <= words <= 55:
+                    raise ValueError("Choose a sentence limit between 5 and 55 words.")
+                style["max_sentence_words"] = words
+                put(db, "voice_profile", style)
+                self.harness.config.setdefault("voice", {}).update(style)
+                event(
+                    db,
+                    "Voice profile saved",
+                    "Future drafts use the updated preferences.",
+                )
+            elif action == "session":
                 active = get(db, "session")
                 requested = args.get("active", not bool(active))
                 if not isinstance(requested, bool):
@@ -561,6 +1016,12 @@ class Desk:
                 online = args.get("online", not previous)
                 if not isinstance(online, bool):
                     raise ValueError("Choose whether to connect or disconnect.")
+                if self.mode == "workspace":
+                    put(db, "sync_enabled", online)
+                    if not online:
+                        put(db, "online", False)
+                    self.request_sync()
+                    return session_id, output_ids
                 if online and not previous:
                     count = self.sync(db)
                     event(
@@ -585,7 +1046,11 @@ class Desk:
                     event(
                         db,
                         "Email approval setting",
-                        "Simulated sending on approval."
+                        (
+                            "Send email on approval."
+                            if self.connections
+                            else "Simulated sending on approval."
+                        )
                         if send
                         else "Create a Gmail draft on approval.",
                     )
@@ -593,7 +1058,9 @@ class Desk:
                 self.vault.configure_policy(
                     db, args["enabled_sources"], args.get("retention_days")
                 )
-                if get(db, "online"):
+                if self.connections:
+                    self.request_sync()
+                elif get(db, "online"):
                     self.sync(db)
                 event(
                     db,
@@ -748,9 +1215,14 @@ class Desk:
         session = get(db, "session")
         if not session:
             raise ValueError("Start a session first.")
-        default_account, prompt = args["account"], args["prompt"].strip()
+        default_account, prompt = args.get("account"), args["prompt"].strip()
         profiles = self.vault.accounts(db)
-        if default_account not in profiles or not 0 < len(prompt) <= 8000:
+        if self.connections and default_account and default_account not in profiles:
+            default_account = self.vault.ensure_account(db, default_account)
+            profiles = self.vault.accounts(db)
+        if (not self.connections and default_account not in profiles) or not 0 < len(
+            prompt
+        ) <= 8000:
             raise ValueError("Choose an account and enter up to 8,000 characters.")
         input_kind = args.get("input", "typed")
         if input_kind not in ("typed", "voice"):
@@ -758,13 +1230,16 @@ class Desk:
         result = self.plan(prompt, note=args.get("note") is True)
         overall = resolve_profile(prompt, default_account, profiles)
         account = overall[0] if overall else default_account
+        unscoped = account is None or account == ""
         self.save_message(
             db,
             session,
             account,
             prompt,
             input_kind,
-            "decision" if overall and result.get("command") == "note" else "transcript",
+            "decision"
+            if (overall or unscoped) and result.get("command") == "note"
+            else "transcript",
         )
         tasks = result.get("tasks") or [
             {"kind": kind, "prompt": prompt} for kind in result.get("kinds", [])
@@ -834,7 +1309,7 @@ class Desk:
             if result.get("command") is None:
                 put(db, "response", {"kind": "notice", "text": f"Queued {detail}."})
         command = result.get("command")
-        if ambiguous or (command and overall is None):
+        if ambiguous or (command and overall is None and not unscoped):
             needed = ", ".join(ambiguous) or "this request"
             text = f"Name one account or recipient for {needed}."
             if queued:
@@ -848,7 +1323,11 @@ class Desk:
                 "response",
                 {"kind": "notice", "text": "Saved to the session notebook."},
             )
-            event(db, "Session note saved", profiles[account]["org"])
+            event(
+                db,
+                "Session note saved",
+                profiles[account]["org"] if account in profiles else "Workspace",
+            )
         elif command:
             response = self.respond(db, command, prompt, account, result.get("target"))
             put(db, "response", response)
@@ -882,7 +1361,7 @@ class Desk:
             ),
             None,
         )
-        if prepared and not note:
+        if self.mode == "demo" and prepared and not note:
             req = plan_request(prepared)
             scores = replay()(req)
             kinds = [kind for kind in KINDS if scores[kind] >= YES]
@@ -923,7 +1402,8 @@ class Desk:
             }
         rows = list(
             db.execute(
-                "select * from jobs where account=? order by rowid desc", (account,)
+                "select * from jobs where account=? or ? is null order by rowid desc",
+                (account, account),
             )
         )
         words = set(re.findall(r"\w+", str(target or prompt).casefold())) - {
@@ -1033,7 +1513,11 @@ class Desk:
         placeholders = ",".join("?" for _ in ACTIVE)
         with self.tx(write=True) as db:
             activity = self.wake_due(db)
-            if monotonic() - self.last_sync >= SYNC_INTERVAL and get(db, "online"):
+            if (
+                self.mode == "demo"
+                and monotonic() - self.last_sync >= SYNC_INTERVAL
+                and get(db, "online")
+            ):
                 count = self.sync(db)
                 if count:
                     event(
@@ -1058,21 +1542,67 @@ class Desk:
         )
         began = monotonic()
         # Model inference and criticism do not hold the workflow database write lock.
+        checkpoint = None
+        captured = None
+        dense_updates = []
+        pending_inference = (
+            [] if self.mode == "workspace" and stage == "retrieving" else None
+        )
+        inference_scope = self.harness.start_inference_trace(
+            row["id"], stage, row["data"], pending=pending_inference
+        )
         try:
             if manual_verification:
-                self.verify_followup_edit(row, data)
+                if row["kind"] == "email":
+                    self.verify_followup_edit(row, data)
+                else:
+                    self.harness.verify_narrative_edit(
+                        row["account"], row["kind"], data
+                    )
+                    data.pop("issue", None)
                 stage = "ready"
             elif legacy and stage == "drafting" and self.writer_mode == "local":
                 data["body"] = generate(
                     writer_payload(row["account"], row["kind"], data["pack"])
                 )
+            elif not legacy and self.mode == "workspace" and stage == "retrieving":
+                account = row["account"]
+                with self.tx(write=True) as db:
+                    self.apply_managed_policy(db)
+                    captured = self.vault.search_evidence(db, account, "draft")
+
+                def searcher(query):
+                    with self.tx(write=True) as db:
+                        self.apply_managed_policy(db)
+                        current = self.vault.search_evidence(db, account, "draft")
+                        if current != captured:
+                            raise RetrievalChanged
+                        prepared = prepare_search(
+                            db, captured, query, 8, self.vault.embeddings
+                        )
+                    matches, updates = rank_search(prepared, self.vault.embeddings)
+                    dense_updates.append(updates)
+                    return matches
+
+                stage = self.prepare_job(None, row, data, searcher=searcher)
             elif not legacy and stage in (
                 "drafting",
                 "critiquing",
                 "revising",
                 "verifying",
             ):
-                stage = self.harness_step(row, data)
+                remaining = self.harness.budget(row["kind"], data).seconds - data.get(
+                    "elapsed", 0
+                )
+                journal = (
+                    self.harness.stage_checkpoint(row["id"], row["data"], remaining)
+                    if self.mode == "workspace"
+                    else nullcontext()
+                )
+                with journal as checkpoint:
+                    stage = self.harness_step(row, data)
+        except RetrievalChanged:
+            return True
         except NeedsJudgment as exc:
             data["issue"], stage = str(exc), "blocked"
         except (OSError, ValueError):
@@ -1080,6 +1610,8 @@ class Desk:
                 "Local writer unavailable or incomplete. Check the model and regenerate.",
                 "blocked",
             )
+        finally:
+            self.harness.inference_context.reset(inference_scope)
         with self.lock:
             with self.tx(write=True) as db:
                 persisted = self.job(db, row["id"])
@@ -1088,6 +1620,16 @@ class Desk:
                     row["data"],
                 ):
                     return True
+                if captured is not None:
+                    self.apply_managed_policy(db)
+                    current = self.vault.search_evidence(db, row["account"], "draft")
+                    if current != captured:
+                        return True
+                    for updates in dense_updates:
+                        apply_dense_updates(db, updates)
+                    self.harness.archive_inference(pending_inference)
+                    if stage == "drafting":
+                        self.record_retrieval(db, row, data, current)
                 try:
                     if legacy and stage != "blocked":
                         stage = self.advance(db, row, data)
@@ -1096,7 +1638,11 @@ class Desk:
                 except NeedsJudgment as exc:
                     data["issue"], stage = str(exc), "blocked"
                 if not legacy and not manual_verification:
-                    data["elapsed"] = data.get("elapsed", 0) + (monotonic() - began)
+                    data["elapsed"] = (
+                        data.get("elapsed", 0)
+                        + (monotonic() - began)
+                        + getattr(checkpoint, "reused_seconds", 0)
+                    )
                 if stage == "ready":
                     data.setdefault(
                         "offline_completed", bool(data.get("offline_uninterrupted"))
@@ -1115,6 +1661,8 @@ class Desk:
                 finished = stage in ("ready", "blocked")
                 if finished:
                     event(db, "Draft " + stage, self.title(row, data))
+            if checkpoint is not None:
+                checkpoint.clear()
             if finished:
                 with self.tx(write=True) as db:
                     self.project_work(db, job_ids=(row["id"],))
@@ -1137,7 +1685,7 @@ class Desk:
         self.save_review(db, row, data, stage, "wake")
         return stage
 
-    def prepare_job(self, db, row, data):
+    def prepare_job(self, db, row, data, *, searcher=None):
         stage, account = row["stage"], row["account"]
         if stage == "queued":
             return "planning"
@@ -1146,12 +1694,19 @@ class Desk:
         query = data.get("task_prompt") or data["prompt"]
         if data.get("instruction"):
             query = f"{query[:4000]} {data['instruction'][:3999]}"
-        pack = self.harness.retrieve(self.vault, db, query, account)
+        rerank = {}
+        pack = self.harness.retrieve(
+            self.vault, db, query, account, trace=rerank, searcher=searcher
+        )
         fallback = RETRIEVAL_FALLBACK.get(row["kind"])
         if fallback:
             profile = self.profile(row, data)
             enriched = self.harness.retrieve(
-                self.vault, db, f"{profile['org']} {fallback}", account
+                self.vault,
+                db,
+                f"{profile['org']} {fallback}",
+                account,
+                searcher=searcher,
             )
             if row["kind"] == "task":
                 pack = list(
@@ -1171,25 +1726,30 @@ class Desk:
                 or source.get("approval") == "approved"
             )
         ]
+        if self.mode == "workspace":
+            data["pack"] = self.bounded_pack(row["kind"], data, query)
         if not data["pack"]:
             raise NeedsJudgment(
                 "No local evidence matched this request. Add a session note or choose another account."
             )
-        data["source_snapshot"] = self.source_snapshot(self.vault.evidence(db, account))
-        pairs = [
-            dict(r)
-            for r in db.execute(
-                """select e.before,e.after,j.kind from edits e join jobs j on j.id=e.job
-            where j.stage='approved' and j.account=? and e.before<>e.after and e.after<>''
-            order by e.id desc limit 30""",
-                (account,),
-            )
-        ]
-        data["voice_examples"] = self.harness.voice_examples(pairs)
+        if db is not None:
+            self.record_retrieval(db, row, data, self.vault.evidence(db, account))
         data["trace"].append(
-            {"stage": "retriever", "query": query, "chunks": data["pack"]}
+            {
+                "stage": "retriever",
+                "query": query,
+                "chunks": data["pack"],
+                "rerank": rerank,
+            }
         )
         return "drafting"
+
+    def record_retrieval(self, db, row, data, evidence):
+        data["source_snapshot"] = self.source_snapshot(evidence)
+        pairs = approved_edit_pairs(db, row["account"], row["kind"])
+        data["voice_examples"] = self.harness.voice_examples(pairs)
+        if self.mode == "workspace":
+            data["voice_profile"] = dict(self.harness.config.get("voice", {}))
 
     def harness_step(self, row, data):
         stage, account, kind = row["stage"], row["account"], row["kind"]
@@ -1322,6 +1882,20 @@ class Desk:
             raise ValueError(
                 "This draft changed. Reopen the latest version before acting."
             )
+        if action in ("approve", "reject"):
+            if "context_complete" in args:
+                if type(args["context_complete"]) is not bool:
+                    raise TypeError(
+                        "Choose whether the draft needed additional context."
+                    )
+                data["context_complete"] = args["context_complete"]
+            if "unsupported_claims" in args:
+                count = args["unsupported_claims"]
+                if type(count) is not int or not 0 <= count <= 10000:
+                    raise ValueError("Enter a whole number of unsupported claims.")
+                if self.harness.audience(row["kind"], data) == "internal":
+                    raise ValueError("Claim audits measure customer-facing drafts.")
+                data["unsupported_claims"] = count
         if action == "approve":
             self.approve(db, row, data, args)
             stage = "approved"
@@ -1346,6 +1920,8 @@ class Desk:
             data["priority"] = priority
         elif action == "edit":
             stage = self.edit(db, row, data, args)
+            if stage is None:
+                return
         elif action == "edit_email_headers":
             if row["kind"] != "email":
                 raise ValueError("This output has no email headers.")
@@ -1421,6 +1997,7 @@ class Desk:
                 budget.tokens,
                 self.harness.voice(data)["max_sentence_words"],
                 organization=profile["org"],
+                sender=self.harness.voice(data).get("signature", "Alex"),
             )
         except (OSError, ValueError, TypeError) as exc:
             raise NeedsJudgment(
@@ -1433,6 +2010,35 @@ class Desk:
 
     def approve(self, db, row, data, args):
         name = self.title(row, data)
+        if self.connections:
+            if self.syncing or self.sync_requested.is_set() or get(db, "sync_error"):
+                raise ValueError("Wait for source sync to finish before approving.")
+            cited = {record.get("source") for record in data.get("pack", [])}
+            for source in self.vault.sources(db):
+                if source.get("catching_up"):
+                    # A newly imported reply can affect a draft even if its
+                    # provider supplied none of the previous context.
+                    raise ValueError(
+                        f"{source['name']} is still importing changes. Wait for sync before approval."
+                    )
+                if source["name"] not in cited:
+                    continue
+                if source["status"] == "error":
+                    raise ValueError(
+                        "A source for this draft could not sync. Retry it before approval."
+                    )
+                if source["name"] == "Local folders":
+                    files = source["cursor"].get("files", {})
+                    if any(
+                        files.get(record.get("source_id"), {}).get("issue")
+                        for record in data["pack"]
+                        if record.get("source") == source["name"]
+                    ):
+                        raise ValueError(
+                            "A cited file has changed and could not be read. Refresh it before approval."
+                        )
+            if args.get("delivery_provider"):
+                data["delivery_provider"] = args["delivery_provider"]
         if data.get("warnings") and args.get("acknowledged") is not True:
             raise ValueError(
                 "Review and acknowledge the unresolved critic findings first."
@@ -1463,8 +2069,24 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
+            if self.deliveries:
+                payload.update(
+                    mode="live",
+                    org=self.profile(row, data)["org"],
+                    priority=data.get("priority", "normal"),
+                )
+                deals = {
+                    str(record.get("deal_id") or "")
+                    for record in data.get("pack", [])
+                    if record.get("source") == "HubSpot"
+                    and record.get("deal") == self.profile(row, data).get("deal")
+                }
+                deals.discard("")
+                if len(deals) == 1 and next(iter(deals)).isdigit():
+                    payload["hubspot_deal_id"] = deals.pop()
+                payload = self.deliveries.bind(target, payload)
             db.execute(
-                "insert into outbox values (?,?,?,?)",
+                "insert into outbox(job,destination,stamp,payload) values (?,?,?,?)",
                 (
                     row["id"],
                     target,
@@ -1474,12 +2096,11 @@ class Desk:
             )
         data["approved_destination"] = output["destination"]
         data["approved_output"] = output
-        if "context_complete" in args:
-            context_complete = args["context_complete"]
-            if not isinstance(context_complete, bool):
-                raise TypeError("Choose whether the draft needed additional context.")
-            data["context_complete"] = context_complete
-        event(db, "Approved to mock outbox", f"{name} → {output['destination']}")
+        event(
+            db,
+            "Delivery approved" if self.deliveries else "Approved to mock outbox",
+            f"{name} → {output['destination']}",
+        )
 
     def snooze_until(self, value):
         if value is None or value == "":
@@ -1514,6 +2135,8 @@ class Desk:
         if not 0 < len(body) <= 16000:
             raise ValueError("Enter a draft of 1 to 16,000 characters.")
         before = data.get("body", "")
+        if before == body and row["stage"] in {"ready", "snoozed"}:
+            return None
         if before != body:
             db.execute(
                 "insert into edits(job,stamp,before,after) values (?,?,?,?)",
@@ -1527,6 +2150,18 @@ class Desk:
         data["body"] = body
         data.pop("previous_stage", None)
         data.pop("snoozed_until", None)
+        if (
+            self.mode == "workspace"
+            and kind != "email"
+            and not data.get("legacy", True)
+        ):
+            if before != body:
+                data.setdefault("narrative_edit_before", before)
+            data.pop("issue", None)
+            data["reviewer_verification"] = True
+            data["critics"] = []
+            data["warnings"] = []
+            return "verifying"
         if (
             kind == "email"
             and not data.get("legacy", True)

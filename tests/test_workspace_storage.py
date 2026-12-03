@@ -50,6 +50,21 @@ def isolated_keychain(path):
 
 
 class WorkspaceStorageTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Uses macOS Keychain")
+    def test_keychain_updates_and_revokes_only_the_selected_account(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            isolated_keychain(Path(directory) / "test.keychain") as keychain,
+        ):
+            keychain.add(b"profile-a", b"first-key")
+            keychain.set(b"profile-a", b"new-key")
+            keychain.set(b"profile-b", b"separate-key")
+            self.assertEqual(keychain.get(b"profile-a"), b"new-key")
+            keychain.delete(b"profile-a")
+            keychain.delete(b"profile-a")
+            self.assertIsNone(keychain.get(b"profile-a"))
+            self.assertEqual(keychain.get(b"profile-b"), b"separate-key")
+
     def test_plaintext_requires_explicit_selection_and_preserves_notes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "Legacy workspace"

@@ -1,5 +1,6 @@
 """Dependency-free renderers shared by the laptop app and offline browser worker."""
 
+import json
 import re
 from io import BytesIO
 from textwrap import wrap
@@ -18,6 +19,11 @@ INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]
 INLINE_CODE = re.compile(r"`([^`]+)`")
 BOLD = re.compile(r"\*\*([^*]+)\*\*")
 HEADING = re.compile(r"^(#{1,6})\s+(\S.*)")
+UNORDERED = re.compile(r"^\s*[-*+]\s+")
+WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+WORD_INLINE = re.compile(r"\*\*([^*]+)\*\*|`([^`]+)`")
+CUSTOM_PROPERTIES = "docProps/custom.xml"
+CUSTOM_MIME = "application/vnd.openxmlformats-officedocument.custom-properties+xml"
 
 
 def _text(value):
@@ -56,36 +62,103 @@ def _relationships(*entries):
     return f'<Relationships xmlns="{OOXML}/package/2006/relationships">{body}</Relationships>'
 
 
-def _document_lines(markdown):
+def _markdown_paragraphs(markdown):
     for line in markdown.splitlines():
         heading = HEADING.match(line)
         level, value = (len(heading[1]), heading[2]) if heading else (0, line)
+        marker = UNORDERED.match(value) if not level else None
+        yield level, bool(marker), value[marker.end() :] if marker else value
+
+
+def _document_lines(markdown):
+    for level, bullet, value in _markdown_paragraphs(markdown):
         value = INLINE_CODE.sub(r"\1", BOLD.sub(r"\1", value))
-        if value.startswith("- "):
-            value = "• " + value[2:]
-        yield level, value
+        yield level, f"• {value}" if bullet else value
 
 
-def render_document(markdown):
-    paragraphs = []
-    for level, value in _document_lines(markdown):
-        heading_format = (
-            (
-                '<w:b/><w:color w:val="182E2A"/><w:sz w:val="'
-                + ("38" if level == 1 else "28")
-                + '"/>'
+def _word_styles():
+    headings = "".join(
+        f'<w:style w:type="paragraph" w:styleId="Heading{level}">'
+        f'<w:name w:val="heading {level}"/><w:basedOn w:val="Normal"/>'
+        '<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/>'
+        f'<w:spacing w:before="{240 if level > 1 else 0}" w:after="100"/>'
+        f'<w:outlineLvl w:val="{level - 1}"/></w:pPr>'
+        f'<w:rPr><w:b/><w:color w:val="182E2A"/><w:sz w:val="{size}"/></w:rPr></w:style>'
+        for level, size in enumerate((38, 28, 24, 22, 22, 22), 1)
+    )
+    return (
+        f'<w:styles xmlns:w="{WML}">'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+        '<w:name w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="100"/>'
+        '</w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/>'
+        f"</w:rPr></w:style>{headings}</w:styles>"
+    )
+
+
+def _word_run(value, formatting=""):
+    return f'<w:r>{formatting}<w:t xml:space="preserve">{_text(value)}</w:t></w:r>'
+
+
+def _word_runs(value):
+    parts = []
+    cursor = 0
+    for match in WORD_INLINE.finditer(value):
+        if match.start() > cursor:
+            parts.append(_word_run(value[cursor : match.start()]))
+        if match[1]:
+            parts.append(_word_run(match[1], "<w:rPr><w:b/></w:rPr>"))
+        else:
+            parts.append(
+                _word_run(
+                    match[2],
+                    '<w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr>',
+                )
             )
+        cursor = match.end()
+    if cursor < len(value):
+        parts.append(_word_run(value[cursor:]))
+    return "".join(parts)
+
+
+def _source_mapping(source_ids):
+    return json.dumps(dict(enumerate(source_ids, 1)), ensure_ascii=False)
+
+
+def _source_properties(source_ids):
+    return (
+        f'<Properties xmlns="{OFFICE_REL.replace("/relationships", "/custom-properties")}" '
+        f'xmlns:vt="{OFFICE_REL.replace("/relationships", "/docPropsVTypes")}">'
+        '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Fieldwork source IDs">'
+        f"<vt:lpwstr>{_text(_source_mapping(source_ids))}</vt:lpwstr></property></Properties>"
+    )
+
+
+def render_document(markdown, *, source_ids=()):
+    paragraphs = []
+    for level, bullet, value in _markdown_paragraphs(markdown):
+        if not value:
+            continue
+        style = (
+            f'<w:pStyle w:val="Heading{level}"/>'
             if level
-            else '<w:sz w:val="22"/>'
+            else '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            if bullet
+            else ""
         )
-        keep_next = "<w:keepNext/>" if level else ""
-        after = "220" if level else "100"
-        paragraphs.append(
-            f'<w:p><w:pPr>{keep_next}<w:spacing w:after="{after}"/></w:pPr>'
-            f'<w:r><w:rPr>{heading_format}</w:rPr><w:t xml:space="preserve">{_text(value)}</w:t></w:r></w:p>'
-        )
+        paragraphs.append(f"<w:p><w:pPr>{style}</w:pPr>{_word_runs(value)}</w:p>")
     parts = {
         "_rels/.rels": _relationships(("officeDocument", "word/document.xml")),
+        "word/_rels/document.xml.rels": _relationships(
+            ("styles", "styles.xml"), ("numbering", "numbering.xml")
+        ),
+        "word/styles.xml": _word_styles(),
+        "word/numbering.xml": (
+            f'<w:numbering xmlns:w="{WML}"><w:abstractNum w:abstractNumId="0">'
+            '<w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/>'
+            '<w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/>'
+            '<w:pPr><w:ind w:left="420" w:hanging="210"/></w:pPr></w:lvl></w:abstractNum>'
+            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+        ),
         "word/document.xml": (
             f'<w:document xmlns:w="{WML}"><w:body>'
             + "".join(paragraphs)
@@ -94,12 +167,19 @@ def render_document(markdown):
             'w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>'
         ),
     }
-    return _zip(
-        parts,
-        {
-            "word/document.xml": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        },
-    )
+    types = {
+        "word/document.xml": WORD_MIME + "document.main+xml",
+        "word/styles.xml": WORD_MIME + "styles+xml",
+        "word/numbering.xml": WORD_MIME + "numbering+xml",
+    }
+    if source_ids:
+        parts["_rels/.rels"] = _relationships(
+            ("officeDocument", "word/document.xml"),
+            ("custom-properties", CUSTOM_PROPERTIES),
+        )
+        parts[CUSTOM_PROPERTIES] = _source_properties(source_ids)
+        types[CUSTOM_PROPERTIES] = CUSTOM_MIME
+    return _zip(parts, types)
 
 
 def _pdf_stream(lines):
@@ -125,7 +205,7 @@ def _pdf_stream(lines):
     return f"<< /Length {len(body)} >>\nstream\n".encode() + body + b"endstream"
 
 
-def render_pdf(markdown):
+def render_pdf(markdown, *, source_ids=()):
     lines = [
         (level, segment)
         for level, line in _document_lines(markdown)
@@ -148,6 +228,11 @@ def render_pdf(markdown):
             ).encode()
         )
         objects.append(_pdf_stream(page))
+    info = ""
+    if source_ids:
+        metadata = (b"\xfe\xff" + _source_mapping(source_ids).encode("utf-16-be")).hex()
+        objects.append(f"<< /Subject <{metadata}> >>".encode())
+        info = f" /Info {len(objects)} 0 R"
     document = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for number, obj in enumerate(objects, 1):
@@ -158,7 +243,7 @@ def render_pdf(markdown):
     for offset in offsets:
         document.extend(f"{offset:010d} 00000 n \n".encode())
     document.extend(
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n".encode()
     )
     return bytes(document)
 
@@ -188,11 +273,18 @@ def _slide_tree(shapes="", *, background=""):
     return f"<p:cSld>{bg}<p:spTree>{SHAPE_GROUP}{shapes}</p:spTree></p:cSld>"
 
 
-def _textbox(identifier, name, lines, box, *, size, color, bold=False, ph=""):
+def _textbox(
+    identifier, name, lines, box, *, size, color, bold=False, ph="", bullet=False
+):
     left, top, width, height = box
+    paragraph = (
+        '<a:p><a:pPr marL="290000" indent="-230000"><a:buChar char="•"/></a:pPr>'
+        if bullet
+        else "<a:p>"
+    )
     paragraphs = (
         "".join(
-            "<a:p><a:r>"
+            f"{paragraph}<a:r>"
             f'<a:rPr lang="en-US" sz="{size}" b="{int(bold)}">'
             f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:rPr>'
             f"<a:t>{_text(line)}</a:t></a:r></a:p>"
@@ -200,7 +292,7 @@ def _textbox(identifier, name, lines, box, *, size, color, bold=False, ph=""):
         )
         or "<a:p/>"
     )
-    placeholder = f'<p:ph type="{ph}" idx="1"/>' if ph else ""
+    placeholder = f'<p:ph type="{ph}" idx="{0 if ph == "title" else 1}"/>' if ph else ""
     return (
         f'<p:sp><p:nvSpPr><p:cNvPr id="{identifier}" name="{name}"/>'
         f'<p:cNvSpPr txBox="{0 if ph else 1}"/><p:nvPr>{placeholder}</p:nvPr></p:nvSpPr>'
@@ -246,21 +338,32 @@ def _theme():
     )
 
 
-def render_deck(slides, evidence):
+def render_deck(slides, evidence, *, source_ids=None):
     """Build a widescreen template with editable text and notes per slide."""
     if len(slides) > 60:
         raise ValueError(
             "This deck exceeds 60 slides. Split it into smaller decks before exporting."
         )
-    source_title = "Source references"
+    if source_ids is None:
+        source_ids = evidence
+        evidence = [f"[{index}] Vault note" for index, _ in enumerate(evidence, 1)]
     if evidence:
         slides = [
             *slides,
-            {
-                "title": source_title,
-                "bullets": evidence,
-                "notes": "Vault note IDs used in this draft.",
-            },
+            *(
+                {
+                    "title": "Source references"
+                    if i == 0
+                    else "Source references (continued)",
+                    "bullets": evidence[i : i + 6],
+                    "notes": "\n".join(
+                        f"[{n}] {identity}"
+                        for n, identity in enumerate(source_ids[i : i + 6], i + 1)
+                    ),
+                    "references": True,
+                }
+                for i in range(0, len(evidence), 6)
+            ),
         ]
     parts = {
         "_rels/.rels": _relationships(("officeDocument", "ppt/presentation.xml")),
@@ -316,14 +419,16 @@ def render_deck(slides, evidence):
             size=3600,
             color="182E2A",
             bold=True,
+            ph="title",
         )
         bullet_shape = _textbox(
             3,
             "Slide outline",
-            ["• " + line for line in slide["bullets"]],
+            slide["bullets"],
             (680000, 1990000, 10700000, 4320000),
-            size=2300,
+            size=1800 if slide.get("references") else 2300,
             color="314644",
+            bullet=True,
         )
         notes_shape = _textbox(
             2,

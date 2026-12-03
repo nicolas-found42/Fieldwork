@@ -4,15 +4,17 @@
 import argparse
 import json
 import signal
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import voice
-from desk import Desk
+from desk import Desk, event, get, put
 from scenarios import ROOT
+from state_delta import WorkspaceRevision
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -32,7 +34,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def respond(self, status, body, mime="application/json", *, filename=None):
+    def respond(
+        self, status, body, mime="application/json", *, filename=None, etag=None
+    ):
         data = (
             json.dumps(body, ensure_ascii=False).encode()
             if mime == "application/json" and filename is None
@@ -48,6 +52,8 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Disposition", f'attachment; filename="{filename}"'
             )
         self.send_header("Cache-Control", "no-store")
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
@@ -60,13 +66,83 @@ class Handler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get("Host", "") in self.server.allowed_hosts
 
+    def compact_view(self, url):
+        return url.query == "view=desktop" and self.server.desk.mode == "workspace"
+
     def do_GET(self):
         if not self.valid_host():
             return self.respond(403, {"error": "Local access only."})
         url = urlsplit(self.path)
         path = url.path
+        if path.startswith("/connection/callback/"):
+            connections = self.server.desk.connections
+            if not connections:
+                return self.respond(
+                    404, {"error": "Open a workspace connection first."}
+                )
+            source = unquote(path.removeprefix("/connection/callback/"))
+            redirect = "http://" + self.headers["Host"] + path
+            try:
+                params = parse_qs(url.query, max_num_fields=20)
+                if "error" in params:
+                    raise ValueError(
+                        "Authorization was declined. Return to Connections to try again."
+                    )
+                connections.complete_authorization(
+                    source, redirect, params["code"][0], params["state"][0]
+                )
+                with self.server.desk.lock:
+                    self.server.desk.request_sync()
+            except (KeyError, ValueError, OSError):
+                return self.respond(
+                    400,
+                    {
+                        "error": "Authorization did not finish. Return to Connections and try again."
+                    },
+                )
+            self.send_response(303)
+            self.send_header("Location", "/#connections")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            return
         if path == "/api/state":
-            return self.respond(200, self.capabilities(self.server.desk.state()))
+            capability = voice.available()
+            compact = self.compact_view(url)
+            validator = self.server.revision.current(
+                voice_available=capability, compact=compact
+            )
+            if validator and self.headers.get("If-None-Match") == validator:
+                self.send_response(304)
+                self.send_header("ETag", validator)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return None
+            state = self.server.desk.state(compact=compact)
+            state.update(voice=capability, storage=self.server.storage)
+            # A concurrent change invalidates this pre-read stamp on the next poll.
+            return self.respond(200, state, etag=validator)
+        if path == "/api/models" and self.server.desk.mode == "workspace":
+            from local_writer import model_status
+
+            desk = self.server.desk
+            return self.respond(
+                200,
+                model_status(
+                    desk.harness.roles,
+                    desk.harness.config.get("model_digests", {}),
+                    getattr(desk.vault.embeddings, "model", None),
+                ),
+            )
+        if self.server.desk.mode == "workspace" and path in {
+            "/api/job",
+            "/api/trace",
+            "/api/inference",
+            "/api/note",
+            "/api/delivery",
+            "/api/edit",
+        }:
+            return self.inspection(path, url.query)
         if path == "/api/export":
             try:
                 params = parse_qs(url.query, max_num_fields=2)
@@ -93,15 +169,46 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, (ROOT / "public" / file).read_bytes(), mime)
         return self.respond(404, {"error": "Page not found."})
 
+    def inspection(self, path, query):
+        desk = self.server.desk
+        try:
+            params = parse_qs(query, max_num_fields=2)
+            [identity] = params["id"]
+            if len(identity) > 2048:
+                raise ValueError("The inspection identifier is too long.")
+            if path == "/api/delivery":
+                [destination] = params["destination"]
+                result = desk.inspect_delivery(identity, destination)
+            elif path == "/api/inference":
+                [call] = params["call"]
+                result = desk.inspect_inference(identity, call)
+            elif path in {"/api/job", "/api/trace"}:
+                result = desk.inspect_job(identity, trace=path == "/api/trace")
+            elif path == "/api/note":
+                result = desk.inspect_note(identity)
+            else:
+                result = desk.inspect_edit(identity)
+        except (KeyError, ValueError) as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "Choose an item to inspect."
+            )
+            return self.respond(404, {"error": message})
+        return self.respond(200, result)
+
     def do_POST(self):
         if not self.valid_host() or self.headers.get("Origin") not in (
             None,
             "http://" + self.headers.get("Host", ""),
         ):
             return self.respond(403, {"error": "Local access only."})
-        if self.path == "/api/transcribe":
+        parsed = urlsplit(self.path)
+        if parsed.path == "/api/transcribe":
             try:
-                if not self.server.desk.state()["session"]:
+                with self.server.desk.tx() as db:
+                    session = get(db, "session")
+                if not session:
                     raise ValueError("Start a local session first.")
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 8_000_000:
@@ -115,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc)})
         if (
-            self.path != "/api/action"
+            parsed.path != "/api/action"
             or self.headers.get_content_type() != "application/json"
         ):
             return self.respond(400, {"error": "Use a JSON action."})
@@ -126,16 +233,76 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
                 raise TypeError("Expected an action.")
-            state = self.server.desk.action(args["action"], args)
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            compact = self.compact_view(parsed)
+            if args["action"] == "connect_source" and self.server.desk.connections:
+                source = args["source"]
+                redirect = (
+                    "http://"
+                    + self.headers["Host"]
+                    + "/connection/callback/"
+                    + quote(source, safe="")
+                )
+                url = self.server.desk.connections.authorization_url(source, redirect)
+                state = {**self.server.desk.state(compact=compact), "oauth_url": url}
+            else:
+                state = self.server.desk.action(args["action"], args, compact=compact)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             return self.respond(400, {"error": str(exc)})
         return self.respond(200, self.capabilities(state))
 
 
-def serve(directory, port, writer, storage, should_close=lambda: False):
-    desk = Desk(directory, writer)
+def network_route_available():
+    """Read the operating system route without sending a connectivity probe."""
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/scutil", "--nwi"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            return any(
+                line.strip().startswith("Network interfaces:")
+                and bool(line.split(":", 1)[1].strip())
+                for line in result.stdout.splitlines()
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+    routes = Path("/proc/net/route")
+    if routes.is_file():
+        for line in routes.read_text().splitlines()[1:]:
+            fields = line.split()
+            if (
+                len(fields) > 3
+                and fields[0] != "lo"
+                and fields[1] == "00000000"
+                and int(fields[3], 16) & 1
+            ):
+                return True
+        ipv6 = Path("/proc/net/ipv6_route")
+        return ipv6.is_file() and any(
+            fields[0] == "0" * 32 and fields[1] == "00" and fields[-1] != "lo"
+            for line in ipv6.read_text().splitlines()
+            if len(fields := line.split()) >= 10
+        )
+    return False
+
+
+def serve(
+    directory,
+    port,
+    writer,
+    storage,
+    should_close=lambda: False,
+    *,
+    mode="workspace",
+    managed_policy=None,
+):
+    desk = Desk(directory, writer, mode=mode, managed_policy=managed_policy)
     server = LocalServer(("127.0.0.1", port), Handler)
     server.desk = desk
+    server.revision = WorkspaceRevision(desk)
     server.storage = storage
     server.workspace = Path(directory)
     server.allowed_hosts = {
@@ -152,6 +319,19 @@ def serve(directory, port, writer, storage, should_close=lambda: False):
             advanced = desk.tick()
             stop.wait(0.08 if advanced else 0.4)
 
+    def synchronize():
+        while not stop.is_set():
+            try:
+                desk.sync_workspace(network_route_available())
+            except (ValueError, RuntimeError, OSError) as exc:
+                with desk.tx(write=True) as db:
+                    detail = str(exc)[:300]
+                    if get(db, "sync_error") != detail:
+                        put(db, "sync_error", detail)
+                        event(db, "Sync needs attention", detail)
+                    desk.syncing = False
+            stop.wait(2)
+
     def terminate(_signum, _frame):
         stop.set()
         # shutdown must run on a different thread from serve_forever.
@@ -159,6 +339,13 @@ def serve(directory, port, writer, storage, should_close=lambda: False):
 
     previous_handler = signal.signal(signal.SIGTERM, terminate)
     worker = threading.Thread(target=work, name="fieldwork-jobs")
+    sync_worker = (
+        threading.Thread(target=synchronize, name="fieldwork-sync")
+        if desk.connections
+        else None
+    )
+    if sync_worker:
+        sync_worker.start()
     worker.start()
     print(f"Fieldwork is ready at http://127.0.0.1:{server.server_port}/", flush=True)
     try:
@@ -168,7 +355,10 @@ def serve(directory, port, writer, storage, should_close=lambda: False):
     finally:
         stop.set()
         server.server_close()
+        server.revision.close()
         worker.join()
+        if sync_worker:
+            sync_worker.join()
         signal.signal(signal.SIGTERM, previous_handler)
 
 
@@ -188,6 +378,14 @@ if __name__ == "__main__":
     location.add_argument(
         "--managed-lab", type=Path, help="Open an enrolled fictional pilot replica."
     )
+    location.add_argument(
+        "--managed-profile", type=Path, help="Open an administrator-enrolled workspace."
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Seed a separate fictional workspace with simulated services.",
+    )
     parser.add_argument("--device", help="Device ID in the selected local pilot lab.")
     parser.add_argument(
         "--storage-password-stdin",
@@ -199,14 +397,14 @@ if __name__ == "__main__":
         "--writer",
         choices=["auto", "recorded", "local"],
         default="auto",
-        help="Auto uses a locally installed follow-up model when available. Recorded works without a model server.",
+        help="Auto uses the installed local Gemma model. Recorded works without a model server.",
     )
     args = parser.parse_args()
     from workspace_storage import default_encrypted_image, open_workspace
 
     if bool(args.device) != bool(args.managed_lab):
         parser.error("Use --managed-lab and --device together.")
-    if args.managed_lab and args.storage_password_stdin:
+    if (args.managed_lab or args.managed_profile) and args.storage_password_stdin:
         parser.error("Use --storage-password-stdin with an encrypted workspace.")
 
     # Upgrades may have a plaintext workspace in this checkout. Keep it discoverable.
@@ -225,14 +423,24 @@ if __name__ == "__main__":
         )
 
     try:
-        if args.managed_lab:
+        if args.demo and args.managed_profile:
+            raise ValueError("Use a separate demo workspace for fictional sources.")
+        if args.managed_profile:
+            from managed_workspace import open_managed_workspace
+
+            location = open_managed_workspace(args.managed_profile)
+        elif args.managed_lab:
             from managed_devices import open_device
 
             location = open_device(args.managed_lab, args.device)
         else:
             location = open_workspace(
                 plaintext_path=args.data,
-                encrypted_image=args.encrypted_image,
+                encrypted_image=(
+                    default_encrypted_image().with_name("Demo.sparsebundle")
+                    if args.demo and not args.encrypted_image and not args.data
+                    else args.encrypted_image
+                ),
                 password_stdin=args.storage_password_stdin,
             )
         with location as workspace:
@@ -242,6 +450,8 @@ if __name__ == "__main__":
                 args.writer,
                 workspace.description,
                 workspace.should_close,
+                mode="demo" if args.demo or args.managed_lab else "workspace",
+                managed_policy=getattr(workspace, "policy", None),
             )
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(1, f"Fieldwork could not open the workspace. {exc}\n")

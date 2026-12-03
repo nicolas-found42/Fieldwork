@@ -29,7 +29,10 @@ class Workspace:
 
 
 def default_encrypted_image():
-    return Path.home() / "Library/Application Support/Fieldwork/Workspace.sparsebundle"
+    return (
+        Path.home()
+        / "Library/Application Support/Fieldwork/Sales workspace.sparsebundle"
+    )
 
 
 def _disk(command, *args, password=None):
@@ -91,14 +94,23 @@ def _create_image(image, private, password):
         staged.rename(image)
 
 
-def _password(image, password_stdin):
+def _keychain_account(image, managed_account=None):
+    digest = hashlib.sha256(os.fsencode(image)).hexdigest().encode("ascii")
+    return (
+        digest
+        if managed_account is None
+        else b"managed:" + managed_account + b":" + digest
+    )
+
+
+def _password(image, password_stdin, managed_account=None):
     if password_stdin:
         password = sys.stdin.buffer.readline(513).removesuffix(b"\n")
         if not password or len(password) > 512 or b"\0" in password:
             raise StorageError("Provide one workspace passphrase on standard input.")
         return password
 
-    account = hashlib.sha256(os.fsencode(image)).hexdigest().encode("ascii")
+    account = _keychain_account(image, managed_account)
     try:
         keychain = WorkspaceKeychain()
         password = keychain.get(account)
@@ -198,26 +210,7 @@ def _mounted_workspace(image, mount, password):
 
 
 @contextmanager
-def open_workspace(*, plaintext_path=None, encrypted_image=None, password_stdin=False):
-    """Open exactly one storage mode and keep its mount alive for the server lifetime."""
-    if plaintext_path is not None:
-        if encrypted_image is not None or password_stdin:
-            raise StorageError(
-                "Choose either a plaintext folder or an encrypted image."
-            )
-        root = Path(plaintext_path).expanduser().resolve()
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        yield Workspace(
-            root,
-            {
-                "kind": "plaintext",
-                "label": "Local workspace",
-                "description": "Fieldwork stores this vault and index as regular local files.",
-                "encrypted": False,
-            },
-        )
-        return
-
+def _locked_volume(encrypted_image):
     if sys.platform != "darwin":
         raise StorageError(
             "Encrypted workspace images require macOS. Select a local folder with --data."
@@ -250,11 +243,59 @@ def open_workspace(*, plaintext_path=None, encrypted_image=None, password_stdin=
             ) from None
         mount = private / "mounted"
         _prepare_mount(image, mount)
+        yield image, private, mount
+
+
+@contextmanager
+def open_workspace(
+    *,
+    plaintext_path=None,
+    encrypted_image=None,
+    password_stdin=False,
+    managed_account=None,
+):
+    """Open exactly one storage mode and keep its mount alive for the server lifetime."""
+    if plaintext_path is not None:
+        if encrypted_image is not None or password_stdin or managed_account is not None:
+            raise StorageError(
+                "Choose either a plaintext folder or an encrypted image."
+            )
+        root = Path(plaintext_path).expanduser().resolve()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        yield Workspace(
+            root,
+            {
+                "kind": "plaintext",
+                "label": "Local workspace",
+                "description": "Fieldwork stores this vault and index as regular local files.",
+                "encrypted": False,
+            },
+        )
+        return
+
+    if managed_account is not None and (password_stdin or encrypted_image is None):
+        raise StorageError(
+            "A managed workspace requires its own Keychain-backed image."
+        )
+    with _locked_volume(encrypted_image) as (image, private, mount):
         if image.exists() and not _disk_info("isencrypted", image).get("encrypted"):
             raise StorageError("The selected workspace image is not encrypted.")
-        password = _password(image, password_stdin)
+        password = _password(image, password_stdin, managed_account)
         if not image.exists():
             _create_image(image, private, password)
         with _mounted_workspace(image, mount, password) as workspace:
             del password
             yield workspace
+
+
+def revoke_managed_workspace(encrypted_image, managed_account):
+    """Detach any stale mount before destroying the managed workspace key."""
+    if not managed_account or encrypted_image is None:
+        raise StorageError(
+            "A managed enrollment is required to revoke a workspace key."
+        )
+    with _locked_volume(encrypted_image) as (image, _, _):
+        try:
+            WorkspaceKeychain().delete(_keychain_account(image, managed_account))
+        except (KeychainError, OSError) as exc:
+            raise StorageError(str(exc)) from None

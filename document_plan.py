@@ -1,0 +1,317 @@
+"""Allocate grounded statements across an output before rendering its sections."""
+
+import re
+
+PLANNED_KINDS = {"deck", "white_paper", "messaging", "crm_note"}
+ROLE_SIGNALS = {
+    "audience": r"\b(?:audience|intended (?:readers?|for)|written for|designed for|buyers?|decision.makers?|primary users?|users? (?:include|are)|speak to|message (?:targets|is for))\b",
+    "opportunity": r"\b(?:objective|goal|opportunity|decision|proposal|purpose|problem|reason|aims? to|evaluation)\b",
+    "workflow": r"\b(?:baseline|current(?:ly)?|today|existing|manual(?:ly)?|as.is|usual(?:ly)?|each shift|every day|routine|already (?:in|use|handle)|now (?:use|handle))\b",
+    "problem": r"\b(?:problems?|difficult\w*|errors?|wrong|mismatch\w*|bottlenecks?|slow\w*|delays?|gaps?|duplicat\w*|los(?:e|es|ing|t)|loss(?:es)?|miss(?:es|ed|ing)?|misplac\w*|fail(?:s|ed|ing)?|omit(?:s|ted|ting)?|skips?|skip(?:ped|ping)|drop(?:s|ped|ping)?|inconsistent|rework|wait\w*|friction)\b",
+    "approach": r"\b(?:scope|pilot|trial|test|demonstration|procedure|proposed|approach|controlled|prototype|exercise|practice|selected|limited|excludes?)\b",
+    "positioning": r"\b(?:position(?:ing)?|value proposition|designed to|purpose|helps?|benefit|offer\w*|intended to)\b",
+    "proof": r"\b(?:observed|demonstrated|tested|shows?|records?|tracks?|labels?|checks?|routes?|flags?|reports?|rejects?|prevents?|filters?|allows?|captures?|identifies|displays?|lists?|can|verified|measured|passes?|follows?|preserves?|supports?|retains?|requires?)\b",
+    "safeguard": r"\b(?:safeguards?|guardrails?|controls?|reviews?|inspect\w*|constraints?|approval|limits?|segregat\w*|verifi\w*|requires?|retains?|keeps?|stays?|remain\w*|sign.off|cannot|only)\b",
+    "objection": r"\b(?:objections?|concerns?|worried|question|hesitat\w*|risk|what happens|what if)\b",
+    "evaluation": r"\b(?:baseline|metrics?|measurements?|measured|criteria|test results?|targets?|comparison|compare|evidence|evaluat\w*)\b",
+    "evidence collection": r"\b(?:will|would|should|can|agreed to|plan(?:s)? to) (?:record|measure|track|count|sample|verify|log|compare|observe)\b|^(?:record|measure|track|count|sample|verify|log|compare|observe)\b",
+    "comparison design": r"\b(?:before and after|against the baseline|compared? (?:with|against|before)|proposed comparison|control group|comparison uses)\b",
+    "evaluation status": r"\b(?:no (?:results|findings|measurements) (?:are|were|have been)|(?:has|have|had) not (?:yet )?(?:generated|reported|produced|shown|yielded|collected) (?:any )?(?:results|findings|outcomes|measurements)|(?:results|findings|outcomes|measurements) (?:are|remain) (?:pending|unavailable|unreported))\b",
+    "commercial readiness": r"\b(?:commercial rollout|approved quote|pre.sales|discovery stage|in discovery|rollout has not)\b",
+    "status": r"\b(?:stage|pipeline|qualification|discovery|evaluation|negotiation|deal status|opportunity status)\b",
+    "owner": r"\b(?:owns?|owned|owner|responsible|contact|leads?|assigned|sponsor|account manager)\b",
+    "decision": r"\b(?:approved|approval|decided|decision|confirmed|declined|accepted|agreed|confirmed)\b",
+    "next": r"\b(?:next|pending|awaiting|waiting|follow.up|still|unresolved|need to|to be confirmed|not yet|(?:will|shall) (?:send|share|confirm|review|arrange|collect|check|schedule|decide|choose|approve|assess))\b",
+}
+ROLE_SIGNALS = {
+    role: re.compile(pattern, re.IGNORECASE) for role, pattern in ROLE_SIGNALS.items()
+}
+SECTION_ROLES = {
+    "Audience": ("audience", "owner"),
+    "Positioning": ("positioning", "opportunity", "approach"),
+    "Proof points": ("proof", "safeguard", "evaluation"),
+    "Objection response": ("safeguard", "proof", "objection"),
+    "Opportunity": ("opportunity", "audience", "decision"),
+    "Current workflow": ("workflow", "problem"),
+    "Proposed approach": ("approach", "safeguard", "proof"),
+    "Evidence to collect": ("evidence collection", "evaluation", "proof"),
+    "Summary": ("opportunity", "decision", "positioning"),
+    "Problem": ("problem", "workflow"),
+    "Approach": ("approach", "safeguard", "proof"),
+    "Evaluation": ("evaluation", "proof"),
+    "Account update": ("status", "decision", "owner"),
+    "Next step": ("next", "owner", "decision"),
+    "Next steps": ("next", "owner", "decision"),
+}
+ASK = re.compile(
+    r"\b(?:asked|question is|question about|question came up|wants to know)\b",
+    re.IGNORECASE,
+)
+EDITORIAL_LEAD = re.compile(
+    r"^(?:describe|show|explain|highlight|put|label|mention)\b", re.IGNORECASE
+)
+PRESENTER_CUE = re.compile(
+    r"^(?:open by|show|explain|walk through|point out|demonstrate|use the example)\b",
+    re.IGNORECASE,
+)
+PROCEDURE_LEAD = re.compile(
+    r"^(?:scan|compare|flag|check|test|add|record|count|run|use|demonstrate|verify|walk through)\b",
+    re.IGNORECASE,
+)
+OBJECTION_SAFEGUARD = re.compile(
+    r"\b(?:keep|keeps|retain|continues?|remains?|stays?)\b[^.?!]{0,72}\b(?:in place|unchanged|in effect|sign.off|approval|review|control)|"
+    r"\b(?:does not|will not|won['’]t) (?:replace|remove|skip|change)\b",
+    re.IGNORECASE,
+)
+TOPIC = re.compile(r"\b[^\W\d_]{4,}\b", re.UNICODE)
+
+
+def roles(statement):
+    return {name for name, pattern in ROLE_SIGNALS.items() if pattern.search(statement)}
+
+
+def rank(heading, row):
+    matches = set(row["roles"])
+    base = max(
+        (n for n, role in zip((9, 6, 3), SECTION_ROLES[heading]) if role in matches),
+        default=0,
+    )
+    question = row["question"]
+    if (
+        heading
+        in (
+            "Audience",
+            "Positioning",
+            "Proof points",
+            "Current workflow",
+            "Proposed approach",
+            "Approach",
+            "Evaluation",
+            "Evidence to collect",
+        )
+        and question
+    ):
+        return -1
+    if heading == "Objection response" and question:
+        return 1
+    if heading == "Objection response" and OBJECTION_SAFEGUARD.search(row["text"]):
+        return 13
+    if heading == "Proof points" and base and "audience" in matches:
+        return 0
+    if heading in ("Current workflow", "Problem") and (
+        EDITORIAL_LEAD.match(row["text"])
+        or PROCEDURE_LEAD.match(row["text"])
+        or "approach" in matches
+        and not ({"workflow", "problem"} & matches)
+    ):
+        return 0
+    if heading in ("Approach", "Proposed approach") and row["is_scope_limit"]:
+        return 8
+    if (
+        heading in ("Approach", "Proposed approach")
+        and PRESENTER_CUE.match(row["text"])
+        and not PROCEDURE_LEAD.match(row["text"])
+    ):
+        return 0
+    if (
+        heading in ("Approach", "Proposed approach")
+        and PROCEDURE_LEAD.match(row["text"])
+        and "evidence collection" not in matches
+    ):
+        return 10
+    if (
+        heading in ("Approach", "Proposed approach")
+        and "next" in matches
+        and "approach" not in matches
+    ):
+        return 0
+    if heading == "Current workflow" and "problem" in matches:
+        return 12
+    if heading == "Evaluation":
+        if "comparison design" in matches:
+            return 13
+        if "evidence collection" in matches:
+            return 12
+        if "evaluation status" in matches:
+            return 11
+    if (
+        heading == "Summary"
+        and {"evaluation status", "evidence collection", "comparison design"} & matches
+    ):
+        return -1
+    if heading == "Opportunity" and "commercial readiness" in matches:
+        return max(base, 6)
+    if heading == "Audience" and "audience" in matches:
+        return 12
+    if heading == "Next step" and question:
+        return base + 6
+    return base
+
+
+def speaker_rank(heading, row):
+    matches = set(row["roles"])
+    score = rank(heading, row)
+    if (
+        heading == "Current workflow"
+        and {"problem", "workflow"} & matches
+        and PRESENTER_CUE.match(row["text"])
+    ):
+        return 12
+    if (
+        heading == "Proposed approach"
+        and {"approach", "proof"} & matches
+        and "problem" not in matches
+        and PRESENTER_CUE.match(row["text"])
+    ):
+        return 13
+    if heading == "Opportunity" and "commercial readiness" in matches:
+        return 10
+    return score
+
+
+def describe(statement):
+    return roles(statement), bool(
+        ASK.search(statement) or statement.rstrip('”"').endswith("?")
+    )
+
+
+def allocations(kind, headings, statements, selected, requirements, proof_count):
+    """Keep requirements, then distribute distinct support across multiple headings."""
+    table = {row["id"]: row for row in statements}
+    required = {heading: [] for heading in headings}
+    for requirement in requirements:
+        if requirement["heading"] in required:
+            match = next(
+                (
+                    row["id"]
+                    for row in statements
+                    if (row["source_id"], row["text"])
+                    == (requirement["source_id"], requirement["text"])
+                ),
+                None,
+            )
+            if match is not None:
+                required[requirement["heading"]].append(match)
+    used = set()
+    result = {heading: {"statements": []} for heading in headings}
+
+    def take(heading, identity):
+        if identity not in used:
+            used.add(identity)
+            result[heading]["statements"].append(identity)
+
+    for heading, identities in required.items():
+        for identity in identities:
+            take(heading, identity)
+    ranks = {
+        heading: {
+            identity: 0
+            if heading == "Next steps"
+            and "Evidence to collect" in headings
+            and "evidence collection" in row["roles"]
+            else rank(heading, row)
+            for identity, row in table.items()
+        }
+        for heading in headings
+    }
+    strict = {
+        "Audience",
+        "Objection response",
+        "Proof points",
+        "Next steps",
+        "Current workflow",
+        "Evidence to collect",
+    }
+    ordered = sorted(
+        headings,
+        key=lambda heading: (
+            heading != "Objection response",
+            not (
+                heading == "Current workflow"
+                and any(score >= 12 for score in ranks[heading].values())
+            ),
+            sum(score >= 6 for score in ranks[heading].values()) == 0,
+            sum(score >= 6 for score in ranks[heading].values()),
+            headings.index(heading),
+        ),
+    )
+    for heading in ordered:
+        weights = ranks[heading]
+        minimum = proof_count if heading == "Proof points" else 1
+        target = max(
+            minimum,
+            2 if heading in ("Proposed approach", "Approach", "Account update") else 1,
+        )
+        if heading in ("Approach", "Proposed approach"):
+            target = min(6, max(target, len(required[heading]) + 1))
+        elif kind == "white_paper" and heading == "Evaluation":
+            target = max(target, min(3, 2 + len(required[heading])))
+        elif heading == "Objection response" and required[heading]:
+            target = min(3, len(required[heading]) + 1)
+        desired = selected.get(heading, {}).get("statements", [])
+        available = [
+            identity
+            for identity, score in weights.items()
+            if identity not in used and score >= 0
+        ]
+        available.sort(
+            key=lambda identity: (-weights[identity], identity not in desired, identity)
+        )
+        qualified = [identity for identity in available if weights[identity] >= 3]
+        if heading == "Objection response":
+            concerns = [
+                row for row in statements if row["question"] and rank(heading, row) == 1
+            ]
+            terms = {
+                word
+                for concern in concerns
+                for word in TOPIC.findall(concern["text"].casefold())
+            }
+            qualified.sort(
+                key=lambda identity: (
+                    not bool(OBJECTION_SAFEGUARD.search(table[identity]["text"])),
+                    -len(
+                        terms & set(TOPIC.findall(table[identity]["text"].casefold()))
+                    ),
+                    -weights[identity],
+                    identity not in desired,
+                )
+            )
+        candidates = qualified or (
+            [] if heading in strict or required[heading] else available
+        )
+        for identity in candidates:
+            if len(result[heading]["statements"]) >= target:
+                break
+            take(heading, identity)
+    if kind == "deck":
+        for heading in headings:
+            lead = result[heading]["statements"]
+            scores = {
+                identity: speaker_rank(heading, row) for identity, row in table.items()
+            }
+            available = [
+                identity
+                for identity, score in scores.items()
+                if identity not in used and score >= 6
+            ]
+            preferred = selected.get(heading, {}).get("speaker_note")
+            note = (
+                min(
+                    available,
+                    key=lambda identity: (
+                        -scores[identity],
+                        identity != preferred,
+                        identity,
+                    ),
+                    default=0,
+                )
+                if lead
+                else 0
+            )
+            if not note and lead:
+                note = lead[0]
+            if note:
+                used.add(note)
+            result[heading]["speaker_note"] = note
+    return result
