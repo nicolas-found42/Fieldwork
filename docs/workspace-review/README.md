@@ -20,5 +20,7 @@ The installed personal workspace kept its nine saved account setups across a cle
 | Process recovery | [The same partially drafted deck in the review queue after a forced worker restart](29-resumed-sales-deck.jpg) |
 | Partner review | [Who supplies each draft and who can approve both language versions](30-partner-approval-and-attribution.jpg) |
 | Installed release | [Selected local Gemma and embeddings, encrypted storage, and draft-only email approval](31-installed-release-local-models.jpg) |
+| Purchasing decision | [Scheduling hold and partial approval in the review queue](32-decision-brief-purchasing-hold.jpg) · [The downloaded one-page Word brief](33-exported-decision-brief.jpg) |
+| Customer demonstration | [The problem and three steps in the review queue](34-offline-demonstration-steps.jpg) · [The downloaded PowerPoint slide](35-exported-walkthrough-slide.jpg) |
 
 The offline report includes the requests, failed cases, coverage audits, and edit measurements for each frozen model run. [Acceptance report](offline-acceptance.md) · [Replay archive](offline-evaluation.zip)
