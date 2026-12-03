@@ -523,7 +523,7 @@ DEFAULT_ROLES = {
     "editor": "extractive-v1",
 }
 WORKSPACE_DECISIONS = ("planner", "retriever", "critics", "verifier")
-VERIFICATION_CONTRACT = 6
+VERIFICATION_CONTRACT = 7
 TASK_REVIEW_INSTRUCTION = (
     "Compare the draft's task, owner and any stated due date with current_tasks. "
     "Those rows reflect cancellations and later deadline corrections. A null due_date "
@@ -3535,7 +3535,12 @@ class Harness:
         evidence = (
             {"current_tasks": current_task_rows(pack)}
             if task_contract
-            else {"evidence": [asdict(fact) for fact in evidence_from(pack)[:40]]}
+            else {
+                "evidence": [
+                    asdict(fact)
+                    for fact in evidence_from(pack, brief=kind == "brief")[:40]
+                ]
+            }
         )
         if kind == "email":
             evidence["unsigned_correspondence"] = self.unsigned_email_evidence(data)
@@ -3699,7 +3704,9 @@ class Harness:
             instruction = TASK_REVIEW_INSTRUCTION + instruction
             payload["current_tasks"] = current_task_rows(pack)
         else:
-            payload["evidence"] = [asdict(fact) for fact in evidence_from(pack)[:48]]
+            payload["evidence"] = [
+                asdict(fact) for fact in evidence_from(pack, brief=kind == "brief")[:48]
+            ]
         if verify_facts:
             if kind == "email":
                 payload["unsigned_correspondence"] = self.unsigned_email_evidence(data)

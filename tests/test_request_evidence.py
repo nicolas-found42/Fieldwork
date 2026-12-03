@@ -8,6 +8,42 @@ from outputs import task_items
 
 
 class RequestEvidenceTests(unittest.TestCase):
+    def test_brief_reviewers_receive_the_full_decision_prerequisites(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = {
+            "prompt": "Draft the internal decision brief on the practice trial.",
+            "body": "A later pilot requires both checks. [[policy]]",
+            "pack": [
+                {
+                    "id": "policy",
+                    "source": "Google Drive",
+                    "folder": "docs",
+                    "body": "Nora Ward: At the August 10 review, I may decide whether to approve "
+                    "a limited trial with actual orders, but only after I receive Sam's "
+                    "error log and Jo's written confirmation that the scanner screen hides "
+                    "delivery addresses.",
+                }
+            ],
+        }
+        with patch.object(harness, "decide", return_value={"findings": []}) as critics:
+            harness.workspace_critics("brief", data, None, 15, {})
+        with patch.object(harness, "decide", return_value={"issues": []}) as verifier:
+            harness.model_issues("verifier", "brief", data, 3, {})
+        payloads = [
+            call.args[2]
+            for call in critics.call_args_list
+            if "evidence" in call.args[2]
+        ]
+        self.assertEqual(len(payloads), 2)
+        for payload in [*payloads, verifier.call_args.args[2]]:
+            self.assertTrue(
+                any(
+                    fact["source_id"] == "policy"
+                    and "Sam's error log and Jo's written confirmation" in fact["text"]
+                    for fact in payload["evidence"]
+                )
+            )
+
     def test_email_verifier_receives_cited_unsigned_request_with_no_speaker(self):
         harness = Harness(writer_mode="auto", workspace=True)
         data = {
