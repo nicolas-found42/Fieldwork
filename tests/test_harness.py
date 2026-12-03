@@ -289,7 +289,11 @@ class HarnessTests(unittest.TestCase):
                 },
             ]
         }
-        verdict = {"verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)]}
+        verdict = {
+            "verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)],
+            "corrections": [],
+            "omissions": [],
+        }
         point_plan = {
             "points": [
                 {
@@ -401,6 +405,209 @@ class HarnessTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "friday"):
             checked_sentences(answer, index, 12, "Jules Park")
+
+    def test_followup_repairs_an_implicit_confirmation_with_actual_span_feedback(self):
+        from followup_writer import compose
+
+        body = "Alex: Do we have a third depot? Calvin: River House and Elk End are still options."
+        data = {"pack": [{"id": "call", "source": "Meeting transcripts", "body": body}]}
+        base = {"text": "Thanks for making time.", "paragraph": 1, "references": []}
+        drafts = [
+            {"sentences": [base, {"text": text, "paragraph": 2, "references": [1]}]}
+            for text in (
+                "Thanks for confirming River House as the third depot.",
+                "Could you confirm River House or Elk End as the third depot?",
+            )
+        ]
+        verdicts = [
+            {
+                "verdicts": [
+                    {"sentence": 1, "status": "insufficient"},
+                    {"sentence": 2, "status": status},
+                ],
+                "corrections": corrections,
+                "omissions": [],
+            }
+            for status, corrections in (
+                (
+                    "contradicted",
+                    [
+                        {
+                            "sentence": 2,
+                            "issue": "Calvin still needs to choose between the two depots.",
+                            "references": [1],
+                        }
+                    ],
+                ),
+                ("supported", []),
+            )
+        ]
+        seen = []
+
+        def call(instruction, state, timeout, tokens, schema):
+            seen.append(json.loads(json.dumps(state)))
+            return json.dumps(drafts.pop(0))
+
+        def verify(*args):
+            return json.dumps(verdicts.pop(0))
+
+        result = compose(
+            call,
+            "Calvin Bell",
+            self.harness.voice(data),
+            data,
+            "Follow up about the depot.",
+            20,
+            1800,
+            verification_call=verify,
+            plan_evidence=False,
+        )
+        self.assertIn("Could you confirm River House or Elk End", result)
+        self.assertNotIn("Thanks for confirming", result)
+        self.assertEqual(seen[1]["feedback"]["evidence"], [{"span": 1, "text": body}])
+
+    def test_followup_preserves_supported_draft_when_revision_cannot_fill_an_omission(
+        self,
+    ):
+        from followup_writer import compose
+
+        data = {
+            "pack": [
+                {
+                    "id": "call",
+                    "source": "Meeting transcripts",
+                    "body": "Alex: I'll send the log by Thursday. Jordan: I'll ask the shift leads.",
+                }
+            ]
+        }
+        base = {"text": "Thanks for making time.", "paragraph": 1, "references": []}
+        original = "I'll send the log by Thursday."
+        drafts = iter(
+            [
+                {"sentences": [base, {"text": text, "paragraph": 2, "references": [1]}]}
+                for text in (original, "I'll send the log by Friday.")
+            ]
+        )
+        feedback = {
+            "verdicts": [
+                {"sentence": number, "status": "supported"} for number in (1, 2)
+            ],
+            "corrections": [],
+            "omissions": [
+                {"issue": "Ask Jordan to confirm the shift leads.", "references": [1]}
+            ],
+        }
+        result = compose(
+            lambda *args: json.dumps(next(drafts)),
+            "Jordan Pike",
+            self.harness.voice(data),
+            data,
+            "Write a follow-up with an easy ask.",
+            20,
+            1800,
+            verification_call=lambda *args: json.dumps(feedback),
+            plan_evidence=False,
+        )
+        self.assertIn(original, result)
+        self.assertNotIn("Friday", result)
+        self.assertEqual(data["followup_review"]["omissions"], feedback["omissions"])
+
+    def test_followup_repairs_a_unique_date_reference_and_rejects_ambiguity(self):
+        from followup_writer import checked_sentences
+
+        answer = {
+            "sentences": [
+                {"text": "Thanks for making time.", "paragraph": 1, "references": []},
+                {
+                    "text": "I'll send the sample by Thursday.",
+                    "paragraph": 2,
+                    "references": [1],
+                },
+            ]
+        }
+        index = {
+            1: ("call", "Alex will send a sample."),
+            2: ("email", "Alex: I'll send the sample by Thursday."),
+        }
+        repairs = []
+        result = checked_sentences(answer, index, 20, repairs=repairs)
+        self.assertEqual(result[1]["text"], answer["sentences"][1]["text"])
+        self.assertEqual(result[1]["references"], [1, 2])
+        self.assertEqual(result[1]["source_ids"], ["call", "email"])
+        self.assertEqual(repairs, [{"sentence": 2, "span": 2, "matched": ["thursday"]}])
+        with self.assertRaisesRegex(ValueError, "outside unambiguous"):
+            checked_sentences(
+                answer, {**index, 3: ("email", "Jordan is out Thursday.")}, 20
+            )
+        with self.assertRaisesRegex(ValueError, "outside unambiguous"):
+            checked_sentences(answer, {1: index[1]}, 20)
+
+    def test_followup_verifier_still_blocks_wrong_owner_for_a_repaired_citation(self):
+        from followup_writer import compose
+
+        calls = []
+        data = {
+            "profile": {"org": "Elm Supply"},
+            "pack": [
+                {
+                    "id": "call",
+                    "org": "Elm Supply",
+                    "body": "Jordan will send the sample.\nJordan: I'll send it by Thursday.",
+                },
+                {
+                    "id": "other",
+                    "org": "Spruce Supply",
+                    "body": "Alex: I'll send the sample by Thursday.",
+                },
+            ],
+        }
+        candidate = {
+            "sentences": [
+                {"text": "Thanks for making time.", "paragraph": 1, "references": []},
+                {
+                    "text": "I'll send the sample by Thursday.",
+                    "paragraph": 2,
+                    "references": [1],
+                },
+            ]
+        }
+        review = {
+            "verdicts": [
+                {"sentence": 1, "status": "supported"},
+                {"sentence": 2, "status": "contradicted"},
+            ],
+            "corrections": [
+                {
+                    "sentence": 2,
+                    "issue": "Jordan is the owner, not Alex.",
+                    "references": [1, 2],
+                }
+            ],
+            "omissions": [],
+        }
+
+        def verify(_instruction, state, *_args):
+            self.assertEqual(state["sentences"][1]["references"], [1, 2])
+            self.assertEqual(
+                [source["source_id"] for source in state["source_records"]], ["call"]
+            )
+            calls.append(state)
+            return json.dumps(review)
+
+        with self.assertRaisesRegex(ValueError, "Jordan is the owner"):
+            compose(
+                lambda *args: json.dumps(candidate),
+                "Jordan Pike",
+                self.harness.voice(data),
+                data,
+                "Send a follow-up.",
+                20,
+                1800,
+                verification_call=verify,
+                plan_evidence=False,
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("followup_review", data)
 
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})

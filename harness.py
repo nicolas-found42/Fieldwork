@@ -825,7 +825,13 @@ class Harness:
                 )
                 data["followup_review"]["writer"] = followup_model
                 data["followup_review"]["verifier"] = verifier
-                data.pop("writer_warning", None)
+                omissions = data["followup_review"].get("omissions", ())
+                if omissions:
+                    data["writer_warning"] = " ".join(
+                        f"Still open: {item['issue']}" for item in omissions
+                    )
+                else:
+                    data.pop("writer_warning", None)
             except (OSError, ValueError, TypeError) as exc:
                 data.setdefault("trace", []).append(
                     {"stage": f"{role} fallback", "model": model, "detail": str(exc)}
