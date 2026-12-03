@@ -10,6 +10,7 @@ from followup_writer import (
     NUMBER_WORDS,
     critical_values,
     eligible_pack,
+    email_style_issues,
     sentence_fragments,
     signoff,
     words,
@@ -23,7 +24,6 @@ from judgments import (
     FollowupLine,
     normalize_claim,
     sender_turn,
-    style_issues,
     transcript_text,
 )
 
@@ -938,7 +938,7 @@ def candidate_lines(pack, contact, voice, request, *, organization=""):
             if (
                 normalized in seen
                 or re.search(r"[\[\]<>@]", text)
-                or style_issues(text, set(), voice)
+                or email_style_issues(text, set(), voice)
             ):
                 continue
             seen.add(normalized)

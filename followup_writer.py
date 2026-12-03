@@ -12,6 +12,7 @@ from judgments import (
     SUSPECT_INPUT,
     TURN_LABEL,
     key,
+    style_issues,
     transcript_text,
 )
 from vault_sources import sharing_restricted
@@ -168,6 +169,9 @@ PLACE_END = re.compile(
 )
 PLACE_FILLER = frozenset(
     {"a", "an", "the", "at", "on", "of", "in", "our", "your", "their", "by"}
+)
+QUALIFIER_COMMA = re.compile(
+    r",(?=\s+(?:including|excluding|except for|but not)\b)", re.IGNORECASE
 )
 ABBREVIATION = re.compile(
     r"\b(?:[A-Za-z]|a\.m|p\.m|Mr|Ms|Mrs|Dr|No|vs|Inc|Ltd|e\.g|i\.e)\.$",
@@ -1186,6 +1190,11 @@ def text_only(text, contact, references):
     elif text and not text.endswith((".", "?", "!")):
         text += "."
     return text
+
+
+def email_style_issues(body, headings, voice):
+    """Treat a comma that introduces an inclusion or exclusion as a clause boundary."""
+    return style_issues(QUALIFIER_COMMA.sub(";", body), headings, voice)
 
 
 def plain_evidence_markup(text, index, *, point_id=None, references=()):

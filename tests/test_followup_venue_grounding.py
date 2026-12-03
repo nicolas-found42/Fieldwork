@@ -2,6 +2,7 @@ import unittest
 
 import followup_edit
 import followup_writer as writer
+from harness import Harness
 from judgments import key
 
 
@@ -112,6 +113,70 @@ class VenueGroundingTests(unittest.TestCase):
                 "sources": ["activity", "arrival"],
             }
             self.assertEqual(writer.verified_sources(data, "Nia", body), expected)
+
+    def test_email_qualifiers_do_not_hide_real_punctuation_failures(self):
+        voice = {"max_sentence_words": 30}
+        for sentence in (
+            "The session covers the diagnostic check, excluding camera access and hot work.",
+            "Bring the intake sheet, including the date and location.",
+            "The tour follows the original plan, except for the garden and mezzanine.",
+            "The trial applies to first shift, but not weekends or holidays.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(writer.email_style_issues(sentence, set(), voice), [])
+        for sentence in (
+            "The session excludes camera access, field rewiring and hot work.",
+            "The session covers the diagnostic check, excluding camera access, field rewiring and hot work.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertTrue(
+                    any(
+                        "Oxford comma" in issue
+                        for issue in writer.email_style_issues(sentence, set(), voice)
+                    )
+                )
+
+    def test_adoption_preserves_supported_details_but_still_blocks_unowned_commitments(
+        self,
+    ):
+        pack = [
+            *self.pack,
+            {
+                "id": "scope",
+                "source": "Notion",
+                "title": "Workshop scope",
+                "body": "The ceramics instruction covers a short shaping session. Camera access and hot work are excluded.",
+            },
+        ]
+        data = {
+            "pack": pack,
+            "profile": {"person": "Nia", "org": "Fallow Makers"},
+            "voice_profile": {"signature": ""},
+        }
+        harness = Harness(workspace=True, writer_mode="recorded")
+
+        def offer(sentence, cite):
+            body = f"Hi Nia,\n\n{sentence} [[{pack[cite - 1]['id']}]]\n\nThanks"
+            data["followup_review"] = {
+                "body_key": key(body),
+                "evidence_key": writer.evidence_key(data, "Nia"),
+                "sources": [pack[cite - 1]["id"]],
+                "sentences": [{"text": sentence, "references": [cite]}],
+            }
+            return body
+
+        sentence = "The ceramics instruction covers a short shaping session, excluding camera access and hot work."
+        self.assertTrue(
+            harness.accept_model_copy(
+                "fallow-makers", "email", data, offer(sentence, 3)
+            )
+        )
+        sentence = "We will use the Harbour Road north lobby to enter."
+        self.assertFalse(
+            harness.accept_model_copy(
+                "fallow-makers", "email", data, offer(sentence, 2)
+            )
+        )
 
 
 if __name__ == "__main__":

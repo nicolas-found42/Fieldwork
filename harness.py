@@ -3338,7 +3338,9 @@ class Harness:
                     for line in visible.splitlines()
                     for sentence in followup_writer.sentence_fragments(line.strip())
                 ]
-                problems = style_issues("\n".join(sentences), set(), voice)
+                problems = followup_writer.email_style_issues(
+                    "\n".join(sentences), set(), voice
+                )
                 issues = (
                     problems
                     if self.workspace
@@ -3361,7 +3363,11 @@ class Harness:
                 narrative_prose.cited_line(line)[0] for line in body.splitlines()
             )
             return style_issues(plain, headings, voice), support
-        style = style_issues(body, headings, voice)
+        style = (
+            followup_writer.email_style_issues(body, headings, voice)
+            if kind == "email"
+            else style_issues(body, headings, voice)
+        )
         pack = self.customer_evidence(kind, data)
         contact = contact_name(account, data)
         candidates = (
