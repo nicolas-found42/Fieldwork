@@ -1075,6 +1075,7 @@ def sentence_fragments(text):
 
 def text_only(text, contact, references):
     text = text.strip().replace("—", ", ")
+    text = re.sub(r"\b([ap]\.m\.)\.(?=\s|$)", r"\1", text, flags=re.IGNORECASE)
     text = re.sub(r"^[-*]\s+|[ \t]+(?=,)", "", text)
     text = re.sub(r"\s+", " ", text)
     if re.match(r"^(?:Thanks|Thank you|Good speaking)\b", text):

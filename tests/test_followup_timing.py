@@ -13,6 +13,7 @@ from followup_writer import (
     promoted_timing,
     requested_open_items,
     source_records,
+    text_only,
 )
 
 REQUEST = "Recap the dispatch pilot and mention the open question about timing of the audit packet. Ask who should review it."
@@ -30,6 +31,14 @@ SOURCE = {
 
 
 class FollowupTimingTests(unittest.TestCase):
+    def test_time_abbreviation_has_one_terminal_period(self):
+        self.assertEqual(
+            text_only("We start at 7 p.m..", "", [1]), "We start at 7 p.m."
+        )
+        self.assertEqual(
+            text_only("We start at 9 a.m. sharp.", "", [1]), "We start at 9 a.m. sharp."
+        )
+
     def test_confirmed_mail_daypart_supplements_good_copy_before_fresh_review(self):
         pack = [
             {
