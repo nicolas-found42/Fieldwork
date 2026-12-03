@@ -1,0 +1,42 @@
+{
+  "larkspur": {
+    "org": "Larkspur Energy",
+    "person": "Mira Vale",
+    "email": "mira@larkspur.example",
+    "topic": "Pilot scorecard",
+    "deal": "Field operations pilot",
+    "crm": "Mira Vale leads field operations at Larkspur Energy. The team is evaluating a pilot scorecard for one maintenance crew. No budget has been approved.",
+    "thread": "Could you follow up on our pilot scorecard discussion? I want the crew leads to see the first version.",
+    "meeting": "Mira: Let's start with one maintenance crew. We agreed to track response time. Please send a sample scorecard. I will collect feedback from the crew leads.",
+    "change": "Mira: The crew leads want to pause the scorecard. Please send a workshop agenda instead. I will gather questions before we meet.",
+    "update": "The crew leads have paused the pilot scorecard. Could you send a workshop agenda instead?",
+    "facts": [
+      ["We agreed to track response time for one maintenance crew.", "You asked for a sample scorecard.", "Could you share the crew leads’ feedback?"],
+      ["The pilot scorecard is on hold.", "You asked for a workshop agenda.", "Could you share the questions you gather before we meet?"]
+    ],
+    "brief": [
+      ["The field operations team is evaluating a pilot scorecard for one maintenance crew.", "The team agreed to track response time. Mira requested a sample scorecard.", "Mira will collect feedback from the crew leads."],
+      ["The crew leads have paused the pilot scorecard.", "Mira requested a workshop agenda.", "Mira will gather questions before the meeting."]
+    ]
+  },
+  "fenwick": {
+    "org": "Fenwick Supply",
+    "person": "Jules Park",
+    "email": "jules@fenwick.example",
+    "topic": "Inventory handoff",
+    "deal": "Warehouse trial",
+    "crm": "Jules Park runs warehouse systems for Fenwick Supply. The opportunity is an inventory handoff trial. Commercial terms remain open.",
+    "thread": "Please recap our inventory handoff discussion for the warehouse team. The night shift needs a clear checklist.",
+    "meeting": "Jules: Let's try the inventory handoff checklist on the night shift. Please send a sample. I will ask the shift lead to review it.",
+    "change": "Jules: The night shift is unavailable. Let's test the handoff checklist with the day shift instead. I will ask the day shift lead to review it.",
+    "update": "The day shift will test the inventory handoff checklist in place of the night shift. Please update the recap.",
+    "facts": [
+      ["We discussed testing the inventory handoff checklist on the night shift.", "You asked for a sample checklist.", "Could you share the shift lead’s feedback?"],
+      ["The day shift will test the inventory handoff checklist.", "You asked for an updated recap.", "Could you share the day shift lead’s feedback?"]
+    ],
+    "brief": [
+      ["Fenwick is planning an inventory handoff trial.", "The night shift needs a sample checklist.", "Jules will ask the shift lead to review it."],
+      ["Fenwick is planning an inventory handoff trial.", "The day shift will test the checklist in place of the night shift.", "Jules will ask the day shift lead to review it."]
+    ]
+  }
+}
