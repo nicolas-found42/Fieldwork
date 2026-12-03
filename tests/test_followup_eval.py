@@ -13,6 +13,7 @@ from evaluation import email_edit_count, word_edits
 from followup_eval import (
     fingerprint,
     generate,
+    load_audit,
     load_cases,
     load_edits,
     only_model_socket,
@@ -92,9 +93,27 @@ class WordEdits(unittest.TestCase):
         result = reader_summary(outcomes, 2)
         self.assertEqual(result["under_20_percent"], 1)
         self.assertFalse(result["passed"])
+        self.assertEqual(result["status"], "fail")
         self.assertFalse(
             reader_summary([{"decision": "reject", "edit": None}], 1)["passed"]
         )
+
+    def test_partial_editing_is_unmeasured_unless_approval_is_already_impossible(self):
+        draft = "one two three four five"
+        perfect = {**word_edits(draft, draft), "rate": 0.0}
+        pending = {"decision": "missing", "edit": None}
+        started = [{"decision": "accept", "edit": perfect}, *[pending] * 4]
+        self.assertEqual(reader_summary(started, 5)["status"], "unmeasured")
+
+        too_large = {
+            **word_edits(draft, "changed every single token entirely"),
+            "rate": 1.0,
+        }
+        impossible = [{"decision": "accept", "edit": too_large}, *[pending] * 4]
+        metric = reader_summary(impossible, 5)
+        self.assertEqual(metric["compared"], 1)
+        self.assertEqual(metric["expected"], 5)
+        self.assertEqual(metric["status"], "fail")
 
 
 class EvaluationFlow(unittest.TestCase):
@@ -114,6 +133,7 @@ class EvaluationFlow(unittest.TestCase):
             out=self.root / "blind.json",
             legacy=True,
             edits=[],
+            audit=None,
         )
         self.args.cases.write_text(json.dumps([CASE]), encoding="utf-8")
 
@@ -147,6 +167,8 @@ class EvaluationFlow(unittest.TestCase):
             self.assertEqual(score(self.args), 0)
         report = json.loads(self.args.out.read_bytes())
         self.assertEqual(report["gate"], "unmeasured")
+        self.assertEqual(report["editorial_status"], "unmeasured")
+        self.assertEqual(report["audit_status"], "unmeasured")
         self.assertIn("legacy_raw_sequence_difference", report["cases"][0])
 
         self.args.edits = [self.root / "edit.json"]
@@ -165,7 +187,10 @@ class EvaluationFlow(unittest.TestCase):
         self.args.out = self.root / "accepted.json"
         with redirect_stdout(io.StringIO()):
             self.assertEqual(score(self.args), 0)
-        self.assertEqual(json.loads(self.args.out.read_bytes())["gate"], "pass")
+        report = json.loads(self.args.out.read_bytes())
+        self.assertEqual(report["gate"], "unmeasured")
+        self.assertEqual(report["editorial_status"], "unmeasured")
+        self.assertTrue(report["independent_review"][0]["passed"])
 
         self.args.edits[0].write_text(
             json.dumps(
@@ -184,11 +209,135 @@ class EvaluationFlow(unittest.TestCase):
             self.assertEqual(score(self.args), 1)
         report = json.loads(self.args.out.read_bytes())
         self.assertEqual(report["gate"], "fail")
+        self.assertEqual(report["editorial_status"], "fail")
+        self.assertEqual(report["audit_status"], "unmeasured")
         self.assertEqual(report["independent_review"][0]["rejected"], 1)
 
         run["drafts"][0]["body"] += "Tampered draft."
         with self.assertRaisesRegex(ValueError, "altered"):
             validate_run(run, load_cases(self.args.cases))
+
+    def run_scores(self, tag):
+        self.args.out = self.root / f"{tag}.json"
+        with redirect_stdout(io.StringIO()):
+            code = score(self.args)
+        return code, json.loads(self.args.out.read_bytes())
+
+    def recorded_case(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(generate(self.args), 0)
+        run = json.loads(self.args.run.read_bytes())
+        draft = run["drafts"][0]
+        return run, draft
+
+    def write_audit(self, run, rows, **overrides):
+        self.args.audit = self.root / "audit.json"
+        self.args.audit.write_text(
+            json.dumps(
+                {
+                    "run_id": run["run_id"],
+                    "cohort_sha256": run["cohort_sha256"],
+                    "results": rows,
+                    **overrides,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_clean_audit_and_two_editors_are_both_required(self):
+        run, draft = self.recorded_case()
+        approved = [
+            {
+                "id": draft["reader_id"],
+                "decision": "accept",
+                "edited_body": draft["body"],
+            }
+        ]
+        self.args.edits = [self.root / "reader-A.json", self.root / "reader-B.json"]
+        for path in self.args.edits:
+            # Independent editors can agree exactly.
+            path.write_text(json.dumps(approved), encoding="utf-8")
+        code, report = self.run_scores("no-audit")
+        self.assertEqual((code, report["gate"]), (0, "unmeasured"))
+        self.assertEqual(
+            (report["editorial_status"], report["audit_status"]), ("pass", "unmeasured")
+        )
+        self.assertEqual(len(report["independent_review"]), 2)
+        self.assertEqual(
+            report["independent_review"][0]["sha256"], fingerprint(approved)
+        )
+
+        result = {
+            "reader_id": draft["reader_id"],
+            "missing_required": [],
+            "material_unsupported": [],
+        }
+        self.write_audit(run, [result])
+        code, report = self.run_scores("qualified")
+        self.assertEqual((code, report["gate"]), (0, "pass"))
+        self.assertEqual(
+            (report["editorial_status"], report["audit_status"]), ("pass", "pass")
+        )
+        self.assertEqual(report["cases"][0]["audit"], result)
+        self.assertEqual(report["factual_audit"]["audited"], report["expected"])
+        self.assertTrue(report["factual_audit"]["sha256"])
+
+        self.args.edits.pop()
+        code, report = self.run_scores("audit-and-one-editor")
+        self.assertEqual((code, report["gate"]), (0, "unmeasured"))
+        self.assertEqual(
+            (report["editorial_status"], report["audit_status"]), ("unmeasured", "pass")
+        )
+
+    def test_absent_audit_rows_are_unmeasured_and_each_finding_fails(self):
+        run, draft = self.recorded_case()
+        result = {
+            "reader_id": draft["reader_id"],
+            "missing_required": [],
+            "material_unsupported": [],
+        }
+        self.write_audit(run, [])
+        code, report = self.run_scores("incomplete-audit")
+        self.assertEqual((code, report["gate"]), (0, "unmeasured"))
+        self.assertEqual(report["factual_audit"]["audited"], 0)
+        self.assertEqual(report["factual_audit"]["unaudited"], 1)
+        self.assertIsNone(report["cases"][0]["audit"])
+        for name in ("missing_required", "material_unsupported"):
+            with self.subTest(name=name):
+                self.write_audit(run, [{**result, name: ["Pilot scope is wrong."]}])
+                code, report = self.run_scores(name)
+                self.assertEqual((code, report["gate"]), (1, "fail"))
+                self.assertEqual(
+                    (report["editorial_status"], report["audit_status"]),
+                    ("unmeasured", "fail"),
+                )
+                self.assertEqual(report["factual_audit"][f"cases_with_{name}"], 1)
+
+    def test_audit_requires_exact_bindings_and_typed_explicit_rows(self):
+        run, draft = self.recorded_case()
+        result = {
+            "reader_id": draft["reader_id"],
+            "missing_required": [],
+            "material_unsupported": [],
+        }
+        expected = {draft["reader_id"]}
+        for rows, overrides, error in (
+            ([result], {"run_id": "another-run"}, "different run or cohort"),
+            ([result], {"cohort_sha256": "another-cohort"}, "different run or cohort"),
+            ([{**result, "reader_id": "different-draft"}], {}, "unknown or duplicate"),
+            ([result, result], {}, "unknown or duplicate"),
+            ([{**result, "missing_required": [" "]}], {}, "array of findings"),
+            ([{**result, "material_unsupported": "no"}], {}, "array of findings"),
+            ([{"reader_id": draft["reader_id"]}], {}, "both findings arrays"),
+            ([{**result, "exclude": True}], {}, "both findings arrays"),
+            ({"reader_id": result}, {}, "array of objects"),
+        ):
+            with (
+                self.subTest(rows=rows, overrides=overrides),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                self.write_audit(run, rows, **overrides)
+                load_audit(self.args.audit, run, expected)
 
     def test_rejects_unknown_ids_and_post_generation_reference_change(self):
         filename = self.root / "reader.json"

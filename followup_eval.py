@@ -44,6 +44,7 @@ METRIC_VERSION = 1
 OLLAMA = ("127.0.0.1", 11434)
 THRESHOLD = 0.20
 INDIVIDUAL_PASS_RATE = 0.80
+REQUIRED_EDITORS = 2
 
 
 def canonical(value):
@@ -492,6 +493,74 @@ def load_edits(path, expected):
     return {"sha256": fingerprint(entries), "edits": results}
 
 
+def load_audit(path, run, expected):
+    audit = load_json(path)
+    if not isinstance(audit, dict) or set(audit) != {
+        "run_id",
+        "cohort_sha256",
+        "results",
+    }:
+        raise ValueError(
+            "The factual audit must contain run_id, cohort_sha256, and results."
+        )
+    if (
+        audit["run_id"] != run["run_id"]
+        or audit["cohort_sha256"] != run["cohort_sha256"]
+    ):
+        raise ValueError("The factual audit belongs to a different run or cohort.")
+    entries = audit["results"]
+    if not isinstance(entries, list) or any(
+        not isinstance(row, dict) for row in entries
+    ):
+        raise ValueError("Factual audit results must be a JSON array of objects.")
+    results = {}
+    for row in entries:
+        if set(row) != {"reader_id", "missing_required", "material_unsupported"}:
+            raise ValueError(
+                "Each factual audit result needs reader_id and both findings arrays."
+            )
+        identity = row["reader_id"]
+        if (
+            not isinstance(identity, str)
+            or identity not in expected
+            or identity in results
+        ):
+            raise ValueError(
+                "The factual audit contains an unknown or duplicate opaque draft ID."
+            )
+        for field in ("missing_required", "material_unsupported"):
+            values = row[field]
+            if not isinstance(values, list) or any(
+                not nonempty(item) for item in values
+            ):
+                raise ValueError(f"{identity}: {field} must be an array of findings.")
+        results[identity] = row
+    return {"sha256": fingerprint(audit), "results": results}
+
+
+def audit_summary(audit, total):
+    results = audit["results"].values() if audit else ()
+    audited = len(results)
+    missing = sum(bool(row["missing_required"]) for row in results)
+    unsupported = sum(bool(row["material_unsupported"]) for row in results)
+    status = (
+        "fail"
+        if missing or unsupported
+        else "pass"
+        if audited == total
+        else "unmeasured"
+    )
+    return {
+        "sha256": audit["sha256"] if audit else None,
+        "status": status,
+        "audited": audited,
+        "expected": total,
+        "unaudited": total - audited,
+        "cases_with_missing_required": missing,
+        "cases_with_material_unsupported": unsupported,
+    }
+
+
 def meaningful(draft):
     return (
         draft["stage"] == "ready"
@@ -565,19 +634,51 @@ def reader_summary(outcomes, total):
     metrics = summarize([row["edit"] for row in outcomes], total)
     accepted = sum(row["decision"] == "accept" for row in outcomes)
     rejected = sum(row["decision"] == "reject" for row in outcomes)
+    unrated = total - accepted - rejected
+    passed = (
+        accepted == total
+        and metrics["compared"] == total
+        and metrics["micro_rate"] < THRESHOLD
+        and metrics["macro_rate"] < THRESHOLD
+        and metrics["under_20_percent_share"] >= INDIVIDUAL_PASS_RATE
+    )
+    # Missing evaluations cannot undo an explicit rejection or move a score
+    # over a threshold that even perfect remaining edits could not reach.
+    possible_light = (metrics["under_20_percent"] + unrated) / total
+    minimum_macro = (
+        sum(row["edit"]["rate"] for row in outcomes if row["edit"] is not None) / total
+    )
+    cannot_pass = (
+        rejected
+        or not unrated
+        or possible_light < INDIVIDUAL_PASS_RATE
+        or minimum_macro >= THRESHOLD
+    )
+    status = "pass" if passed else "fail" if cannot_pass else "unmeasured"
     return {
         **metrics,
         "accepted": accepted,
         "rejected": rejected,
-        "unrated": total - accepted - rejected,
-        "passed": (
-            accepted == total
-            and metrics["compared"] == total
-            and metrics["micro_rate"] < THRESHOLD
-            and metrics["macro_rate"] < THRESHOLD
-            and metrics["under_20_percent_share"] >= INDIVIDUAL_PASS_RATE
-        ),
+        "unrated": unrated,
+        "passed": passed,
+        "status": status,
     }
+
+
+def editorial_status(reviews):
+    if any(review["status"] == "fail" for review in reviews):
+        return "fail"
+    if len(reviews) >= REQUIRED_EDITORS and all(
+        review["status"] == "pass" for review in reviews
+    ):
+        return "pass"
+    return "unmeasured"
+
+
+def qualification(ready, total, editorial, audit):
+    if ready != total or "fail" in (editorial, audit):
+        return "fail"
+    return "pass" if editorial == audit == "pass" else "unmeasured"
 
 
 def score(args):
@@ -591,6 +692,11 @@ def score(args):
     if len({path.resolve() for path in files}) != len(files):
         raise ValueError("Supply each independent reader file only once.")
     readers = [load_edits(path, expected) for path in files]
+    audit_file = getattr(args, "audit", None)
+    if audit_file and audit_file.resolve() in {path.resolve() for path in files}:
+        raise ValueError("Use a separate factual audit file.")
+    audit = load_audit(audit_file, run, expected) if audit_file else None
+    audit_results = audit["results"] if audit else {}
     rows = []
     for case, draft in zip(cases, run["drafts"]):
         target = email_body(case["reference"])
@@ -601,6 +707,7 @@ def score(args):
             "issue": draft.get("issue"),
             "meaningful_offline_draft": meaningful(draft),
             "seconds": draft.get("seconds"),
+            "audit": audit_results.get(draft["reader_id"]),
             "readers": [
                 reader_result(draft, reader["edits"].get(draft["reader_id"]))
                 for reader in readers
@@ -626,6 +733,8 @@ def score(args):
         for index, reader in enumerate(readers)
     ]
     ready = sum(row["meaningful_offline_draft"] for row in rows)
+    editorial = editorial_status(quality)
+    audited = audit_summary(audit, len(cases))
     result = {
         "version": METRIC_VERSION,
         "run_id": run["run_id"],
@@ -639,12 +748,12 @@ def score(args):
         "reference_proxy": summarize(
             [row.get("reference_proxy") for row in rows], len(cases)
         ),
+        "required_editors": REQUIRED_EDITORS,
+        "editorial_status": editorial,
+        "audit_status": audited["status"],
         "independent_review": quality,
-        "gate": "pass"
-        if ready == len(cases) and quality and all(item["passed"] for item in quality)
-        else "fail"
-        if quality or ready != len(cases)
-        else "unmeasured",
+        "factual_audit": audited,
+        "gate": qualification(ready, len(cases), editorial, audited["status"]),
         "cases": rows,
     }
     write_json(args.out, result)
@@ -691,14 +800,20 @@ def main():
     blind.set_defaults(command=packet)
     assess = commands.add_parser(
         "score",
-        help="Score the frozen drafts, reference proxy and optional independent edits.",
+        help="Score frozen drafts and qualify with two independent editors and a factual audit.",
+        epilog="The JSON gate is pass, fail, or unmeasured. Unmeasured scores are available for development.",
     )
     assess.add_argument("--out", type=Path, required=True)
     assess.add_argument(
         "--edits",
         type=Path,
         action="append",
-        help="Supply one independent editor file. Repeat to score multiple editors separately.",
+        help="Supply a blinded editor's file. At least two independently authored files are needed to pass.",
+    )
+    assess.add_argument(
+        "--audit",
+        type=Path,
+        help="Supply a separate blinded factual audit matching the run and cohort IDs.",
     )
     assess.add_argument(
         "--legacy",

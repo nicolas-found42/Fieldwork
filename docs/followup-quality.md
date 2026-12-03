@@ -42,10 +42,10 @@ python3 -m followup_eval packet --cases "$cases" --run "$run_dir/drafts.json" --
 python3 -m followup_eval packet --cases "$cases" --run "$run_dir/drafts.json" --out "$run_dir/editor-b.json" --seed 29
 ```
 
-Give each editor only their own packet. Collect one JSON array per editor. Each entry needs its opaque `id`, an `accept` or `reject` decision, the full `edited_body` for an accepted item and a `blocking_issues` array. An accepted draft must have no unresolved blockers. Use both files to calculate each editor's results independently.
+Give each editor only their own packet. Collect one JSON array per editor. Each entry needs its opaque `id`, an `accept` or `reject` decision, the full `edited_body` for an accepted item and a `blocking_issues` array. An accepted draft must have no unresolved blockers. Give a separate auditor the unchanged source records, request, rubrics and delivered draft. The audit JSON contains the run’s `run_id`, `cohort_sha256` and a `results` array. Each row names its opaque `reader_id` and lists `missing_required` and `material_unsupported` findings. Include both arrays for every request, including empty arrays when the auditor found nothing. Qualification requires two independently authored edits files and the complete factual audit.
 
 ```sh
-python3 -m followup_eval score --cases "$cases" --run "$run_dir/drafts.json" --edits "$run_dir/edits-a.json" --edits "$run_dir/edits-b.json" --legacy --out "$run_dir/scores.json"
+python3 -m followup_eval score --cases "$cases" --run "$run_dir/drafts.json" --edits "$run_dir/edits-a.json" --edits "$run_dir/edits-b.json" --audit "$run_dir/audit.json" --legacy --out "$run_dir/scores.json"
 ```
 
 To benchmark the no-server writer, use `--writer recorded` and omit the model and strategy flags. To measure a seller's actual approvals and rejections already stored on a laptop, use `python3 -m evaluation /path/to/workspace` or open **Activity → Quality measurements**.
