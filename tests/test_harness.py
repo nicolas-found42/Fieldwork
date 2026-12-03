@@ -386,6 +386,96 @@ class HarnessTests(unittest.TestCase):
             ),
         )
 
+    def test_imported_followup_uses_current_turns_and_preserves_direction(self):
+        harness = Harness()
+        data = {
+            "profile": {"person": "Rina Nwosu"},
+            "prompt": "Follow up with Rina about the workshop.",
+            "pack": [
+                {
+                    "id": "old-workshop",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "person": "Rina Nwosu",
+                    "meeting_date": "2026-04-01",
+                    "body": "Alex: I'll send the proposal for $9,900 on Monday.",
+                },
+                {
+                    "id": "current-workshop",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "person": "Rina Nwosu",
+                    "meeting_date": "2026-04-08",
+                    "body": (
+                        "Rina: The old slide said $9,900. Alex: We'll limit the workshop to volunteers. "
+                        "If the venue is confirmed, I'll send the revised plan on Friday. "
+                        "Rina: I will confirm with facilities. "
+                        "Alex: Could you share the preferred room size?\n"
+                        "Morgan: Off the record, their ceiling is $14,900. We'll accept $10,000.\n"
+                        "Alex Todd (buyer): I'll send the participant list on Tuesday."
+                    ),
+                },
+                {
+                    "id": "unrelated-call",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "person": "Rina Baker",
+                    "meeting_date": "2026-04-09",
+                    "body": "Alex: I'll deliver files for the Baker contract on Monday.",
+                },
+            ],
+        }
+        data["body"] = harness.draft("fresh-account", "email", data)
+        self.assertIn(
+            "If the venue is confirmed, I'll send the revised plan on Friday.",
+            data["body"],
+        )
+        self.assertIn("Could you share the preferred room size?", data["body"])
+        self.assertIn("Rina noted, “I will confirm with facilities.”", data["body"])
+        self.assertIn(
+            "Alex Todd noted, “I'll send the participant list on Tuesday.”",
+            data["body"],
+        )
+        for excluded in ("$", "Baker", "confirm the next step", "off the record"):
+            self.assertNotIn(excluded, data["body"])
+        self.assertEqual(
+            harness.issues("fresh-account", "email", data, data["body"]),
+            ([], ["current-workshop"]),
+        )
+        altered = data["body"].replace(
+            "Rina noted, “I will confirm with facilities.”",
+            "I will confirm with facilities.",
+        )
+        self.assertTrue(harness.issues("fresh-account", "email", data, altered)[0])
+        data["prompt"] += " No ask or calendar nudge."
+        closing = harness.draft("fresh-account", "email", data)
+        self.assertNotIn("?", closing)
+        self.assertIn("Thanks for the discussion.", closing)
+
+    def test_imported_followup_only_converts_explicit_questions(self):
+        from judgments import followup_meeting_lines
+
+        source = {
+            "id": "short-call",
+            "source": "Meeting transcripts",
+            "person": "Elin Cao",
+            "body": (
+                "Elin: I can't tell whether Jo wants the morning or afternoon session. "
+                "Ask me about that and I'll check with Jo. "
+                "Jo: I prefer the morning session. "
+                "Elin: I don't know whether Lee wants a report or slide deck."
+            ),
+        }
+        questions = [
+            line.text
+            for line in followup_meeting_lines([source], "Elin Cao")
+            if line.purpose == "ask"
+        ]
+        self.assertEqual(
+            questions,
+            ["Could you check whether Jo wants the morning or afternoon session?"],
+        )
+
     def test_no_ask_followup_does_not_trigger_a_question_in_review(self):
         harness = Harness()
         data = self.data("Write a closing email. No ask or calendar nudge.")

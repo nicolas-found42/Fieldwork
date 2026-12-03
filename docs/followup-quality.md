@@ -73,3 +73,5 @@ The evidence archive contains the original synthetic accounts, frozen runtime an
 ```sh
 python3 -m followup_eval score --cases "$trial/corpus.json" --run "$trial/drafts.json" --edits "$trial/reader-a.json" --edits "$trial/reader-b.json" --audit "$trial/audit.json" --legacy --out "$trial/replayed.json"
 ```
+
+The next model-free writer selects the current recipient-aligned meeting and carries speaker attribution through supported requests and commitments. On the ten development accounts, the old fallback ended nine emails with a generic confirmation request. The revised fallback used none, with four genuine questions drawn from the conversation. All ten reached review, and headless Chromium exercised the updated Pages engine with browser networking disabled. [Model-free offline review](followup-evidence/transcript-fallback.png)

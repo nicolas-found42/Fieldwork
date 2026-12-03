@@ -16,7 +16,9 @@ from judgments import (
     COMMITMENT,
     NeedsJudgment,
     evidence_from,
+    followup_meeting_lines,
     normalize_claim,
+    select_followup,
     style_issues,
     supported_forms,
     verify_lines,
@@ -1075,11 +1077,28 @@ class Harness:
             greeting = (
                 f"{voice['greeting']} {name}," if name else f"{voice['greeting']},"
             )
+            if (
+                account not in CASES
+                and (meeting := followup_meeting_lines(pack, contact)) is not None
+            ):
+                selected = select_followup(
+                    meeting,
+                    self.prompt(data),
+                    concise,
+                    bool(NO_ASK.search(self.prompt(data))),
+                    voice,
+                )
+                lines = [greeting]
+                if NO_ASK.search(self.prompt(data)):
+                    lines.append("Thanks for the discussion.")
+                lines.extend(f"{line.text} [[{line.source_id}]]" for line in selected)
+                lines.append(f"{voice['closing']}\nAlex")
+                return self.fit("\n\n".join(lines), limits.tokens)
             lines = [greeting, "Thanks for the discussion."]
             lines.extend(cite(fact) for fact in select("meetings", 1 if concise else 2))
             if not concise:
                 lines.extend(cite(fact) for fact in select("action"))
-            if not NO_ASK.search(self.prompt(data)):
+            if account in CASES and not NO_ASK.search(self.prompt(data)):
                 lines.append("Could you confirm the next step?")
             lines.append(f"{voice['closing']}\nAlex")
             return self.fit("\n\n".join(lines), limits.tokens)
@@ -1214,13 +1233,21 @@ class Harness:
                 return [], attested
         headings, allowed = self.allowances(account, kind, data)
         style = style_issues(body, headings, self.voice(data))
+        pack = self.customer_evidence(kind, data)
+        contact = contact_name(account, data)
+        meeting = (
+            followup_meeting_lines(pack, contact)
+            if kind == "email" and account not in CASES
+            else None
+        )
         grounding, support = verify_lines(
             body,
-            self.customer_evidence(kind, data),
+            pack,
             kind,
             allowed,
             headings,
-            contact_name(account, data),
+            contact,
+            meeting=meeting,
         )
         return grounding + style, support
 
@@ -1300,10 +1327,18 @@ class Harness:
             data, contact, body
         )
 
+        meeting = (
+            followup_meeting_lines(pack, contact)
+            if kind == "email" and account not in CASES
+            else None
+        )
+
         def evidence_check(fragment):
             if attested:
                 return []
-            return verify_lines(fragment, pack, kind, allowed, headings, contact)[0]
+            return verify_lines(
+                fragment, pack, kind, allowed, headings, contact, meeting=meeting
+            )[0]
 
         def audience_check(fragment):
             if kind == "email" and not re.match(
@@ -1357,6 +1392,7 @@ class Harness:
         if (
             kind == "email"
             and not attested
+            and account in CASES
             and "?" not in body
             and not NO_ASK.search(self.prompt(data))
         ):

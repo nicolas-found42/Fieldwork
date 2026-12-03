@@ -335,6 +335,218 @@ def supported_forms(fact, kind, contact):
     return forms
 
 
+# Speaker boundaries can occur on the same line in imported transcripts. Require a
+# name-shaped label at a sentence boundary; times and ordinary clauses are prose.
+TURN_LABEL = re.compile(
+    r"(?:^|(?<=[.!?]))[ \t]*(?P<name>[A-Z][\w'’-]*(?:[ \t]+[A-Z][\w'’-]*){0,2})"
+    r"(?:[ \t]*\((?P<role>[^():\n]{1,50})\)|,[ \t]*(?P<role_comma>[\w &'’/-]{1,50}))?"
+    r":[ \t]+",
+    re.MULTILINE,
+)
+PRIVATE_TURN = re.compile(
+    r"\b(?:off the record|internal only|privately|not cleared for sharing|"
+    r"not for (?:the )?(?:customer|client)|"
+    r"(?:keep|treat) (?:this|it|that) (?:internal|private|between us)|"
+    r"(?:do not|don['’]t) (?:share|forward|circulate) (?:this|it|that)\b)\b",
+    re.IGNORECASE,
+)
+CUSTOMER_ROLE = re.compile(r"\b(?:buyer|customer|client|prospect)\b", re.IGNORECASE)
+SELLER_ROLE = re.compile(
+    r"\b(?:seller|sales|account (?:owner|manager|executive))\b", re.IGNORECASE
+)
+EXPLICIT_ASK = re.compile(
+    r"^(?:please\b|(?:can|could|would|will) you\b|"
+    r"(?:what|which|who|when)\b[^?]{0,65}\b(?:prefer|need|should|could|works?|available)\b)",
+    re.IGNORECASE,
+)
+RECIPIENT_ASK = re.compile(
+    r"^(?:send me a note asking for|please ask me for) (.{4,95}?)[.!]?$",
+    re.IGNORECASE,
+)
+ASK_ABOUT = re.compile(r"^ask me about (?:that|it)\b", re.IGNORECASE)
+OPEN_CHOICE = re.compile(
+    r"^I (?:can['’]t tell|don['’]t know|am not sure) whether (.{10,160}\bor\b.{3,90})[.]$",
+    re.IGNORECASE,
+)
+PROMISED_PERMISSION = re.compile(
+    r"^(?:[A-Z][\w'’-]+, )?I(?:['’]ll| will) ask you (?:first )?if "
+    r"it(?:['’]s| is) (?:OK|okay|all right) (.{4,150})[.]$",
+    re.IGNORECASE,
+)
+QUESTION_STYLE = re.compile(r"\b(?:including|such as|for example)\b", re.IGNORECASE)
+DECISION = re.compile(
+    r"\b(?:agreed|confirmed|decided|settled|instead|for now|only|until|enough|"
+    r"(?:don't|don’t|do not) (?:send|use|include|invite)|hold off)\b",
+    re.IGNORECASE,
+)
+TIME_OR_SCOPE = re.compile(
+    r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|by noon|"
+    r"\d{1,2}:\d{2}|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten) "
+    r"(?:days?|weeks?|sites?|branches?|stores?|minutes?))\b",
+    re.IGNORECASE,
+)
+HISTORICAL_PRICE = re.compile(
+    r"\b(?:old|older|previous|original|earlier|outdated|superseded|still right)\b",
+    re.IGNORECASE,
+)
+MONEY = re.compile(
+    r"(?:[$€£]\s?\d|\b\d[\d,]*(?:\.\d+)?\s+(?:dollars|USD|EUR|GBP)\b)", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class FollowupLine:
+    text: str
+    source_id: str
+    role: str
+    purpose: str
+    source_text: str
+
+
+def followup_meeting_lines(pack, contact):
+    """Eligible outward copy from one current, recipient-aligned meeting record."""
+    meetings = [
+        row
+        for row in pack
+        if row.get("source") == "Meeting transcripts"
+        and row.get("authority") not in ("derived", "generated")
+        and re.fullmatch(SOURCE_ID, row.get("id", ""))
+        and row.get("person", "").casefold() in ("", contact.casefold())
+    ]
+    if not meetings:
+        return None
+    # The retrieved pack preserves relevance and explicit meeting scoping. Only an
+    # actual meeting/event stamp can supersede it; sync times can describe old calls.
+    current = max(
+        meetings, key=lambda row: row.get("meeting_date") or row.get("event_date") or ""
+    )
+    body = current["body"]
+    labels = list(TURN_LABEL.finditer(body))
+    first_name = contact.casefold().partition(" ")[0]
+    lines = []
+    for number, label in enumerate(labels):
+        speaker = label["name"]
+        role = label["role"] or label["role_comma"] or ""
+        end = labels[number + 1].start() if number + 1 < len(labels) else len(body)
+        turn = " ".join(body[label.end() : end].split())
+        # A private cue governs the entire speaker turn. Never stitch around it.
+        if not turn or PRIVATE_TURN.search(turn) or SUSPECT_INPUT.search(turn):
+            continue
+        owner = speaker.casefold()
+        if owner == contact.casefold() or owner == first_name:
+            direction = "recipient"
+        elif not CUSTOMER_ROLE.search(role) and (
+            owner == "alex" or owner.startswith("alex ") and SELLER_ROLE.search(role)
+        ):
+            direction = "sender"
+        else:
+            direction = "other"
+        sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z“])", turn)
+        for position, sentence in enumerate(sentences):
+            if (
+                not 4 <= len(sentence.split()) <= 30
+                or re.search(r"[\[\]<>@—\x00-\x1f]", sentence)
+                or HYPE.search(sentence)
+                or (
+                    MONEY.search(sentence)
+                    and (direction != "sender" or HISTORICAL_PRICE.search(sentence))
+                )
+            ):
+                continue
+            if (
+                direction == "sender"
+                and EXPLICIT_ASK.match(sentence)
+                and (
+                    sentence.endswith("?") or sentence.casefold().startswith("please ")
+                )
+            ):
+                purpose, outward = "ask", sentence
+            elif (
+                direction == "recipient"
+                and (ask := RECIPIENT_ASK.fullmatch(sentence))
+                and not ATTRIBUTION_RISK.search(ask[1])
+            ):
+                purpose, outward = "ask", f"Could you confirm {ask[1]}?"
+            elif direction == "sender" and (
+                permission := PROMISED_PERMISSION.fullmatch(sentence)
+            ):
+                purpose, outward = "ask", f"Is it OK {permission[1]}?"
+            elif (
+                direction == "recipient"
+                and position
+                and ASK_ABOUT.match(sentence)
+                and (choice := OPEN_CHOICE.fullmatch(sentences[position - 1]))
+            ):
+                purpose, outward = "ask", f"Could you check whether {choice[1]}?"
+            elif direction == "sender" and sentence.endswith("?"):
+                continue
+            else:
+                purpose = (
+                    "commitment"
+                    if COMMITMENT.match(sentence) and not sentence.endswith("?")
+                    else "statement"
+                )
+                if direction == "sender":
+                    outward = sentence
+                elif sentence.endswith("?"):
+                    continue
+                else:
+                    # 'I', 'we', 'you', 'our' stay inside the original speaker's quote.
+                    outward = f"{speaker} noted, “{sentence}”"
+            lines.append(
+                FollowupLine(outward, current["id"], direction, purpose, sentence)
+            )
+    return lines
+
+
+def select_followup(lines, request, concise, no_ask, voice):
+    terms = set(re.findall(r"[\w-]{4,}", request.casefold()))
+    candidates = [
+        (i, line)
+        for i, line in enumerate(lines)
+        if not style_issues(line.text, set(), voice)
+        and (
+            not no_ask
+            or (
+                line.purpose != "ask"
+                and not re.match(r"^let['’]s\b", line.text, re.IGNORECASE)
+            )
+        )
+    ]
+
+    def rank(item):
+        i, line = item
+        text = line.source_text
+        return (
+            line.purpose == "ask",
+            2 * (line.purpose == "ask" and line.text != line.source_text),
+            3 * (line.role == "sender")
+            + 2 * (line.purpose == "commitment")
+            + 2 * bool(DECISION.search(text))
+            + 2 * bool(TIME_OR_SCOPE.search(text)),
+            len(terms & set(re.findall(r"[\w-]{4,}", text.casefold()))),
+            i,
+        )
+
+    chosen, subjects = [], set()
+    for i, line in sorted(candidates, key=rank, reverse=True):
+        subject = normalize_claim(line.source_text).casefold()
+        if subject in subjects or (
+            line.purpose == "ask" and any(row.purpose == "ask" for _, row in chosen)
+        ):
+            continue
+        chosen.append((i, line))
+        subjects.add(subject)
+        if len(chosen) >= (4 if concise else 5):
+            break
+    return [
+        line
+        for _, line in sorted(
+            chosen, key=lambda item: (item[1].purpose == "ask", item[0])
+        )
+    ]
+
+
 def document_lines(body):
     for lineno, raw in enumerate(body.splitlines(), 1):
         text = raw.strip()
@@ -374,18 +586,26 @@ def style_issues(body, known_headings, style=None):
             issues.append(f"Line {line}: shorten the sentence.")
         if HYPE.search(text):
             issues.append(f"Line {line}: remove unsupported promotional language.")
-        if OXFORD.search(text) and not re.search(
-            r",\s+(?:and|or)\s+", text, re.IGNORECASE
+        if (
+            (series := OXFORD.search(text))
+            and not QUESTION_STYLE.search(series[0])
+            and not re.search(r",\s+(?:and|or)\s+", text, re.IGNORECASE)
         ):
             issues.append(f"Line {line}: use the Oxford comma in a series.")
     return issues[:16]
 
 
-def verify_lines(body, pack, kind, scaffolding, headings, contact=None):
+def verify_lines(
+    body, pack, kind, scaffolding, headings, contact=None, *, meeting=None
+):
     facts = {}
-    for fact in evidence_from(pack):
-        for form in supported_forms(fact, kind, contact):
-            facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
+    if meeting is None:
+        for fact in evidence_from(pack):
+            for form in supported_forms(fact, kind, contact):
+                facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
+    else:
+        for line in meeting:
+            facts.setdefault(normalize_claim(line.text), set()).add(line.source_id)
     issues, support = [], set()
     for number, text, source_id, is_heading in document_lines(body):
         allowed = headings if is_heading else scaffolding
