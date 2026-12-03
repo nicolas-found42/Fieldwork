@@ -4,6 +4,8 @@ Fieldwork lets a seller turn meeting notes and account records into follow-up em
 
 [Try the live demo](https://nicolas-found42.github.io/gtm-agent/) · [Run on a laptop](#quick-start--laptop) · [See measured draft quality](docs/followup-quality.md#held-out-results-for-the-first-candidate)
 
+[![Fieldwork’s flight desk showing a Fenwick Supply session, account context, and two recent drafts](docs/flight-desk.png)](https://nicolas-found42.github.io/gtm-agent/)
+
 ## Quick starts
 
 <a name="browser-demo"></a>
