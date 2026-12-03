@@ -115,6 +115,107 @@ DECISION_BRIEF = re.compile(
     r"\b(?:pass\s*[/–-]\s*fail|approval criteria|go\s*[/–-]\s*no.go)\b",
     re.IGNORECASE,
 )
+BRIEF_TRIAL_REQUEST = re.compile(
+    r"\b(?:tryout|trial|pilot|mock|test|evaluation|dry.run)\b", re.IGNORECASE
+)
+BRIEF_TRIAL_ROLES = (
+    (
+        "tryout authorization",
+        "Context",
+        r"\b(?:can|may|is authorized to|is allowed to) (?:set up|configure|install|run|start|conduct|deploy)\b[^.?!]{5,125}\b(?:at|from|through|between|for|until)\b",
+    ),
+    (
+        "tryout data boundary",
+        "Context",
+        r"\b(?:mock|synthetic|dummy|practice|sample)\s+[^.?!]{2,80}\bonly\b|\bonly (?:mock|synthetic|dummy|practice|sample)\b",
+    ),
+    (
+        "out-of-scope uses",
+        "Context",
+        r"\b(?:outside (?:this|the) (?:decision|tryout|trial|pilot|test)|(?:is|are|remain) out of scope)\b",
+    ),
+    (
+        "tryout operating steps",
+        "Discussion",
+        r"\b(?:can|may) (?:move|advance|route) (?:mock|synthetic|sample|practice|test|dummy)\b[^.?!]{3,70}\bthrough\b[^.?!]{3,85}\band\b",
+    ),
+    (
+        "existing procedure",
+        "Discussion",
+        r"^Keep (?:the |an? )?existing\b[^.?!]{3,95}\b(?:in use|in place|active|unchanged)\b",
+    ),
+    (
+        "measurement owner",
+        "Discussion",
+        r"^(?:I(?: will|['’]ll)|[A-Z][\w'’-]+(?: [A-Z][\w'’-]+){0,2} will) (?:tally|count|record|log|measure|track)\b[^.?!]{4,105}",
+    ),
+    (
+        "error definition",
+        "Discussion",
+        r"^(?:a|an)\s+[^.?!]{2,64}\berror\b\s+(?:is|means|occurs|counts)\b[^.?!]{4,125}",
+    ),
+    (
+        "unestablished target",
+        "Discussion",
+        r"\b(?:not set|nor set|no (?:agreed |set |defined )?|never set)\b[^.?!]{0,45}\b(?:target|threshold)\b",
+    ),
+    (
+        "conditional later decision",
+        "Next step",
+        r"\b(?:can|may) decide whether to (?:allow|approve|authorize|permit)\b[^.?!]{4,130}\bonly after\b",
+    ),
+    (
+        "decision prerequisites",
+        "Next step",
+        r"^The decision at the\b[^.?!]{4,58}\brequires\b[^.?!]{4,175}",
+    ),
+)
+BRIEF_TRIAL_ROLES = tuple(
+    (category, heading, re.compile(pattern, re.IGNORECASE))
+    for category, heading, pattern in BRIEF_TRIAL_ROLES
+)
+
+
+def brief_trial_requirement(text, request, *, owner):
+    if not BRIEF_TRIAL_REQUEST.search(request):
+        return None
+    for category, heading, pattern in BRIEF_TRIAL_ROLES:
+        if category == "measurement owner" and not owner:
+            continue
+        if pattern.search(text) and not text.endswith("?"):
+            return category, heading
+    return None
+
+
+def brief_decision_requirements(rows):
+    """Keep a split conditional decision together with its own prerequisites."""
+    first = {}
+    prerequisites = []
+    for row in rows:
+        if row["category"] == "decision prerequisites":
+            prerequisites.append(row)
+        else:
+            first.setdefault(row["category"], row)
+    if (decision := first.get("conditional later decision")) and decision[
+        "text"
+    ].endswith("only after receiving the required evidence."):
+        event = decision["text"].split(",", 1)[0].removeprefix("At the ")
+        matching = next(
+            (
+                row
+                for row in prerequisites
+                if row["source_id"] == decision["source_id"]
+                and row["text"].startswith(f"The decision at the {event} requires ")
+            ),
+            None,
+        )
+        if matching:
+            first["decision prerequisites"] = matching
+        else:
+            del first["conditional later decision"]
+    return first
+
+
 ROLE_SIGNALS = {
     "audience": r"\b(?:audience|intended (?:readers?|for)|written for|designed for|buyers?|decision.makers?|primary users?|users? (?:include|are)|speak to|message (?:targets|is for))\b",
     "opportunity": r"\b(?:objective|goal|opportunity|decision|proposal|purpose|problem|reason|aims? to|evaluation)\b",

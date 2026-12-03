@@ -1166,6 +1166,103 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(body.count("Speaker notes:"), 4)
         self.assertEqual(body.count("north dispatch booth"), 1)
 
+    def test_deck_voices_sourced_opening_and_closing_notes_on_resumed_work(self):
+        from io import BytesIO
+        from xml.etree import ElementTree as ET
+        from zipfile import ZipFile
+
+        from outputs import export_artifact, output_metadata
+
+        cause = "Return slips are filed together in the same drawer."
+        obstacle = "Clerks cannot identify the missing slip from the shared tray."
+        request = (
+            "Please ask me to name one station volunteer to review the label guide."
+        )
+        gate = "Approval is required before the pilot can begin."
+        cited = " [[slip-call]]"
+        draft = {
+            "prompt": "Prepare a short deck with a concrete review decision.",
+            "pack": [
+                {
+                    "id": "slip-call",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": f"{cause}\n{obstacle}\nAya Trent: {request}\n{gate}",
+                }
+            ],
+            "section_work": [
+                {
+                    "heading": "Current workflow",
+                    "stage": "ready",
+                    "rounds": 0,
+                    "seed": (
+                        f"- {cause}{cited}\n\n- {obstacle}{cited}\n\n"
+                        "Speaker notes: Ask the audience where this workflow is hardest to manage."
+                    ),
+                },
+                {
+                    "heading": "Next steps",
+                    "stage": "ready",
+                    "rounds": 0,
+                    "seed": (
+                        f"- Aya Trent reported: “{request}”{cited}\n\n- {gate}{cited}\n\n"
+                        "Speaker notes: Confirm the owner and decision point before ending the discussion."
+                    ),
+                },
+            ],
+        }
+        h = Harness(writer_mode="recorded", workspace=True)
+        h.finish_sections("station", "deck", draft)
+        question = (
+            "Aya Trent, could you name one station volunteer to review the label guide?"
+        )
+        self.assertIn(
+            f"Speaker notes: {cause}{cited}\n{obstacle}{cited}", draft["body"]
+        )
+        self.assertIn(f"Speaker notes: {question}{cited}\n{gate}{cited}", draft["body"])
+        h.verify("station", "deck", draft)
+        with self.assertRaisesRegex(NeedsJudgment, "unsupported or incorrectly cited"):
+            h.verify(
+                "station",
+                "deck",
+                {
+                    **draft,
+                    "body": draft["body"].replace(
+                        question, question.replace("Aya Trent", "Mara Ross")
+                    ),
+                },
+            )
+        job = {
+            "kind": "deck",
+            "title": "Station pilot",
+            "body": draft["body"],
+            "pack": draft["pack"],
+        }
+        job["output"] = output_metadata(
+            "deck", {}, job["title"], job["body"], job["pack"]
+        )
+        with ZipFile(BytesIO(export_artifact(job, "pptx")[2])) as pptx:
+            notes = [
+                " ".join(
+                    node.text or ""
+                    for node in ET.fromstring(
+                        pptx.read(f"ppt/notesSlides/notesSlide{num}.xml")
+                    ).iter("{http://schemas.openxmlformats.org/drawingml/2006/main}t")
+                )
+                for num in (1, 2)
+            ]
+        self.assertIn(cause, notes[0])
+        self.assertIn(question, notes[1])
+        self.assertIn(f"{gate} [1]", notes[1])
+
+    def test_deck_notes_do_not_infer_an_unbound_speaker_or_authorization(self):
+        body = (
+            "# Sales presentation\n\n## Next steps\n\n"
+            "- Aya Trent reported: “Please ask me to name my deputy.” [[source]]\n\n"
+            "Speaker notes: Confirm the owner and decision point before ending the discussion."
+        )
+        self.assertEqual(Harness.deck_delivery_notes(body), body)
+
     def test_short_deck_opens_on_problem_and_closes_on_choice(self):
         data = {
             "prompt": (

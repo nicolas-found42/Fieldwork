@@ -203,6 +203,9 @@ CORRESPONDENCE = frozenset({"Gmail", "Outlook", "Email"})
 MAIL_FIELD = re.compile(
     r"^(?P<field>From|To|Cc|Bcc|Date|Sent|Subject):[ \t]*(?P<value>.*)$", re.IGNORECASE
 )
+DIRECTED_MAIL = re.compile(
+    r"^(?P<name>[^:\n]{1,50}?) to (?P<recipients>[^:\n]{1,90}):[ \t]+"
+)
 NAME_PARTICLES = frozenset(
     {"al", "da", "de", "del", "di", "dos", "du", "la", "le", "van", "von"}
 )
@@ -218,6 +221,32 @@ DECK_GUIDANCE = {
     "Next steps": "Discuss the decision or follow-up: ",
 }
 DECK_SOURCE_PREFIXES = (*DECK_GUIDANCE.values(), "Review the recorded next action: ")
+DECK_QUESTION_REQUEST = re.compile(
+    r"^(?:For (?:the|this) (?:meeting|call|demo|review), )?(?:please )?ask me "
+    r"(?:(?:to (?=(?:name|nominate|choose|select|identify)\b)(?P<action>[^.!?]{4,115}))"
+    r"|(?P<question>(?:who|which|what)\b[^.!?]{4,115}))[.!?]?$",
+    re.IGNORECASE,
+)
+DECK_ADDRESSEE = re.compile(r"[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3}")
+DECK_EMBEDDED_VOICE = re.compile(
+    r"\b(?:i|me|my|mine|we|us|our|ours|you|your|yours)\b|[\[\]<>\r\n]",
+    re.IGNORECASE,
+)
+
+
+def deck_decision_question(owner, text):
+    """Voice an explicit participant request without turning it into a commitment."""
+    if not DECK_ADDRESSEE.fullmatch(owner):
+        return ""
+    if match := DECK_QUESTION_REQUEST.fullmatch(text):
+        if DECK_EMBEDDED_VOICE.search(match["action"] or match["question"]):
+            return ""
+        if action := match["action"]:
+            return f"{owner}, could you {action}?"
+        return f"{owner}, {match['question']}?"
+    return ""
+
+
 TIME_ZONE = re.compile(
     r"^(?:Eastern|Central|Mountain|Pacific|Atlantic|Alaska|Hawaii|[ECMP](?:[SD])?T|UTC|GMT|BST|CET|CEST|IST|JST|AEST|AEDT)\b",
     re.IGNORECASE,
@@ -282,8 +311,18 @@ HYPE = re.compile(
 OXFORD = re.compile(
     r"\b\w+,\s+[\w -]{1,32}(?<![,\s])\s+(?:and|or)\s+\w+\b", re.IGNORECASE
 )
+COMPARISON_LEAD = re.compile(
+    r"^For (?:a|an|the) [^,;.!?]{0,65}\b(?:comparison|review|evaluation|study),\s+"
+    r"(?=(?:use|compare|score|measure|count|select|review|retain|include|exclude|record|collect|sample)\b)",
+    re.IGNORECASE,
+)
 EVIDENCE_MAX_WORDS = 27
 VOICE_MAX_WORDS = 30
+TWO_MEASURE_CLAIM = re.compile(
+    r"^The (?:(?:requested|planned|proposed) )?(?:measures|metrics)(?: we (?:want|propose))? are, first, "
+    r"(?P<first>[^;!?]{12,180}?) and, separately, (?P<second>[^;!?]{10,150})\.$",
+    re.IGNORECASE,
+)
 _FACT_LEAD = re.compile(
     r"^(?:(?:For|During|On|At|In|By) [^,;.!?]{2,105}, |(?:Each|Every) [A-Za-z-]+ )"
 )
@@ -389,8 +428,8 @@ def _bounded_fact_units(text, field):
         return (text,)
     if field or not text.endswith("."):
         return ()
-    if EVIDENCE_MAX_WORDS < words <= VOICE_MAX_WORDS and _has_explicit_claim(
-        text, allow_lead=True
+    if EVIDENCE_MAX_WORDS < words <= VOICE_MAX_WORDS and (
+        _has_explicit_claim(text, allow_lead=True) or TWO_MEASURE_CLAIM.fullmatch(text)
     ):
         return (text,)
     # Semicolons can join complete propositions. Only split when both
@@ -410,7 +449,7 @@ def _bounded_fact_units(text, field):
     return (left + ".", right)
 
 
-def evidence_from(pack):
+def evidence_from(pack, *, brief=False):
     """Extract only intact units. Reusing a draft can never validate a claim."""
     extracted = []
     seen = set()
@@ -427,7 +466,9 @@ def evidence_from(pack):
         if record.get("source") == "Meeting transcripts":
             body = transcript_text(body)
         owner = owner_role = ""
+        previous = ""
         for segment in evidence_segments(body):
+            prior, previous = previous, ""
             if HEADING.match(segment):
                 continue
             text = LIST_MARK.sub("", segment.strip())
@@ -448,8 +489,22 @@ def evidence_from(pack):
                 continue
             if is_mail and text.startswith(">"):
                 continue
+            if (
+                is_mail
+                and (directed := DIRECTED_MAIL.match(text))
+                and (writer := attribution_name(directed["name"]))
+                and all(
+                    attribution_name(recipient.strip())
+                    for recipient in re.split(
+                        r",\s*(?:and\s+)?|\s+and\s+", directed["recipients"]
+                    )
+                )
+            ):
+                owner, owner_role = writer, ""
+                text = text[directed.end() :]
             field = False
             if speaker := SPEAKER.match(text):
+                prior = ""
                 field = bool(EVIDENCE_FIELD.fullmatch(speaker["name"]))
                 if field:
                     owner = owner_role = ""
@@ -475,7 +530,10 @@ def evidence_from(pack):
                 or HYPE.search(text)
             ):
                 continue
-            units = _bounded_fact_units(text, field)
+            previous = text
+            units = (
+                _brief_trial_units(text, owner, prior) if brief and not field else ()
+            ) or _bounded_fact_units(text, field)
             if not units:
                 continue
             if (
@@ -745,6 +803,47 @@ AMBIGUOUS_BRIEF_REFERENCE = re.compile(
     r"\b(?:i|me|my|we|us|our|you|your|they|them|their|it|its|this|that|these|those)\b",
     re.IGNORECASE,
 )
+_BRIEF_TEST_INPUT = re.compile(
+    r"^Use ((?:mock|synthetic|sample|practice|test|dummy) [\w'’-]+(?: [\w'’-]+){0,4})[.]$",
+    re.IGNORECASE,
+)
+_BRIEF_TEST_WORKFLOW = re.compile(
+    r"^((?:The |A )?[\w'’-]+(?: [\w'’-]+){0,4} (?:can|may) (?:move|advance|route)) "
+    r"them (through [^.!?]{7,100})[.]$",
+)
+_BRIEF_GATED_DECISION = re.compile(
+    r"^At (?:our|the) (?P<event>[^,;.!?]{4,53}), I (?P<modal>can|may) decide whether to "
+    r"(?P<decision>(?:allow|approve|authorize|permit) [^,;.!?]{7,93}),? (?:but )?"
+    r"only after I (?:have|receive) (?P<prerequisites>[^;.!?]{12,180})[.]$",
+    re.IGNORECASE,
+)
+
+
+def _brief_trial_units(text, owner, previous):
+    if (fixture := _BRIEF_TEST_INPUT.fullmatch(previous)) and (
+        workflow := _BRIEF_TEST_WORKFLOW.fullmatch(text)
+    ):
+        return (f"{workflow[1]} {fixture[1]} {workflow[2]}.",)
+    if owner and (decision := _BRIEF_GATED_DECISION.fullmatch(text)):
+        subject = decision["decision"]
+        event = decision["event"]
+        prerequisites = decision["prerequisites"]
+        # The review and actor stay explicit, and the decision remains conditional.
+        if re.search(
+            r"\b(?:I|we|us|our|you|they|them|it|their|its|this|these|those)\b",
+            f"{event} {subject} {prerequisites}",
+            re.IGNORECASE,
+        ):
+            return ()
+        units = (
+            f"At the {event}, {owner} {decision['modal']} decide whether to {subject} only after receiving the required evidence.",
+            f"The decision at the {event} requires {prerequisites}.",
+        )
+        if all(len(unit.split()) <= EVIDENCE_MAX_WORDS for unit in units):
+            return units
+    return ()
+
+
 _BRIEF_READY_ACTION = re.compile(
     r"^I can (?P<action>(?:submit|send|place|order|sign|approve|schedule|book|reserve|"
     r"release|publish|ship|process|start|open|dispatch|transfer|file|prepare|deliver) "
@@ -793,6 +892,8 @@ def _decision_brief_copy(fact):
 def evidence_forms(fact, kind):
     """Constrain rephrasing to transformations that preserve the factual text and actor."""
     forms = [fact.claim()]
+    if kind == "deck" and (question := deck_decision_question(fact.owner, fact.text)):
+        forms.insert(0, question)
     if not fact.owner and not fact.action and not fact.text.startswith("Task:"):
         forms.append(fact.text)
     if kind and fact.owner:
@@ -837,6 +938,18 @@ def evidence_forms(fact, kind):
                 f"Task: {PERSONAL_COMMITMENT.fullmatch(fact.text)[1]} | Owner: {fact.owner}"
             )
         forms.append(task)
+    if kind == "white_paper" and fact.owner and TWO_MEASURE_CLAIM.fullmatch(fact.text):
+        neutral = re.sub(
+            r"^The (measures|metrics) we (want|propose) are,",
+            lambda match: (
+                f"The {'requested' if match[2].casefold() == 'want' else 'proposed'} {match[1].lower()} are,"
+            ),
+            fact.text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if neutral != fact.text and not ATTRIBUTION_RISK.search(neutral):
+            forms.append(neutral)
     if kind == "crm_note" and fact.owner and fact.owner_role:
         forms.append(f"{fact.owner} ({fact.owner_role}) reported: “{fact.text}”")
     if kind == "brief" and (brief_copy := _decision_brief_copy(fact)):
@@ -1158,10 +1271,16 @@ def style_issues(body, known_headings, style=None):
             issues.append(f"Line {line}: shorten the sentence.")
         if HYPE.search(text):
             issues.append(f"Line {line}: remove unsupported promotional language.")
-        if (
-            (series := OXFORD.search(text))
+        punctuation = (
+            measures.groups()
+            if (measures := TWO_MEASURE_CLAIM.fullmatch(text))
+            else (COMPARISON_LEAD.sub("", text, count=1),)
+        )
+        if any(
+            (series := OXFORD.search(part))
             and not QUESTION_STYLE.search(series[0])
-            and not re.search(r",\s+(?:and|or)\s+", text, re.IGNORECASE)
+            and not re.search(r",\s+(?:and|or)\s+", part, re.IGNORECASE)
+            for part in punctuation
         ):
             issues.append(f"Line {line}: use the Oxford comma in a series.")
     return issues[:16]
@@ -1181,7 +1300,11 @@ def verify_lines(
 ):
     facts = {}
     if meeting is None:
-        for fact in task_evidence(pack) if kind == "task" else evidence_from(pack):
+        for fact in (
+            task_evidence(pack)
+            if kind == "task"
+            else evidence_from(pack, brief=kind == "brief")
+        ):
             for form in supported_forms(fact, kind, contact, sender=sender):
                 facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
     else:

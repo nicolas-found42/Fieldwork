@@ -31,6 +31,7 @@ from judgments import (
     brief_ready_action,
     confirmed_task,
     current_task_rows,
+    deck_decision_question,
     document_lines,
     evidence_from,
     followup_meeting_lines,
@@ -1585,6 +1586,10 @@ class Harness:
             self.preserve_coverage(account, kind, data, assembled),
             self.budget(kind, data).tokens,
         )
+        if kind == "deck":
+            voiced = self.deck_delivery_notes(candidate)
+            if len(voiced.encode()) <= self.budget(kind, data).tokens:
+                candidate = voiced
         data["body"] = self.polish_narrative(
             account, kind, data, candidate, "writer", start
         )
@@ -2016,7 +2021,12 @@ class Harness:
         planned = document_plan.planned(kind, self.prompt(data))
         pool, seen = {}, set()
         pack = self.planning_evidence(kind, data)
-        for fact in task_evidence(pack) if kind == "task" else evidence_from(pack):
+        facts = (
+            task_evidence(pack)
+            if kind == "task"
+            else evidence_from(pack, brief=kind == "brief")
+        )
+        for fact in facts:
             text = supported_forms(fact, kind, contact, sender=voice["signature"])[-1]
             identity = normalize_claim(fact.text).casefold() if planned else text
             if (
@@ -2360,7 +2370,63 @@ class Harness:
                 placeholder if planned else previous.get(heading, "").strip()
             )
             rendered.append(f"## {heading}\n\n{body}")
-        return "\n\n".join(rendered)
+        body = "\n\n".join(rendered)
+        return Harness.deck_delivery_notes(body) if kind == "deck" else body
+
+    @staticmethod
+    def deck_delivery_notes(body):
+        parts = re.split(r"(?m)^## (.+)$", body)
+        for index in range(1, len(parts) - 1, 2):
+            heading, section = parts[index : index + 2]
+            if heading not in ("Current workflow", "Next steps"):
+                continue
+            prompt = f"Speaker notes: {DECK_NOTE_PROMPTS[heading]}"
+            if not section.rstrip().endswith(prompt):
+                continue
+            claims = [
+                (text, source, document_plan.roles(text))
+                for _, text, source, _ in document_lines(section)
+                if source
+            ]
+            selected = []
+            if heading == "Current workflow":
+                problem = next((row for row in claims if "problem" in row[2]), None)
+                cause = next(
+                    (
+                        row
+                        for row in claims
+                        if row != problem and "workflow cause" in row[2]
+                    ),
+                    None,
+                )
+                selected.extend((row[0], row[1]) for row in (cause, problem) if row)
+            else:
+                for text, source, _ in claims:
+                    owner, marker, quoted = text.partition(" reported: “")
+                    if marker and quoted.endswith("”"):
+                        question = deck_decision_question(owner, quoted[:-1])
+                        if question:
+                            selected.append((question, source))
+                            break
+                gate = next((row for row in claims if "decision gate" in row[2]), None)
+                if gate:
+                    selected.append((gate[0], gate[1]))
+            if selected:
+                notes = "\n".join(f"{text} [[{source}]]" for text, source in selected)
+                # Keep separators so stable heading and claim parsing still applies.
+                start = section.rfind(prompt)
+                parts[index + 1] = (
+                    section[:start]
+                    + f"Speaker notes: {notes}"
+                    + section[start + len(prompt) :]
+                )
+        return "".join(
+            parts[:1]
+            + [
+                f"## {parts[index]}{parts[index + 1]}"
+                for index in range(1, len(parts) - 1, 2)
+            ]
+        )
 
     @staticmethod
     def prompt(data):
@@ -2559,7 +2625,7 @@ class Harness:
                 if row.get("authority") not in ("derived", "generated")
                 and not WITHDRAWN_RECORD.search(row.get("title", ""))
             ]
-        facts = evidence_from(pack)
+        facts = evidence_from(pack, brief=decision_brief)
 
         def eligible_copy(fact):
             statement = supported_forms(fact, kind, contact, sender=voice["signature"])[
@@ -2606,7 +2672,9 @@ class Harness:
             if fact.source_id in historical or fact.text in used:
                 continue
             if decision_brief:
-                role = self.brief_requirement(fact.text, owner=fact.owner)
+                role = document_plan.brief_trial_requirement(
+                    fact.text, self.prompt(data), owner=fact.owner
+                ) or self.brief_requirement(fact.text, owner=fact.owner)
                 if role is None:
                     continue
                 category, heading = role
@@ -2725,8 +2793,11 @@ class Harness:
         if decision_brief:
             categories = (
                 "decision choice",
+                "tryout authorization",
+                "tryout data boundary",
                 "included scope",
                 "test boundary",
+                "out-of-scope uses",
                 "approval evidence",
                 "approval authority",
                 "approval authority limit",
@@ -2736,16 +2807,21 @@ class Harness:
                 "approval gate",
                 "blocked action",
                 "scheduling hold",
+                "tryout operating steps",
+                "existing procedure",
+                "measurement owner",
+                "error definition",
+                "unestablished target",
                 "failure contingency",
                 "passing contingency",
                 "immediate action",
                 "confirmed follow-up",
+                "conditional later decision",
+                "decision prerequisites",
                 "partial-clearance fallback",
                 "open question",
             )
-            first_by_category = {}
-            for row in requirements:
-                first_by_category.setdefault(row["category"], row)
+            first_by_category = document_plan.brief_decision_requirements(requirements)
             return [
                 first_by_category[category]
                 for category in categories

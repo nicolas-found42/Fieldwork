@@ -133,3 +133,70 @@ class DecisionBriefContingencyTest(unittest.TestCase):
                 harness.verify(
                     "warehouse", "brief", {**data, "body": first.replace(old, new)}
                 )
+
+    def test_mock_trial_brief_retains_operator_metrics_and_later_decision_conditions(
+        self,
+    ):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": "Prepare a decision brief on the equipment intake pilot and what would justify testing with actual deliveries.",
+            "pack": [
+                {
+                    "id": "training-meeting",
+                    "folder": "meetings",
+                    "body": "Tessa Gray: Ben may configure one scanner at the gatehouse from June 4 through June 8. "
+                    "Use dummy delivery records. The receiving team can route them through Expected and Verified.\n"
+                    "Pio Tan: I'll count sorting errors each shift. A sorting error is a practice record staff cannot route without calling the dispatcher.",
+                },
+                {
+                    "id": "approved-policy",
+                    "folder": "docs",
+                    "body": "Tessa Gray: Dummy records only for the practice run. Keep the existing delivery log in use. "
+                    "At the June 10 review, I may decide whether to approve a limited trial with real deliveries, but only after I receive Pio's error log and Daria's written confirmation that the scanner screen hides driver phone numbers.",
+                },
+                {
+                    "id": "training-admin",
+                    "folder": "docs",
+                    "body": "Daria Chen: I will verify the scanner view before June 10. "
+                    "Remote warehouse use is outside this decision. We have not set a target error rate.\n"
+                    "Leon Park: The shipping team can route them through Routing and Complete.",
+                },
+            ],
+        }
+        expected = {
+            "training-meeting": [
+                "Ben may configure one scanner at the gatehouse from June 4 through June 8.",
+                "The receiving team can route dummy delivery records through Expected and Verified.",
+                "Pio Tan said they would count sorting errors each shift.",
+                "A sorting error is a practice record staff cannot route without calling the dispatcher.",
+            ],
+            "approved-policy": [
+                "Dummy records only for the practice run.",
+                "Keep the existing delivery log in use.",
+                "At the June 10 review, Tessa Gray may decide whether to approve a limited trial with real deliveries only after receiving the required evidence.",
+                "The decision at the June 10 review requires Pio's error log and Daria's written confirmation that the scanner screen hides driver phone numbers.",
+            ],
+            "training-admin": [
+                "Daria Chen said they would verify the scanner view before June 10."
+            ],
+        }
+        original = harness.draft("receiving", "brief", data)
+        revised = harness.revise("receiving", "brief", {**data, "body": original})
+        for body in (original, revised):
+            for source, sentences in expected.items():
+                for sentence in sentences:
+                    self.assertIn(f"{sentence} [[{source}]]", body)
+            self.assertNotIn("through Routing and Complete", body)
+            self.assertEqual(
+                harness.coverage_findings("receiving", "brief", data, body), []
+            )
+            harness.verify("receiving", "brief", {**data, "body": body})
+        for altered in (
+            original.replace("may decide whether to approve", "will approve"),
+            original.replace(
+                "Pio's error log and Daria's written",
+                "Pio's error log or Daria's written",
+            ),
+        ):
+            with self.assertRaisesRegex(NeedsJudgment, "unsupported"):
+                harness.verify("receiving", "brief", {**data, "body": altered})

@@ -3,6 +3,8 @@
 import re
 from itertools import pairwise
 
+from judgments import TWO_MEASURE_CLAIM
+
 _EDITORIAL = re.compile(
     r"^(?:please\s+|if asked[, ]+)?(?:describe|write|say|claim|present|tell|prompt|"
     r"omit|insert|assume|imply|make|pretend|avoid|do not mention|only mention)\b|"
@@ -34,6 +36,20 @@ ROLES = tuple(
                 (
                     r"\b(?:forces?|causes?|leads? to|results? in)\b[^.?!]{0,70}\b"
                     r"(?:rework|delays?|duplicat\w*|repeat\w*|miss\w*|errors?|manual\w*)\b"
+                ),
+                (
+                    r"\b(?:has|have) to (?:work out|reconstruct|determine|trace)\b[^.?!]{0,100}"
+                    r"\b(?:which|who|what)\b"
+                ),
+            ),
+        ),
+        (
+            "operating trigger",
+            "Problem",
+            (
+                (
+                    r"\b(?:sometimes|occasionally|at times)\s+(?:sends?|issues?|receives?|submits?|replaces?|updates?)\b"
+                    r"[^.?!]{5,75}\bafter\b[^.?!]{5,90}\b(?:already|first|original|previous|earlier)\b"
                 ),
             ),
         ),
@@ -122,6 +138,35 @@ ROLES = tuple(
             ),
         ),
         (
+            "comparison cohort",
+            "Approach",
+            (
+                (
+                    r"\b(?:use|reuse|compare|sample|draw from)\s+(?:the\s+)?(?:same|identical|paired|matched)\b"
+                    r"[^.?!]{0,45}\b(?:archived|historical|retrospective)\b[^.?!]{5,110}"
+                ),
+            ),
+        ),
+        (
+            "measurement criteria",
+            "Evaluation",
+            (
+                TWO_MEASURE_CLAIM.pattern,
+                r"\b(?:primary|main|joint) (?:measure|metric|outcome)\b[^.?!]{0,50}\bwhether\b[^.?!]{0,105}\bboth\b",
+            ),
+        ),
+        (
+            "additional measure",
+            "Evaluation",
+            (
+                (
+                    r"\b(?:separate|secondary|additional) (?:measure|metric|outcome)\b[^.?!]{0,75}"
+                    r"\b(?:minutes|hours|time|effort)\b"
+                ),
+                r"\b(?:staff|operator|reviewer) (?:minutes|hours|time|effort)\b[^.?!]{0,65}\b(?:separately|as a separate)\b",
+            ),
+        ),
+        (
             "measurement method",
             "Evaluation",
             (
@@ -134,6 +179,14 @@ ROLES = tuple(
                     r"\b(?:measure|count|compare|sample|record)\b[^.?!]{0,90}\b"
                     r"(?:compared? (?:with|against)|against (?:a|the) baseline|before and after|control group)\b"
                 ),
+                r"\bcompare\s+(?:the\s+)?(?:reconstruction|workflow|process|method|results)\b[^.?!]{5,110}\b(?:with|against)\b",
+            ),
+        ),
+        (
+            "measurement cutoff",
+            "Evaluation",
+            (
+                r"\b(?:use|treat|take)\s+each\b[^.?!]{6,90}\b(?:as|for) the cutoff\b[^.?!]{3,75}\b(?:separately|individually)\b",
             ),
         ),
         (
@@ -149,6 +202,7 @@ ROLES = tuple(
                     r"\b(?:missing|blank|unrecorded|unknown|incomplete)\b[^.?!]{0,40}\b"
                     r"(?:are|would be|will be) (?:counted|recorded|logged|reported|tracked) separately\b"
                 ),
+                r"\b(?:count|mark|report|record|classify)\b[^.?!]{0,23}\bas (?:unverifiable|unknown|missing)\b[^.?!]{0,24}\bnot\b",
             ),
         ),
         (
@@ -179,6 +233,10 @@ ROLES = tuple(
                     r"(?:results?|findings?|measurements?|outcomes?|figures?|baselines?)\b(?:[^.?!]{0,35}\b"
                     r"(?:yet|pending|available|established|agreed|reported|measured|recorded)\b|[.!?]?$)"
                 ),
+                (
+                    r"\b(?:have|has) no (?:baseline (?:figures?|data|measurements?)|baselines?)\b"
+                    r"(?:\s+(?:or|and) (?:finished|completed|validated) (?:comparisons?|analyses|results?))?[.!?]?$"
+                ),
             ),
         ),
         (
@@ -187,6 +245,26 @@ ROLES = tuple(
             (
                 r"\b(?:estimate|projection|forecast)(?:s)?\b[^.?!]{0,55}\b(?:only|rather than|subject to|depends? on)\b",
                 r"\b(?:if|would be|treated as|reported as|described as|regarded as)\b[^.?!]{0,100}\b(?:an? )?(?:estimate|projection|forecast)\b",
+            ),
+        ),
+        (
+            "study authorization decision",
+            "Next steps",
+            (
+                (
+                    r"\b(?:first\s+)?(?:vote|decide|choose)\s+(?:on\s+)?whether to (?:run|begin|conduct|authorize|start|commission|approve)\b"
+                    r"[^.?!]{0,45}\b(?:study|assessment|analysis|comparison|evaluation)\b"
+                ),
+            ),
+        ),
+        (
+            "later trial decision",
+            "Next steps",
+            (
+                (
+                    r"\bdecision\s+(?:on|to|whether)\b[^.?!]{0,65}\b(?:live|production|real)\b[^.?!]{0,45}"
+                    r"\b(?:after|until)\b[^.?!]{0,70}\b(?:study|comparison|results?|evaluation)\b"
+                ),
             ),
         ),
         (
