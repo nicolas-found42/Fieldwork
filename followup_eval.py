@@ -645,9 +645,7 @@ def reader_summary(outcomes, total):
     # Missing evaluations cannot undo an explicit rejection or move a score
     # over a threshold that even perfect remaining edits could not reach.
     possible_light = (metrics["under_20_percent"] + unrated) / total
-    minimum_macro = (
-        sum(row["edit"]["rate"] for row in outcomes if row["edit"] is not None) / total
-    )
+    minimum_macro = (metrics["macro_rate"] or 0.0) * metrics["compared"] / total
     cannot_pass = (
         rejected
         or not unrated
