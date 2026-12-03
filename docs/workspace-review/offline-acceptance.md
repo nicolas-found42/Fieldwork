@@ -320,3 +320,47 @@ The generated brief kept both caption holds, the paper carried the shared-case c
 The task list was the sole draft below 20% word edits, with 4 edits across 38 original words. The internal brief identified the approved holders and preserved the caption constraints, but omitted that Alex could place the holder order now. The reader judged the other seven drafts context-complete. The independent reviewers used different groupings of required evidence across the two packaged runs.
 
 This exposed repeat passed offline completion and missed the proposed editorial, context-hit, and factual targets. Seller acceptance remains unmeasured. [Offline evaluation archive](offline-evaluation.zip)
+
+## Additional exposed brief and prose checks
+
+A focused rerun of the previously reviewed internal brief restored the immediate action omitted in the second packaged run. The draft says Alex can submit the approved 40-holder order now and preserves the five other cited evidence groups, including the caption hold and partial rights clearance. It reached offline review in 29.9 seconds with Markdown and Word exports. The final Gemma and deterministic checks passed, and three warnings remained. This test used application fingerprint `cd2f05d773ac6a06b7ca1db31365b2979edcd3efcaf492c23fa90a867f22b562`. [Offline evaluation archive](offline-evaluation.zip)
+
+Two separate exposed narrative requests, for positioning and a partner brief, ran with the selected Gemma on fingerprint `83bd7a985a271804398f46d558d8fe0de3338e8828a13facdedcee94c05c3173`. Both reached offline review in about 31 seconds, passed the final model and deterministic verification, and carried four warnings each. The receipt records accepted prose changes and rejected proposals. A later deterministic probe reused the original rows to check a proposed sentence combining the prepaid shelf's staffing and visibility evidence. It records the original model rejection and the revised deterministic eligibility checks. [Offline evaluation archive](offline-evaluation.zip)
+
+A three-case follow-up comparison used known synthetic requests and the same pinned Gemma revision before and after the prose change. Two drafts reached review in each run. Rowan’s draft used no quotation frames in the later run compared with two earlier. Its word distance to the same saved editor rewrite fell from 53 to 42 for the measured body text. The H12 draft body was identical, and H02 remained blocked in that comparison. A separate later H02 rerun reached offline review in 50.6 seconds and exported Markdown after final Gemma and deterministic verification passed. It retained four warnings, including concerns about source attribution and coverage. The latest H02 receipt is separate from the earlier paired comparison and the independent packaged scores. [Offline evaluation archive](offline-evaluation.zip)
+
+## Later signed package replay of the sixth cohort
+
+On December 3, 2026, the later signed Fieldwork build completed the same eight previously exposed cases at 12:52 UTC. Its packaged Python fingerprint was `516c42612456833bd5497d6fe36ac56b0363179f9430bbd13ed27ff57920e56c`, and its checkout fingerprint was `e8a6b136b3811598959e941572e6d0141cbfbb0207f10010feaecf34459f5547`. All 50 shipped source files matched the checkout. The signed staging build and per-user installation shared their native binary and signature resources. Both this and the three-case first look below used the same pinned Gemma with default configuration and only local inference. [Offline evaluation archive](offline-evaluation.zip)
+
+All eight requests reached offline review and produced their 15 planned exports with empty outboxes. Ready jobs took 16.1–58.5 seconds, with a median of 31.4 seconds. All eight passed final model and deterministic verification. The critic requests returned 71 of 96 structured responses and 9 of 24 batches completed all four axes. Twenty-five calls reached a timeout or deadline and the jobs carried 47 review warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+| Measure | Later signed replay |
+| --- | ---: |
+| Reached offline review | 8/8 |
+| Accepted after independent editing | 8/8 |
+| Development light-edit acceptance | 1/8 |
+| Words changed across development edits | 501/851 (58.9%) |
+| Development context hits | 8/8 |
+| Required fact groups missing | 0/45 |
+| Cases with material unsupported claims | 0/8 |
+
+The editor found that the internal brief now preserved Alex’s immediate 40-holder order along with the distinct caption conditions. The task list again had the only light edits, with 4 edits across 38 original words. The replay passed its synthetic offline, context, and factual targets and missed the editorial targets. Actual seller acceptance remains unmeasured. [Offline evaluation archive](offline-evaluation.zip)
+
+## First look on three fresh signed-package cases
+
+The same signed build completed three newly authored requests at 12:55 UTC on December 3, 2026. The author froze a follow-up, an internal brief, and a white paper with fictional source evidence and separate scoring criteria before generation. The normal workflow received the runtime projection with reference and rubric withheld. An independent reader saw the shuffled request, evidence, and draft for each case. [Offline evaluation archive](offline-evaluation.zip)
+
+All three requests reached offline review with six exports and empty outboxes. Ready jobs took 30.5–88.2 seconds. All three passed final model and deterministic verification. The model returned 22 of 40 structured critic responses, with all four axes completed in two of ten batches. Eighteen calls timed out or met the deadline, and the jobs carried 29 warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+| Measure | Three-case first look |
+| --- | ---: |
+| Reached offline review | 3/3 |
+| Accepted after independent editing | 3/3 |
+| Development light-edit acceptance | 0/3 |
+| Words changed across development edits | 390/294 (132.7%) |
+| Development context hits | 1/3 |
+| Required fact groups missing | 12/29 |
+| Cases with material unsupported claims | 0/3 |
+
+The follow-up was context-complete. The brief omitted six groups, including the mock-board authorization and evaluation rules and the two gates on the live-ticket decision. The white paper omitted six groups, including the exact historical comparison set, both success measures, and the initial approval vote. The three-case first look passed offline completion and missed its synthetic quality gate. A higher-than-100% word-edit rate reflects insertions and other edits relative to the shorter original draft. [Offline evaluation archive](offline-evaluation.zip)
