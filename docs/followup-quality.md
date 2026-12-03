@@ -55,3 +55,21 @@ To benchmark the no-server writer, use `--writer recorded` and omit the model an
 The frozen laptop setting uses Gemma 4 26B with evidence-point drafting and independently checked sentence repairs. It was selected on development data. A larger Gemma 4 31B returned one verified model email and one extractive fallback on two development accounts. A separate plain-prose writer with two illustrative emails returned no verified emails on those same two accounts. The preceding 26B point-based writer returned emails on all ten development accounts, but one blinded editor still made 610 edits to 567 words (107.6%). The held-out trial tests whether the localized repair improves the customer-facing result. The Pages deployment exercises the model-free path.
 
 On the receiving-pilot development case, the revised download explicitly conditions selecting the start date on confirming the two shift leads. The scoped stores, pilot duration and sample-log deadline remained in the email. The screenshot uses the exact exported text from the evaluated workspace. [Before and after the repair](followup-evidence/verified-omission-repair.jpg)
+
+### Held-out results for the first candidate
+
+At commit `4a07d3c`, the laptop returned a reviewable email on **13 of 15** previously unseen requests. Eight used verified model output and five used the local extractive fallback. Two requests produced the wrong set of deliverables. All 15 remain in the acceptance denominator.
+
+| Frozen comparison | Ready | Pooled word edits | Mean per delivered draft | Under 20%, all requests |
+| --- | ---: | ---: | ---: | ---: |
+| Original recorded writer, one editor | 10/15 | 517/431 (120.0%) | 126.7% | 0/15 |
+| Automatic laptop writer, editor A | 13/15 | 407/602 (67.6%) | 69.6% | 4/15 |
+| Automatic laptop writer, editor B | 13/15 | 442/602 (73.4%) | 74.9% | 3/15 |
+
+The candidate failed the edit target. An independent factual auditor found required content missing in 12 cases, including the two missing emails. One also made an unsupported commitment. In a separate check, Jev marked all 34 declarative statements presented to it as supported, with six requiring review at the chosen confidence threshold. It missed the auditor's contextual finding and could not measure missing content. The two editors worked in independent blinded AI sessions, so these results measure an offline drafting proxy. Seller acceptance remains unmeasured.
+
+The evidence archive contains the original synthetic accounts, frozen runtime and weights, scored exports, reviewers’ edits, factual audit, claim checks and baseline. To reproduce the candidate scores, extract it and run the command below from the checkout with `trial` pointing to the extracted folder. The command exits with status 1 for the observed failed qualification. [Download the first held-out trial](followup-evidence/primary-offline-trial.zip)
+
+```sh
+python3 -m followup_eval score --cases "$trial/corpus.json" --run "$trial/drafts.json" --edits "$trial/reader-a.json" --edits "$trial/reader-b.json" --audit "$trial/audit.json" --legacy --out "$trial/replayed.json"
+```
