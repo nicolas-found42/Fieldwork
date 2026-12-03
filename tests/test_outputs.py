@@ -2,6 +2,7 @@
 
 import json
 import posixpath
+import re
 import unittest
 from io import BytesIO
 from xml.etree import ElementTree as ET
@@ -510,6 +511,38 @@ class Outputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Download the Word file"):
             export_artifact(multilingual, "pdf")
         self.assertTrue(export_artifact(multilingual, "docx")[2])
+
+    def test_pdf_keeps_wrapped_headings_and_subheadings_with_cited_content(self):
+        intro = "  \n".join(f"Result row {i:02d}" for i in range(40))
+        heading = (
+            "Recommendations for confirming the measurement procedure "
+            "across participating locations"
+        )
+        body = (
+            f"# Review\n\n{intro}\n\n## {heading}\n\n"
+            "### Eligibility\n\nThe review remains open. [[fenwick-deal]]"
+        )
+        _, _, pdf = export_artifact(draft("white_paper", body=body), "pdf")
+        page_text = [
+            [
+                bytes.fromhex(value.decode()).decode("cp1252")
+                for value in re.findall(rb"<([\da-f]*)> Tj", stream)
+            ]
+            for stream in re.findall(rb"\nstream\n(.*?)endstream", pdf, re.DOTALL)
+        ]
+        self.assertEqual(len(page_text), 2)
+        self.assertEqual([line for line in page_text[0] if line][-1], "Result row 39")
+        self.assertEqual(
+            [line for line in page_text[1] if line][:4],
+            [
+                "Recommendations for confirming the measurement procedure across",
+                "participating locations",
+                "Eligibility",
+                "The review remains open. [1]",
+            ],
+        )
+        self.assertIn(b"/Count 2 /Kids [ 5 0 R 7 0 R ]", pdf)
+        self.assertTrue(all(f"Result row {i:02d}" in page_text[0] for i in range(40)))
 
     def test_empty_and_unsupported_exports_fail_locally(self):
         job = draft("email")

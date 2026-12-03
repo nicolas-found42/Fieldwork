@@ -225,6 +225,29 @@ def _pdf_stream(lines):
     return f"<< /Length {len(body)} >>\nstream\n".encode() + body + b"endstream"
 
 
+def _pdf_pages(lines):
+    """Keep wrapped headings with the first nonblank line that follows them."""
+    capacity = 44
+    pages = [[]]
+    start = 0
+    while start < len(lines):
+        end = start + 1
+        if lines[start][0]:
+            # Include successive heading fragments, subheadings and their spacing.
+            while end < len(lines) and (lines[end][0] or not lines[end][1].strip()):
+                end += 1
+            end = min(end + 1, len(lines))
+        length = end - start
+        if length <= capacity < len(pages[-1]) + length:
+            pages.append([])
+        for line in lines[start:end]:
+            if len(pages[-1]) == capacity:
+                pages.append([])
+            pages[-1].append(line)
+        start = end
+    return pages
+
+
 def render_pdf(markdown, *, source_ids=()):
     lines = [
         (level, segment)
@@ -232,7 +255,7 @@ def render_pdf(markdown, *, source_ids=()):
         for physical in line.split("\n")
         for segment in wrap(physical, 52 if level == 1 else 66 if level else 80) or [""]
     ]
-    pages = [lines[i : i + 44] for i in range(0, len(lines), 44)] or [[]]
+    pages = _pdf_pages(lines)
     kids = " ".join(f"{5 + 2 * i} 0 R" for i in range(len(pages)))
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
