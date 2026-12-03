@@ -182,7 +182,7 @@ The independent reviewer accepted all eight only after editing them. The task li
 
 The repeat passed offline completion and missed the synthetic editorial and factual targets. Actual seller acceptance remains unmeasured. The corrected normal and recorded routing runs share application fingerprint `3f0112a911028b46f99db4b7bd9696c6b0525d12d74f12639ee06595ae5e54b2`. [Offline evaluation archive](offline-evaluation.zip)
 
-## Final exposed-document Gemma checks
+## Exposed CRM, partner brief, and deck replays
 
 The three exposed fifth-cohort documents also ran through the normal workspace with pinned Gemma on application fingerprint `d724572e96a4a323e6feefb88c66c951de2be0ca10e24a06e01097c71cdf2699`. All three reached review offline and passed the 12 focused checks in the replay receipt. Model and deterministic verification passed for each. The CRM note retained the deal progression, unapproved terms, scoped question, and named Legal owner. The partner brief retained the time zone, both contributions and approvals, and unconfirmed hosting. The deck kept the shared-folder practice under the current workflow, with the reviewer choice and approval in the decision section.
 
@@ -191,3 +191,31 @@ The deck still opened with walkthrough context, followed by the actual problem o
 ## Structured task-owner replay
 
 The final parser replayed the original fifth-cohort task draft and its saved editor text with the original source pack. The structured preview, JSON export, and prepared HubSpot and Asana payloads agreed on the three corrected owners. Titles, source IDs in the cited draft, and the two due dates plus the undated item stayed the same. This local check used the existing text without another model call or provider write. It leaves the fifth blind score unchanged. [Offline evaluation archive](offline-evaluation.zip)
+
+## Exposed internal brief, messaging, and white paper replays
+
+The three fifth-cohort cases reached review offline in the normal workspace using pinned Gemma on application fingerprint `36f965a320023f956267953f0b1ad75e6ef39028e806b8522fd5974cc2a25d47`. The replay covered 18 of 20 targeted checks. The internal brief and messaging each covered all six checks. The white paper covered six of eight. Model and deterministic verification passed for all three drafts.
+
+The white paper retained the proposed six-week scope, the unapproved start, Friday measurements, aggregate reporting, the absence of a baseline, and the week-six decision. It omitted the navigator’s responsibility for updating the existing register and the four fields excluded from the trial log. The automatic drafts carried zero warnings for the brief, one for messaging, and nine for the paper. A recorded replay on the same application fingerprint also reached review on all three cases and covered the same 18 checks. Both sets are targeted development evidence. The blind scores remain as recorded. [Offline evaluation archive](offline-evaluation.zip)
+
+A later targeted Gemma replay of the same exposed white paper restored both missing details. It says the navigators would update the current register and explicitly excludes names, contact information, device details, and case descriptions from the trial log. On application fingerprint `165aa83d0b607c5ea38da3701e6385811cb8e88fb9b780b5f2b78ea52a9e8539`, the paper reached review offline in 34.8 seconds and exported Markdown, Word, and PDF. It passed all nine targeted author checks and model and deterministic verification. The workflow kept the source-based prose after rejecting three rewrites that changed commitments or conditions. Nine critic warnings remained. This targeted check leaves the earlier blind scores unchanged. [Offline evaluation archive](offline-evaluation.zip)
+
+## Installed-runtime repeat of the fifth cohort
+
+The installed Fieldwork 0.1.0 package replayed the same eight previously exposed fictional requests through its bundled workspace pipeline with the default configuration. The packaged Python fingerprint was `5b4b10450901a771f7a22a1032916f8d7ed35a6e4b3a33515568e65c725d82cc`. Its 40 bundled modules matched their full checkout counterparts byte for byte. The full checkout fingerprint was `165aa83d0b607c5ea38da3701e6385811cb8e88fb9b780b5f2b78ea52a9e8539`, with two development utilities outside the package.
+
+All eight requests reached review offline and generated their 15 expected exports. Each ended with an empty outbox. Request times ranged from 6.3 to 39.7 seconds. Gemma wrote seven initial drafts, and the task used extractive fallback. Seven requests finished with model and deterministic verification. The email finished with deterministic verification when the model was unavailable after an editor fallback. These are generation results on previously exposed inputs. [Offline evaluation archive](offline-evaluation.zip)
+
+A separate Codex reviewer evaluated the installed repeat’s shuffled packet. The reviewer received the original requests, source records, and returned drafts. The packet omitted the references, author criteria, and previous reviews.
+
+| Measure | Observed |
+| --- | ---: |
+| Reached review offline | 8/8 |
+| Development light-edit acceptance | 0/8 |
+| Words changed across development edits | 765/878 (87.1%) |
+| Development context hits | 1/8 |
+| Required fact groups missing | 17/58 |
+| Cases with missing required information | 7/8 |
+| Cases with material unsupported claims | 0/8 |
+
+The reviewer accepted all eight drafts after editing. The task list was the sole context-complete draft and still needed edits above the light-edit threshold. The installed white paper carried the two facts verified in the targeted replay. The broader review identified two different omissions, covering the staff on each side of the current handoff and continuation of existing appointments and desk service. Other gaps included the follow-up’s exact timing and recipient order, the partner outline’s privacy condition, and Legal’s next action before the CRM reply. The independent reviewers grouped required facts differently across runs. The installed repeat failed its synthetic quality gate, and seller acceptance remains unmeasured. [Offline evaluation archive](offline-evaluation.zip)
