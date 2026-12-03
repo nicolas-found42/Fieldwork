@@ -7,7 +7,7 @@ from unicodedata import normalize
 
 from judgments import HYPE, SUSPECT_INPUT, key
 
-MODEL = "qwen3:14b"
+MODEL = "gemma4:26b"
 SECONDS = 90
 SOURCE_ID = re.compile(r"[\w][\w.:/-]{0,127}")
 COURTESY = {

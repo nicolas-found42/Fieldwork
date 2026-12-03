@@ -408,7 +408,7 @@ class Harness:
         self, directory=None, writer_mode="recorded", *, config=None, adapters=None
     ):
         self.config = config if config is not None else job_config(directory)
-        self.followup_strategy = self.config.get("followup_strategy", "direct")
+        self.followup_strategy = self.config.get("followup_strategy", "points")
         if self.followup_strategy not in ("direct", "points"):
             raise ValueError("Select direct or points for follow-up drafting.")
         self.adapters = adapters or {}

@@ -49,3 +49,7 @@ python3 -m followup_eval score --cases "$cases" --run "$run_dir/drafts.json" --e
 ```
 
 To benchmark the no-server writer, use `--writer recorded` and omit the model and strategy flags. To measure a seller's actual approvals and rejections already stored on a laptop, use `python3 -m evaluation /path/to/workspace` or open **Activity → Quality measurements**.
+
+## First held-out candidate
+
+The frozen laptop setting uses Gemma 4 26B with evidence-point drafting and independently checked sentence repairs. It was selected on development data. A larger Gemma 4 31B returned one verified model email and one extractive fallback on two development accounts. A separate plain-prose writer with two illustrative emails returned no verified emails on those same two accounts. The preceding 26B point-based writer returned emails on all ten development accounts, but one blinded editor still made 610 edits to 567 words (107.6%). The held-out trial tests whether the localized repair improves the customer-facing result. The Pages deployment exercises the model-free path.

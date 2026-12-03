@@ -34,13 +34,13 @@ Typed and spoken prompts share the same job pipeline. **Start voice session** st
 
 The vault holds Markdown notes with frontmatter, source IDs and wikilinks. Open the mounted workspace's `vault/` folder in Obsidian. Connector cursors and generated copies live in `vault/_system/`. External edits are preserved. Raw provider records, local annotations, entity summaries, and approved work have distinct provenance in retrieval. The simulated catalog covers email, calendar, Drive documents, sheets and slides, CRM, Notion, Asana, Slack, meeting transcripts, local files, and Taming the Dragon.
 
-The laptop starts in `--writer auto` mode. Prepared demo requests use recorded local drafts. For a follow-up about a new conversation, Fieldwork can compose and check the email against its sources using an installed Ollama model on this laptop. To enable this path, run `ollama pull qwen3:14b` while online and keep Ollama running. The download is about 9.3 GB. The app never downloads models when drafting. If local inference is unavailable, Fieldwork can still assemble a source-based draft. Use `--writer recorded` to run without a model server. The browser demo always uses this model-free mode.
+The laptop starts in `--writer auto` mode. Prepared demo requests use recorded local drafts. For a follow-up about a new conversation, Fieldwork can compose and check the email against its sources using an installed Ollama model on this laptop. To enable this path, run `ollama pull gemma4:26b` while online and keep Ollama running. The download is about 16 GB. The app never downloads models when drafting. If local inference is unavailable, Fieldwork can still assemble a source-based draft. Use `--writer recorded` to run without a model server. The browser demo always uses this model-free mode.
 
 Each job keeps its source pack, review findings, writer and fallback trace, and revisions. Customize the installed writer, budget or voice with a workspace `harness.json`. For example, the following settings select the local writer explicitly.
 
 ```json
 {
-  "roles": {"writer": "ollama:qwen3:14b", "editor": "extractive-v1"},
+  "roles": {"writer": "ollama:gemma4:26b", "editor": "extractive-v1"},
   "budgets": {"deck": {"rounds": 3, "tokens": 5400, "seconds": 60}},
   "voice": {"greeting": "Hello", "closing": "Thank you,", "max_sentence_words": 24}
 }
