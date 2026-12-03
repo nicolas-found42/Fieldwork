@@ -86,8 +86,10 @@ PLANNER_RULES = {
     "task": r"\b(?:tasks?|to.dos?|action items)\b",
     "email": (
         r"\b(?:e[ -]?mails?|follow[ -]?ups?|replies|reply to|respond to|post[ -]call thank[ -]you)\b"
-        r"|\b(?:write|draft|prepare|compose)\b[^.!?\n]{0,50}\b(?:note|message)\s+(?:"
+        r"|\b(?:write|draft|prepare|compose)\b[^.!?\n]{0,50}\b(?:note|message|recap|summary)\s+(?:"
         r"(?:to|for)\s+\w+|i can send|after (?:the|our)\b)"
+        r"|\b(?:send|write)\s+(?:[A-Z][\w’'-]*\s+){1,2}(?:a|the)\s+(?:(?:short|brief|quick)\s+)?(?:note|message|recap)\b"
+        r"|\bput\b[^.!?\n]{0,60}\bin writing (?:to|for)\b"
     ),
     "brief": r"\b(?:account\s+|internal\s+)?briefs?\b",
 }
@@ -206,9 +208,16 @@ def plan(prompt, note=False, *, strict=False):
     ):
         for clause in BREAK.split(prompt):
             claimed = []
-            cutoff = CONTEXT_TAIL.search(clause)
+            # In "After reviewing the deck, draft an email", the opening clause
+            # identifies evidence. Keep it in the writer request, outside intent matching.
+            intent = clause
+            if CONTEXT_TAIL.match(clause.lstrip()):
+                action = ACTION.search(clause)
+                if action:
+                    intent = clause[action.start() :]
+            cutoff = CONTEXT_TAIL.search(intent)
             for kind, pattern in PLANNER_RULES.items():
-                for match in re.finditer(pattern, clause, re.IGNORECASE):
+                for match in re.finditer(pattern, intent, re.IGNORECASE):
                     start, end = match.span()
                     if (cutoff and start > cutoff.start()) or any(
                         start < high and end > low for low, high, _ in claimed
@@ -760,6 +769,7 @@ class Harness:
         limits = self.budget(kind, data)
         template = TEMPLATES[kind]
         draft_text = self.extractive(account, kind, data, limits)
+        chosen_model = "extractive-v1"
         attempt = None
         if adapter := self.adapters.get((role, model)):
             attempt = adapter(account, kind, data, limits)
@@ -796,6 +806,9 @@ class Harness:
                     verification_call=call_as(verifier),
                     plan_evidence=followup_model != WRITER_MODEL,
                 )
+                data["followup_review"]["writer"] = followup_model
+                data["followup_review"]["verifier"] = verifier
+                data.pop("writer_warning", None)
             except (OSError, ValueError, TypeError) as exc:
                 data.setdefault("trace", []).append(
                     {"stage": f"{role} fallback", "model": model, "detail": str(exc)}
@@ -804,6 +817,14 @@ class Harness:
                     data, contact_name(account, data), previous_copy
                 ):
                     draft_text = previous_copy
+                    chosen_model = "ollama:" + data["followup_review"]["writer"]
+                    data["writer_warning"] = (
+                        "The local editor could not verify the revision. Check the previous draft before approving."
+                    )
+                else:
+                    data["writer_warning"] = (
+                        "The local model could not produce a verified follow-up. Review the evidence-based fallback."
+                    )
         elif self.requires_local_model(role):
             try:
                 attempt = self.local_model(template, data, limits, role)
@@ -830,10 +851,12 @@ class Harness:
                 )
             else:
                 draft_text = attempt
+                chosen_model = model
         data.setdefault("trace", []).append(
             {
                 "stage": role,
-                "model": model,
+                "model": chosen_model,
+                "configured_model": model,
                 "prompt": self.prompt(data),
                 "instruction": data.get("instruction", ""),
                 "source_ids": [row["id"] for row in data.get("pack", ())],
@@ -887,6 +910,8 @@ class Harness:
             {"change", "current", "latest", "updated", "update"} & terms
         )
         pack = data.get("pack", [])
+        if kind == "email":
+            pack = followup_writer.eligible_pack(pack)
         ranks = {row["id"]: i for i, row in enumerate(pack)}
         sources = {row["id"]: row for row in pack}
         facts = [
@@ -1093,13 +1118,18 @@ class Harness:
         style = style_issues(body, headings, self.voice(data))
         grounding, support = verify_lines(
             body,
-            data.get("pack", []),
+            self.customer_evidence(kind, data),
             kind,
             allowed,
             headings,
             contact_name(account, data),
         )
         return grounding + style, support
+
+    @staticmethod
+    def customer_evidence(kind, data):
+        pack = data.get("pack", [])
+        return followup_writer.eligible_pack(pack) if kind == "email" else pack
 
     def critique(self, account, kind, data, *, section=None):
         model = self.roles["critics"]
@@ -1114,6 +1144,8 @@ class Harness:
         if self.requires_local_model("critics") and remaining > 0:
             findings = self.model_issues("critics", kind, data, remaining, report)
             scores.append(score("Model critique", findings, section))
+        if kind == "email" and data.get("writer_warning"):
+            scores.append(score("Follow-up writer", [data["writer_warning"]]))
         data.setdefault("trace", []).append(
             {
                 **report,
@@ -1160,7 +1192,7 @@ class Harness:
         template = TEMPLATES[kind]
         body = data.get("body", "")
         headings, allowed = self.allowances(account, kind, data)
-        pack = data.get("pack", [])
+        pack = self.customer_evidence(kind, data)
         contact = contact_name(account, data)
         voice = self.voice(data)
         fragments = re.split(r"(?m)^## (.+)$", body)
@@ -1250,7 +1282,9 @@ class Harness:
             data, contact_name(account, data), body
         )
         if reviewed_followup:
-            report["model"] = "local follow-up evidence review"
+            report["model"] = "ollama:" + data["followup_review"].get(
+                "verifier", "local follow-up verifier"
+            )
         if (
             trace
             and not issues

@@ -248,6 +248,11 @@ class HarnessTests(unittest.TestCase):
     def test_natural_followup_requests_do_not_include_context_artifacts(self):
         for request in (
             "Draft a note I can send to Kira about the pilot.",
+            "After reviewing the deck, draft an email to Kira.",
+            "Based on the call, write the follow-up to Kira.",
+            "Draft a recap to Kira about our call.",
+            "Can you send Kira a quick note with the plan?",
+            "Put our next steps in writing for Kira.",
             "Write the post-call thank-you for Mark.",
             "Draft a note for Erin after the pricing call.",
             "Write a short follow-up to Abe after today. Address the old deck.",
@@ -262,20 +267,25 @@ class HarnessTests(unittest.TestCase):
         call["body"] = (
             "Jules: Let's start on the night shift. Alex: I'll send the checklist by Thursday."
         )
-        positions = {row["id"]: i for i, row in enumerate(data["pack"], 1)}
+        from followup_writer import numbered_spans, source_records
+
+        _, index = numbered_spans(source_records(data["pack"]))
+        call_span = next(
+            number
+            for number, (identity, _) in index.items()
+            if identity == "fenwick-call"
+        )
         candidate = {
             "sentences": [
                 {
                     "text": "Thanks for the call.",
                     "paragraph": 1,
-                    "source": 0,
-                    "quote": "",
+                    "references": [],
                 },
                 {
                     "text": "I'll send the checklist by Thursday.",
                     "paragraph": 2,
-                    "source": positions["fenwick-call"],
-                    "quote": "I'll send the checklist by Thursday.",
+                    "references": [call_span],
                 },
             ]
         }
@@ -284,8 +294,7 @@ class HarnessTests(unittest.TestCase):
             "points": [
                 {
                     "point": "Alex sends the checklist Thursday.",
-                    "source": positions["fenwick-call"],
-                    "quote": "I'll send the checklist by Thursday.",
+                    "references": [call_span],
                 }
             ]
         }
@@ -307,6 +316,7 @@ class HarnessTests(unittest.TestCase):
         for update in (
             {"body": persisted["body"].replace("Thursday", "Friday")},
             {"profile": {"person": "Ari Smith"}},
+            {"profile": {"person": "Jules Park", "email": "other@example.com"}},
             {"pack": []},
         ):
             with self.subTest(update), self.assertRaises(NeedsJudgment):
