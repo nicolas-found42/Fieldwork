@@ -23,6 +23,11 @@ export function exchange(args) {
     worker.postMessage({ id, args });
   });
 }
+export async function exportArtifact(id, format) {
+  const { filename, mime, base64 } = await exchange({ action: "export", id, format });
+  const data = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+  return { filename, mime, bytes: new Blob([data], { type: mime }) };
+}
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register(new URL("./offline.js", import.meta.url))
     .then(() => navigator.serviceWorker.ready)

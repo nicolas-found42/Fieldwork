@@ -1,4 +1,4 @@
-"""Tap-to-record speech input with preinstalled local weights and ephemeral audio."""
+"""Transcribe bounded utterances with preinstalled local weights and ephemeral audio."""
 
 import os
 import shutil
@@ -19,7 +19,7 @@ MODEL = Path(
         / SNAPSHOT,
     )
 )
-CLI = ROOT / ".voice/bin/mlx_whisper"
+CLI = Path(os.environ.get("FIELDWORK_VOICE_CLI", ROOT / ".voice/bin/mlx_whisper"))
 FORMATS = {
     "audio/webm": "matroska",
     "audio/mp4": "mov",
@@ -32,12 +32,13 @@ LOCK = threading.Lock()
 def available():
     return bool(
         CLI.is_file()
+        and os.access(CLI, os.X_OK)
         and shutil.which("ffmpeg")
         and all((MODEL / f).is_file() for f in ("weights.npz", "config.json"))
     )
 
 
-def transcribe(data, mime):
+def transcribe(data, mime, *, scratch=None):
     if not available():
         raise ValueError(
             "Install the optional local voice runtime and cached model first."
@@ -47,7 +48,7 @@ def transcribe(data, mime):
     if not LOCK.acquire(blocking=False):
         raise ValueError("A recording is already being transcribed.")
     try:
-        with tempfile.TemporaryDirectory(prefix="fieldwork-voice-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="fieldwork-voice-", dir=scratch) as tmp:
             root = Path(tmp)
             audio = root / "recording"
             audio.write_bytes(data)
@@ -70,6 +71,8 @@ def transcribe(data, mime):
                     "1",
                     "-ar",
                     "16000",
+                    "-af",
+                    "highpass=f=100,afftdn=nr=8:nf=-45:tn=1",
                     str(wav),
                 ],
                 check=True,
@@ -84,6 +87,8 @@ def transcribe(data, mime):
                     str(MODEL.resolve()),
                     "--language",
                     "en",
+                    "--condition-on-previous-text",
+                    "False",
                     "--output-dir",
                     tmp,
                     "--output-name",

@@ -1,5 +1,6 @@
 """Build the public, self-contained Pages artifact from an explicit source allowlist."""
 
+import argparse
 import base64
 import hashlib
 import io
@@ -24,11 +25,18 @@ RUNTIME = [
 ]
 ENGINE = [
     "desk.py",
+    "evaluation.py",
     "vault.py",
     "scenarios.py",
     "judgments.py",
     "local_writer.py",
+    "harness.py",
+    "outputs.py",
+    "renders.py",
+    "vault_index.py",
+    "vault_sources.py",
     "fixtures/scenarios.json",
+    "fixtures/harness-eval.json",
     "fixtures/jev.json",
     "fixtures/local-writer.json",
 ]
@@ -39,9 +47,7 @@ def download(url):
         return response.read()
 
 
-def main():
-    runtime = OUT / "runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
+def install_runtime(runtime):
     archive = download(f"https://registry.npmjs.org/pyodide/-/pyodide-{VERSION}.tgz")
     if base64.b64encode(hashlib.sha512(archive).digest()).decode() != INTEGRITY:
         raise ValueError("Pyodide archive integrity check failed")
@@ -61,7 +67,73 @@ def main():
     (runtime / "LICENSE-Python").write_bytes(
         download("https://raw.githubusercontent.com/python/cpython/v3.12.7/LICENSE")
     )
-    for name in ("app.js", "favicon.svg", "style.css"):
+    # Build-only cache. The runtime can now be reused with the network disabled.
+    manifest = {
+        name: hashlib.sha256((runtime / name).read_bytes()).hexdigest()
+        for name in [
+            *RUNTIME,
+            package["file_name"],
+            "LICENSE-Pyodide",
+            "LICENSE-Python",
+        ]
+    }
+    (runtime / "verified.json").write_text(
+        json.dumps({"version": VERSION, "sha256": manifest}, indent=2)
+    )
+
+
+def runtime_package(runtime):
+    return json.loads((runtime / "pyodide-lock.json").read_text())["packages"][
+        "sqlite3"
+    ]["file_name"]
+
+
+def cached_runtime_ok(runtime):
+    try:
+        manifest = json.loads((runtime / "verified.json").read_text())
+        names = {
+            *RUNTIME,
+            runtime_package(runtime),
+            "LICENSE-Pyodide",
+            "LICENSE-Python",
+        }
+        return (
+            manifest["version"] == VERSION
+            and set(manifest["sha256"]) == names
+            and all(
+                hashlib.sha256((runtime / n).read_bytes()).hexdigest()
+                == manifest["sha256"][n]
+                for n in names
+            )
+        )
+    except (FileNotFoundError, ValueError, KeyError):
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Require an intact previously verified local runtime.",
+    )
+    args = parser.parse_args()
+    runtime = OUT / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    if not cached_runtime_ok(runtime):
+        if args.offline:
+            parser.exit(
+                1, "Run the initial build online to cache the pinned runtime.\n"
+            )
+        install_runtime(runtime)
+    assets = [
+        "app.js",
+        "favicon.svg",
+        "style.css",
+        "voice-session.js",
+        "voice-processor.js",
+    ]
+    for name in assets:
         shutil.copyfile(ROOT / "public" / name, OUT / name)
     html = (
         (ROOT / "public/index.html")
@@ -85,13 +157,11 @@ def main():
             )
     files = [
         "index.html",
-        "app.js",
-        "style.css",
-        "favicon.svg",
+        *assets,
         "desk.zip",
         "browser-client.js",
         "desk-worker.js",
-        *["runtime/" + f for f in [*RUNTIME, package["file_name"]]],
+        *["runtime/" + f for f in [*RUNTIME, runtime_package(runtime)]],
     ]
     version = hashlib.sha256(
         b"".join((OUT / f).read_bytes() for f in files)

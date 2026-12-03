@@ -1,15 +1,26 @@
-"""A pinned local Ollama writer. Its fixed loopback endpoint accepts no external URL."""
+"""Local Ollama writer. Its fixed loopback transport accepts no external URL."""
 
 import json
+import time
 from urllib import request
+from urllib.error import HTTPError
 
 from scenarios import CASES, ROOT
 
 WRITER_MODEL = "qwen3:0.6b"
 WRITER_DIGEST = "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435"
 CACHE = ROOT / "fixtures/local-writer.json"
-# Ignore system HTTP proxy configuration even for the local model server.
-LOOPBACK = request.build_opener(request.ProxyHandler({}))
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise HTTPError(
+            req.full_url, code, "Local inference cannot redirect.", headers, fp
+        )
+
+
+# Ignore proxies even for the local model server and reject redirection.
+LOOPBACK = request.build_opener(request.ProxyHandler({}), NoRedirect())
 
 
 def payload(account, kind, pack):
@@ -35,23 +46,47 @@ def payload(account, kind, pack):
     }
 
 
-def generate(body):
-    with LOOPBACK.open("http://127.0.0.1:11434/api/tags", timeout=3) as result:
-        models = json.load(result).get("models", [])
+def local_json(req, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Local inference exceeded its budget.")
+    with LOOPBACK.open(req, timeout=remaining) as response:
+        data = bytearray()
+        while len(data) <= 2_000_000:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Local inference exceeded its budget.")
+            chunk = response.read1(16_384)
+            if not chunk:
+                return json.loads(data)
+            data.extend(chunk)
+    raise ValueError("Local inference returned too much data.")
+
+
+def generate(body, *, timeout=45, expected_digest=WRITER_DIGEST):
+    deadline = time.monotonic() + timeout
+    model = body["model"]
+    tag_deadline = min(deadline, time.monotonic() + 3)
+    models = local_json("http://127.0.0.1:11434/api/tags", tag_deadline).get(
+        "models", []
+    )
     if not any(
-        m.get("name") == WRITER_MODEL and m.get("digest") == WRITER_DIGEST
-        for m in models
+        item.get("name") == model
+        and item.get("size", 0) > 0
+        and not item.get("remote_host")
+        and not item.get("remote_model")
+        and item.get("details", {}).get("format") == "gguf"
+        and (expected_digest is None or item.get("digest") == expected_digest)
+        for item in models
     ):
-        raise ValueError("The prepared local writer revision is not installed.")
+        raise ValueError("The configured local model revision is not installed.")
     req = request.Request(
         "http://127.0.0.1:11434/api/generate",
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with LOOPBACK.open(req, timeout=45) as result:
-        parsed = json.load(result)
+    parsed = local_json(req, deadline)
     if (
-        parsed.get("model") != WRITER_MODEL
+        parsed.get("model") != model
         or not parsed.get("done")
         or not parsed.get("response", "").strip()
     ):

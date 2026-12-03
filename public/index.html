@@ -18,10 +18,12 @@
         <a href="#desk">Flight desk</a><a href="#queue">Review queue</a
         ><a href="#vault">Vault</a><a href="#activity">Activity</a>
       </nav>
-      <span class="local"><i></i>Local workspace</span>
+      <span class="local"><i aria-hidden="true"></i><span id="storage-label">Local workspace</span></span>
+      <span id="mic-indicator" aria-live="polite"></span>
     </header>
     <main id="main"><p>Opening your local workspace…</p></main>
-    <dialog id="modal">
+    <footer id="storage-status"></footer>
+    <dialog id="modal" aria-labelledby="modal-label">
       <div class="modalbar">
         <span id="modal-label"></span
         ><button id="close" aria-label="Close">×</button>

@@ -28,3 +28,38 @@ The standard-length fixture matrix below was exercised offline. Ready means the 
 The regression suite prohibits socket connections on the recorded-writer path. It covers crash recovery from a persisted checkpoint, unknown requests, edit invalidation, locally edited files, stale-source rejection, bulk rollback, and idempotent approval. Browser walkthroughs exercised both recorded first drafts and fresh local Ollama generation. Each covered offline drafting, stale-source comparison after reconnect, regeneration, and approval into the two mock destinations. A narrow mobile viewport check found no horizontal document overflow. Real account authorization, delivery, and a 24-hour session remain untested. [Regression tests](../tests/test_desk.py)
 
 Jev checked the anonymized synthetic test results. The full project diff stayed in the local workspace for review.
+
+## Laptop PRD implementation evidence
+
+The earlier measurements above describe the original prototype. This review used fictional provider records and disposable workspaces. Native storage, native input, and export formats each had a dedicated research assignment. All three returned implementation evidence.
+
+- macOS supports encrypted read/write disk images. The laptop implementation uses an APFS sparse bundle and stores the generated unlock secret in the local Keychain. A throwaway keychain and encrypted image exercised create, unlock, exclusive access, rejection of an incorrect passphrase, detach, and reopen. [Apple Disk Utility](https://support.apple.com/guide/disk-utility/create-a-disk-image-dskutl11888/mac) · [Apple Keychain Services](https://developer.apple.com/documentation/security/using-the-keychain-to-manage-user-secrets)
+- The menu bar shell uses AppKit and an embedded WKWebView. Web Audio processes utterances, and FFmpeg and locally cached Whisper weights provide on-device transcription. A headless Chromium fake microphone drove two utterances across a navigation change. Physical microphone behavior in cabin noise and delivery of the global shortcut by WindowServer still need real-device observation. [Apple NSStatusBar](https://developer.apple.com/documentation/appkit/nsstatusbar) · [Web Audio worklet specification](https://webaudio.github.io/web-audio-api/#AudioWorkletProcessor)
+- Offline document rendering uses local ZIP/XML packages. Editable PowerPoint slides include speaker-note parts. Headless LibreOffice opened the generated DOCX and PPTX and retained notes on a presentation round trip. The portable PDF writer uses WinAnsi fonts, with DOCX available for wider character coverage. [WordprocessingML document structure](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document) · [PresentationML structure](https://learn.microsoft.com/en-us/office/open-xml/presentation/structure-of-a-presentationml-document) · [Notes slides](https://learn.microsoft.com/en-us/office/open-xml/presentation/working-with-notes-slides) · [PDF 1.7 reference](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf)
+- Ollama exposes installed model identities over its local API and accepts schema-constrained responses. Fieldwork restricts inference to loopback. The fixture path continues to work with sockets disabled. [Local model list](https://docs.ollama.com/api/tags) · [Generation API](https://docs.ollama.com/api/generate)
+
+## Phase 1 harness and golden examples
+
+The desktop harness can select a local model independently for planning, reranking, writing, criticism, verification, and editing. Place a JSON configuration named `harness.json` directly in the selected app data directory. An empty or absent file uses the offline built-in roles and retains the recorded demonstration cases. Explicit roles use installed Ollama model names with tags. The app checks local model metadata, uses a fixed loopback address, rejects redirects, and keeps deterministic source and voice checks in the approval path. The decision adapters use the Ollama schema field and validate the returned role fields. [Generate API](https://docs.ollama.com/api/generate) · [Installed models and digests](https://docs.ollama.com/api/tags) · [Structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+```json
+{
+  "roles": {
+    "planner": "rules-v1",
+    "retriever": "hybrid-v1",
+    "writer": "ollama:qwen3:0.6b",
+    "critics": "rubrics-v1",
+    "verifier": "grounded-v1",
+    "editor": "extractive-v1"
+  },
+  "budgets": {
+    "deck": {"rounds": 3, "tokens": 5400, "seconds": 24}
+  }
+}
+```
+
+Every listed role can also select `ollama:qwen3:0.6b` or a different compatible model installed on the laptop. Configure optional `model_digests` by exact Ollama tag to pin other models. Desktop critics run independent checks concurrently. The browser demo evaluates the same deterministic checks sequentially. The role contract was exercised with a synthetic structured response from the installed Qwen model and mocked response errors. Full multi-model runtime and its memory use during a flight remain unmeasured. [Harness and role dispatch](../harness.py) · [Loopback model adapter](../local_writer.py)
+
+Run `python3 -m harness` for the bundled synthetic golden set. The eight examples exercise every output type, source cues, and holdout edits that add unsupported names, numbers, dates, or commitments. Supply a private fixture with `python3 -m harness --eval /absolute/path/to/examples.json`. Each row accepts `name`, `account`, `kind`, `prompt`, and an optional inline `sources` list of the local vault records. Optional `required`, `reject`, and `reference` fields record content expectations, negative edits, and edited comparison copy. Add `--data /absolute/path/to/workspace` to evaluate that workspace’s model configuration. Keep real customer fixtures on the laptop. [Fictional golden cases](../fixtures/harness-eval.json)
+
+All eight fixture cases met their assertions. The fictional reference comparison was 47.2% on the CLI’s word-sequence edit measure, above the PRD’s proposed 20% maximum. The comparison includes differences in formatting and citations. Customer acceptance, draft quality on Richard’s historical examples, and the 24-hour gate still require observed results from the intended user and hardware.

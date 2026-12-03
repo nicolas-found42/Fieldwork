@@ -16,7 +16,7 @@ async function boot() {
   const sync = (populate) => new Promise((resolve, reject) =>
     fs.syncfs(populate, (error) => error ? reject(error) : resolve()));
   python.runPython(`
-import json, sys
+import base64, json, sys
 sys.path.insert(0, "/engine")
 from desk import Desk
 
@@ -25,6 +25,9 @@ def dispatch(command):
         return desk.state()
     if command == "tick":
         return desk.tick()
+    if command["action"] == "export":
+        name, mime, data = desk.export(command["id"], command["format"])
+        return {"filename": name, "mime": mime, "base64": base64.b64encode(data).decode()}
     return desk.action(command["action"], command)
 `);
   async function locked(callback) {
@@ -42,7 +45,11 @@ def dispatch(command):
   });
 }
 const engine = boot();
-engine.catch(() => {});
+let backgroundError;
+engine.then(() => {
+  // Wake due work and poll simulated connectors even when the queue is idle.
+  setInterval(() => runJobs().catch(error => { backgroundError = error; }), 15000);
+}, () => {});
 async function runJobs() {
   if (ticking) return;
   ticking = true;
@@ -57,9 +64,18 @@ self.onmessage = async ({ data: { id, args } }) => {
   try {
     const call = await engine;
     const state = await call(args ?? null);
+    if (state.jobs) {
+      state.storage = {kind:"browser-demo", encrypted:false, label:"Browser demo",
+        description:"Fictional records are stored in this browser profile."};
+      if (backgroundError) {
+        const error = backgroundError;
+        backgroundError = null;
+        throw error;
+      }
+    }
     self.postMessage({ id, state });
-    if (state.jobs.some(job => !["ready","approved","rejected","blocked","snoozed"].includes(job.stage)))
-      await runJobs();
+    if (state.jobs?.some(job => !["ready","approved","rejected","blocked","snoozed"].includes(job.stage)))
+      runJobs().catch(error => { backgroundError = error; });
   } catch (error) {
     const message = String(error.message || error);
     const pythonError = message.match(/(?:ValueError|NeedsJudgment): (.+)/);

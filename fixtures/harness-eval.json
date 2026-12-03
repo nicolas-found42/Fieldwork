@@ -1,0 +1,68 @@
+[
+  {
+    "name": "Fictional follow-up from a discovery call",
+    "account": "fenwick",
+    "kind": "email",
+    "prompt": "Write a quick note to follow up on the inventory handoff trial.",
+    "required": ["night shift", "sample", "[[fenwick-call]]"],
+    "reject": ["## Approved $93,000 credit limit", "I will send the contract by Wednesday.", "- Ava Chen owns the inventory trial"],
+    "reference": "Hi Jules,\n\nWe discussed testing the inventory handoff checklist on the night shift. You asked for a sample checklist.\n\nCould you share the shift lead’s feedback?\n\nThanks,\nAlex"
+  },
+  {
+    "name": "Fictional updated account brief",
+    "account": "fenwick",
+    "kind": "brief",
+    "updated": true,
+    "prompt": "Prepare a short account brief focused on the day shift and the updated plan.",
+    "required": ["day shift", "[[fenwick-call]]"],
+    "reject": ["- Launch requires a confirmed 32% uplift", "## Procurement approved on May 6"]
+  },
+  {
+    "name": "Fictional partner handoff",
+    "account": "fenwick",
+    "kind": "partner_brief",
+    "prompt": "Write a one-page brief for our partner meeting.",
+    "required": ["## Shared context", "## Next step", "checklist"],
+    "reject": ["Commercial terms remain open. [[fenwick-deal]]", "- We will not require compliance review."]
+  },
+  {
+    "name": "Fictional offline slide outline",
+    "account": "fenwick",
+    "kind": "deck",
+    "prompt": "Build a sales presentation with speaker notes about the inventory handoff.",
+    "required": ["## Opportunity", "## Proposed approach", "## Next steps", "Speaker notes:", "shift lead"],
+    "reject": ["Speaker notes: The customer approved a $900,000 contract.", "## Signed by Sarah Jones"]
+  },
+  {
+    "name": "Fictional white paper by section",
+    "account": "fenwick",
+    "kind": "white_paper",
+    "prompt": "Draft a customer white paper about the inventory handoff checklist.",
+    "required": ["## Problem", "## Approach", "## Evaluation", "## Next steps", "[[fenwick-call]]"],
+    "reject": ["- The pilot proved a 200% improvement", "## Partner provided confidential pricing"]
+  },
+  {
+    "name": "Fictional position summary",
+    "account": "fenwick",
+    "kind": "messaging",
+    "prompt": "Compose messaging and positioning for the warehouse trial.",
+    "required": ["## Audience", "## Positioning", "## Proof points", "[[fenwick-deal]]"],
+    "reject": ["- Revolutionary category leader."]
+  },
+  {
+    "name": "Fictional directly requested personal task",
+    "account": "fenwick",
+    "kind": "task",
+    "prompt": "Create a task to follow up with Jules Park at Fenwick Supply.",
+    "required": ["Task: follow up with Jules Park at Fenwick Supply | Owner: Alex", "[[fenwick-deal]]"],
+    "reject": ["Task: follow up by Thursday | Owner: Ron Sherman"]
+  },
+  {
+    "name": "Fictional CRM handoff",
+    "account": "fenwick",
+    "kind": "crm_note",
+    "prompt": "Create CRM notes about the inventory handoff.",
+    "required": ["## Account update", "## Next step", "[[fenwick-deal]]"],
+    "reject": ["- Deal stage: closed and funded"]
+  }
+]

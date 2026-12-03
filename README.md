@@ -1,53 +1,79 @@
 # Fieldwork
 
-Fieldwork is a laptop prototype of the offline GTM agent. It takes a spoken or typed request, assembles evidence from a Markdown vault, drafts a follow-up email or internal brief, and holds it for review. A simulated customer reply lets you see how an approval changes when the evidence changes.
+Fieldwork is a single-user, offline GTM workspace for a laptop. Start a session, ask about an account, or draft work from a linked Markdown vault. Background jobs persist as they move through retrieval, writing, criticism and verification. Each output waits in a review queue. The source and destination services in this checkout are local emulators.
 
 ## Open the flight desk
 
-Run from this directory with Python 3.11 or newer. The default demo runs from the checked-in fixtures with the Python standard library.
+Run with Python 3.11 or newer. For a disposable demo on macOS or Linux, choose a new folder. The explicit folder mode stores regular Markdown files and SQLite.
 
 ```sh
-python3 app.py
+python3 app.py --data "$(mktemp -d)"
 ```
 
-Open [the local flight desk](http://127.0.0.1:8741). For fresh on-device generation on the prepared Mac, run `python3 app.py --writer local`. It uses the installed Ollama model and surfaces any new draft that needs a Jev judgment. The default mode replays the first drafts captured from the same writer. Both modes run the review workflow locally.
+Open [the local flight desk](http://127.0.0.1:8741). On macOS, `python3 app.py` opens an AES-256 encrypted sparse bundle in the user's Application Support folder. Fieldwork stores its generated unlock secret in the macOS Keychain and detaches the image after the service shuts down. Use `--data workspace` to reopen a checkout's existing plaintext data. Use `--encrypted-image PATH.sparsebundle` for another encrypted installation. `--storage-password-stdin` reads a manually managed image passphrase from standard input. Each install has its own settings, voice profile, vault and queue.
 
-1. Leave **Fenwick Supply** selected. Choose **Start session**, then **Run request**. You can add more work while the job runs.
-2. Open **Inventory handoff follow-up**. Inspect its evidence, initial draft, revision, and critic findings. Approval becomes available after reconnection.
-3. In **Vault**, choose **Stage reply**, then **Reconnect & sync**. Return to the draft to compare the night-shift plan with the new day-shift request.
-4. Choose **Regenerate**, review the revised draft and its findings, then approve it. **Activity** shows the exact copies written to the simulated Gmail drafts destination and Taming the Dragon.
+For a menu bar app with an embedded flight desk, build on the target Mac with Apple command-line tools installed. Choose an unused output path.
 
-**Both drafts** queues an email and a brief independently. Freeform text can be saved as a session note. A request outside the prepared vocabulary is preserved in the notebook. Unverified edits stay in review. The Larkspur account includes examples where the verifier withholds approval.
+```sh
+macos/build.sh "$HOME/Applications/Fieldwork.app"
+```
 
-## How Jev works offline
+Open the app in Finder. Choose **Fieldwork → Open flight desk** or **Start session**. **Control–Option–Space** toggles the session. The build records its local Python runtime. The app uses the encrypted workspace by default.
 
-Jev supplies the planner, relevance, critic, and evidence judgments. The fixture builder asked the pinned Jev model typed questions about fictional records and saved the exact requests and responses. During a flight, the app matches each request, including the draft and source pack where applicable, against its recording. Unseen inputs get an explicit missing-judgment result. The app has no hosted inference route. The optional local writer can produce new text, which requires its own matching judgments.
+## Take a simulated flight
 
-The worker checkpoints each stage in SQLite. A bounded editor composes a revision from the scenario’s sourced paragraphs when critics or verification flag a draft. After one revision, unresolved critic findings are visible to the reviewer. Failed verification blocks approval. Approval rechecks the source snapshot, reviewed revision, connectivity setting, and verifier result inside the transaction that creates the mock outbox entries.
+1. Select Fenwick Supply, start a session and enter “Draft the follow-up to the customer from Tuesday's call, and a one-page brief for the partner meeting.” Check that both jobs appear. You can continue typing while they run.
+2. Save a decision as a note. End the session, start another, then ask what you know about the contact or the decision. Open a source to inspect the underlying note.
+3. Open either job in **Review queue**. Inspect its draft, source notes and critic findings. Try a local download. A sales deck includes an editable PowerPoint file and speaker notes. Briefs and customer documents support Word. White papers also offer PDF for supported text. Tasks and CRM notes include structured JSON.
+4. Under **Vault**, stage a simulated change to a source used by a draft. Reconnect and compare the previous and current evidence. Regenerate with feedback. A stale snapshot or failed verifier blocks approval.
+5. Approve a reviewed item and inspect **Activity** for the exact mock payload, time, destination, and any derived tasks. Gmail creates a draft by default. Changing the send preference changes the simulated action. Nothing is delivered to an external service.
 
-## Files and adapters
+Typed and spoken prompts share the same job pipeline. **Start voice session** starts local capture on supported Macs. Separate utterances are transcribed and saved until you end the session. A headset helps in noisy environments. To prepare another Apple Silicon Mac, install FFmpeg and `mlx-whisper==0.4.3` in a Python 3.12 environment at `.voice`. Set `FIELDWORK_WHISPER_MODEL` to a local MLX Whisper Base English model directory containing `config.json` and `weights.npz`. The optional `FIELDWORK_VOICE_CLI` selects the executable. Fieldwork transcribes in offline mode and cleans up temporary audio inside the workspace.
 
-- `workspace/vault/` contains source records, linked person and organization notes, sessions, and draft outputs. Incremental sync preserves edited Markdown. Local changes to output notes can be imported in draft review.
-- `workspace/desk.sqlite3` holds job checkpoints, edit pairs, approval history, and mock destination payloads. Choose a separate directory with `--data PATH` for a clean demo. The prototype stores plaintext local files.
-- `vault.py` contains the simulated Gmail, HubSpot, and meeting readers and their cursors. The approval transaction in `desk.py` stages Gmail drafts, Drive briefs, and Taming the Dragon copies in the mock outbox. Connecting real accounts requires implementing the provider adapters and outbox delivery.
-- `judgments.py` defines the questions and thresholds. `fixtures/jev.json` contains the recorded provider answers. `capture_writer.py` regenerates the fictional first drafts on the device. `prepare_fixtures.py` is a separate developer command for preparing synthetic Jev judgments with an authorized OpenRouter account. It reads the shipped scenarios and writer fixtures. It has no workspace or vault argument.
+## Vault, models and adapters
 
-## Dictation
+The vault holds Markdown notes with frontmatter, source IDs and wikilinks. Open the mounted workspace's `vault/` folder in Obsidian. Connector cursors and generated copies live in `vault/_system/`. External edits are preserved. Raw provider records, local annotations, entity summaries, and approved work have distinct provenance in retrieval. The simulated catalog covers email, calendar, Drive documents, sheets and slides, CRM, Notion, Asana, Slack, meeting transcripts, local files, and Taming the Dragon.
 
-On the prepared Apple Silicon Mac, start a session and choose **Dictate**. Choose **Stop dictation** to transcribe the recording locally. Review the text before running it or saving it as a note. A clip ends after 60 seconds. Microphone permission is requested when recording begins.
+The default runtime works without model downloads. Prepared examples replay captured local Qwen drafts and recorded Jev judgments. Other requests can use the local evidence-based writer, section templates, and deterministic critics and verifier. Run `python3 app.py --writer local` to use an installed Ollama writer on loopback. The default local model is `qwen3:0.6b`. Role and budget settings are read from `harness.json` in the workspace. Each job keeps its request, source pack, review findings and revisions for inspection.
 
-For another Apple Silicon Mac, install FFmpeg, create a Python 3.12 environment in `.voice`, and install `mlx-whisper==0.4.3` there. Point `FIELDWORK_WHISPER_MODEL` to an existing MLX Whisper Base English model directory containing `config.json` and `weights.npz`. The transcription process uses offline mode and removes its temporary audio files. The typed interface works independently.
+```json
+{
+  "roles": {"writer": "ollama:qwen3:0.6b", "editor": "extractive-v1"},
+  "budgets": {"deck": {"rounds": 3, "tokens": 5400, "seconds": 60}},
+  "voice": {"greeting": "Hello", "closing": "Thank you,", "max_sentence_words": 24}
+}
+```
 
-## Verification and scope
+The runtime has no hosted model fallback. `prepare_fixtures.py` is a separate developer utility for refreshing synthetic Jev recordings. It takes no workspace argument. Source adapter and cursor code lives in [vault_sources.py](vault_sources.py) and [vault.py](vault.py). Approval creates local destination payloads through [outputs.py](outputs.py).
+
+## Try the managed-device emulator
+
+Use a **new, disposable lab directory** for fictional pilot installs. Each device gets a separate workspace. The controller can stage a reset while the replica is offline. On simulated reconnect, the replica closes and erases its enrolled copy. The CLI restricts this operation to replicas provisioned in the lab.
+
+```sh
+lab="$(mktemp -d)/pilot"
+python3 managed_devices.py --lab "$lab" init
+python3 managed_devices.py --lab "$lab" enroll rep-laptop
+python3 app.py --managed-lab "$lab" --device rep-laptop
+```
+
+In another terminal with the same lab path, use `stage-reset rep-laptop`, `reconnect rep-laptop`, and `status` with `python3 managed_devices.py --lab "$lab"`. The pilot simulator uses disposable local storage. The macOS personal installation supports encrypted storage.
+
+## Evaluate an installation
 
 ```sh
 python3 -m unittest discover -s tests -v
+node --test tests/voice_processor.test.mjs
+python3 -m harness
+python3 -m evaluation /path/to/workspace
 ```
 
-This implements the PRD’s phase-zero follow-up workflow plus internal briefs, short dictation, and reconnect review. General-purpose offline Jev inference, sales decks, long documents, vault encryption, and production connectors remain outside this prototype. Real-customer draft quality and flight endurance require evaluation on representative work. The recorded results and integration sources are in [the prototype research note](docs/prototype-research.md).
+The harness evaluation uses fictional cases with required evidence and deliberately unsupported statements. Supply `--eval PATH` to score a locally held corpus. [Bundled evaluation cases](fixtures/harness-eval.json)
+
+The installation readout reports counts and denominators. Offline completion uses jobs requested offline, light-edit acceptance uses completed approve/reject decisions, and context hit rate uses explicit reviewer ratings. Unrated measurements remain empty. Draft time runs from request to the first ready state. Sync freshness reports the latest observed source-change-to-index time for each emulator with a timestamped change. Actual customer acceptance, 24-hour flight endurance, and pilot willingness to pay require field observations. [Product requirements](docs/gtm-agent-prd.md) · [Research and prototype measurements](docs/prototype-research.md)
 
 ## Browser demo
 
-[Open Fieldwork on GitHub Pages](https://nicolas-found42.github.io/gtm-agent-demo/). Start with Fenwick Supply and run the prepared follow-up request. The demo runs the same Python workflow and SQLite review queue in a browser worker, using fictional records, recorded first drafts, and recorded Jev judgments. Once the header says **available offline**, the page can be reopened without a connection in the same browser. Drafts and approvals persist in that browser’s storage. Fresh Ollama generation and microphone dictation are available in the laptop app.
+Build the current static app with `python3 pages/build.py`. The first build fetches the pinned Pyodide runtime and verifies its archive and SQLite wheel. Later builds can use `--offline`. Serve `.pages/` locally and open the `gtm-agent-demo/` subpath. After installation, a service worker supports offline reloads and IndexedDB keeps the fictional workspace in the current browser profile. Local Ollama, native dictation, mounted Markdown files, and macOS encrypted storage are laptop features. Browser storage settings determine the lifetime of the demo data.
 
-Build the static site with `python3 pages/build.py`. Serve `.pages/` with a local HTTP server and open the `gtm-agent-demo/` subpath. The builder packages an explicit list of engine files and fixtures with the pinned Pyodide runtime. The public deployment repository contains the resulting files. [Public demo repository](https://github.com/nicolas-found42/gtm-agent-demo)
+The [previously published Pages demo](https://nicolas-found42.github.io/gtm-agent-demo/) has its own [deployment repository](https://github.com/nicolas-found42/gtm-agent-demo). Building this checkout writes local files.
