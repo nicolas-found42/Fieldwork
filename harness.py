@@ -321,7 +321,13 @@ NAMED_OPEN_QUESTION = re.compile(
     re.IGNORECASE,
 )
 PARTNER_WORKING_CHOICE = re.compile(
-    r"^(?:working|agenda|design) decision\s*:", re.IGNORECASE
+    r"^(?:working|agenda|design) decision\s*:|"
+    r"^(?:(?:the|this|our)\s+)?(?:[\w-]+\s+){0,4}"
+    r"(?:call|meeting|session|workshop|review)\s+"
+    r"(?:(?:will|would|aims to|is meant to)\s+)?"
+    r"(?:decides?|chooses?|determines?|settles?|agrees? on)\s+"
+    r"(?:who(?:m)?|which|what|whether|when|where|how)\b",
+    re.IGNORECASE,
 )
 APPROVAL_EXCEPTION = re.compile(
     r"\b(?:cannot|can['’]t|may not) (?:approve|clear|authorize|sign off)\b[^.!?]{1,90}\bunless\b",

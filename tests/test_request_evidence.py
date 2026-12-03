@@ -8,6 +8,49 @@ from outputs import task_items
 
 
 class RequestEvidenceTests(unittest.TestCase):
+    def test_partner_brief_keeps_the_meetings_open_choice_alongside_its_gate(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        purpose = "The planning session will decide which archive to inspect and whom to invite."
+        gate = (
+            "Both councils must approve access in writing before the inspection begins."
+        )
+        data = {
+            "prompt": "Prepare a partner brief for the regional archivists before their planning session.",
+            "pack": [
+                {
+                    "id": "agenda",
+                    "source": "Google Drive",
+                    "folder": "plans",
+                    "body": (
+                        f"{purpose} {gate} "
+                        "The last workshop decided who kept the paper keys. "
+                        "Each council will bring its accession list."
+                    ),
+                },
+            ],
+        }
+        requirements = harness.coverage_plan("archive", "partner_brief", data)
+        decisions = [
+            row for row in requirements if row["category"] == "partner decision"
+        ]
+        self.assertEqual(
+            [(row["heading"], row["text"], row["source_id"]) for row in decisions],
+            [("Partner discussion", purpose, "agenda")],
+        )
+        draft = harness.draft("archive", "partner_brief", data)
+        discussion = draft.split("## Partner discussion")[1].split("## Next step")[0]
+        self.assertIn(purpose, discussion)
+        self.assertIn(gate, discussion)
+        self.assertTrue(
+            harness.coverage_findings(
+                "archive",
+                "partner_brief",
+                data,
+                draft.replace(f"{purpose} [[agenda]]", ""),
+            )
+        )
+        harness.verify("archive", "partner_brief", {**data, "body": draft})
+
     def test_brief_reviewers_receive_the_full_decision_prerequisites(self):
         harness = Harness(writer_mode="auto", workspace=True)
         data = {
