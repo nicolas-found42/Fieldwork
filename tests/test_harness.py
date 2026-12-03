@@ -57,6 +57,104 @@ class HarnessTests(unittest.TestCase):
         ):
             self.assertEqual(plan(prompt)["command"], command)
 
+    def test_natural_followups_separate_context_commands_and_requested_outputs(self):
+        for prompt, kinds, command in (
+            (
+                "Reply to Anika’s email thread and thank her for sending the installation guide.",
+                ["email"],
+                None,
+            ),
+            (
+                "Thank Sam for the walkthrough and ask whether the freight window is still Thursday.",
+                ["email"],
+                None,
+            ),
+            (
+                "Send Priya a short recap of our call, including the two next steps we agreed.",
+                ["email"],
+                None,
+            ),
+            (
+                "Write a follow-up email about the draft report we shared and confirm the next meeting.",
+                ["email"],
+                None,
+            ),
+            (
+                "Draft a customer email about the open CRM task and the presentation they requested.",
+                ["email"],
+                None,
+            ),
+            (
+                "Draft a follow-up email to Nadia and create a CRM note for the operations team.",
+                ["email", "crm_note"],
+                None,
+            ),
+            (
+                "Write the customer follow-up and a one-page internal brief for the delivery lead.",
+                ["email", "brief"],
+                None,
+            ),
+            (
+                "Don't draft an email or a presentation. Just save this decision: the pilot stays paused.",
+                [],
+                "note",
+            ),
+            (
+                "What next steps did Theo agree to in the email thread about the pilot?",
+                [],
+                "research",
+            ),
+            (
+                "Draft an email for Amina, but no slides or briefing materials.",
+                ["email"],
+                None,
+            ),
+            (
+                "Can you thank Sam for sending the sales deck and the CRM note?",
+                ["email"],
+                None,
+            ),
+            ("Thank you for the customer email.", [], None),
+            ("Draft an email to Anika, but don't create a task.", ["email"], None),
+            ("Don't write an email.", [], None),
+            ("Can you tell me what we decided about the deck draft?", [], "research"),
+            (
+                "Don't write a deck. Draft a short follow-up email instead.",
+                ["email"],
+                None,
+            ),
+            (
+                "Write an email about the pilot and include the action items. Also draft a deck.",
+                ["email", "deck"],
+                None,
+            ),
+            (
+                "Draft an email with the open CRM task and the presentation attached.",
+                ["email"],
+                None,
+            ),
+            (
+                "Prepare an email from the notes and a deck for the meeting.",
+                ["email", "deck"],
+                None,
+            ),
+            (
+                "Thanks, can you send Devi a short recap of our call?",
+                ["email"],
+                None,
+            ),
+            ("Draft a reply to the email about that presentation.", ["email"], None),
+        ):
+            for strict in (True, False):
+                with self.subTest(prompt=prompt, strict=strict):
+                    result = plan(prompt, strict=strict)
+                    self.assertEqual(
+                        (result["kinds"], result["command"]), (kinds, command)
+                    )
+                    self.assertEqual(
+                        len(result["tasks"]), len(kinds), "Unexpected extra draft"
+                    )
+
     def test_golden_examples_and_unsupported_edits(self):
         cases = json.loads((ROOT / "fixtures/harness-eval.json").read_text())
         for case in cases:

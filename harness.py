@@ -93,20 +93,47 @@ PLANNER_RULES = {
     ),
     "brief": r"\b(?:account\s+|internal\s+)?briefs?\b",
 }
+REQUEST_LEAD = (
+    r"^\s*(?:(?:please|kindly|also|just)\s+|(?:thanks|thank you)[,!]\s+|"
+    r"(?:can|could|would|will)\s+you\s+|i(?:['’]d like| want| need)\s+(?:(?:you\s+)?to\s+)?)*"
+)
 COMMANDS = {
-    "queue": r"\b(?:what\b|what['’]s\b|show\b|open\b|list\b|status\b|how many\b).{0,45}\b(?:queue|queued|pending jobs)\b",
-    "show": r"\b(?:show me|open|display|read|pull up)\s+.{0,50}\b(?:brief|draft|email|document|deck|presentation|notes?)\b",
-    "research": r"^\s*(?:what|who|when|where|why|how)\b|\b(?:look up|research|brief me|summari[sz]e what)\b",
-    "note": r"^\s*(?:note|decision|idea|plan)\s*:|\b(?:remember|record that|take a note|note this|save this|capture this|keep this)\b",
+    "queue": REQUEST_LEAD
+    + r"(?:what|what['’]s|show|open|list|status|how many)\b.{0,45}\b(?:queue|queued|pending jobs)\b",
+    "show": REQUEST_LEAD
+    + r"(?:show me|open|display|read|pull up)\s+.{0,50}\b(?:brief|draft|email|document|deck|presentation|notes?)\b",
+    "research": REQUEST_LEAD
+    + r"(?:what|who|when|where|why|how|look up|research|brief me|summari[sz]e what|tell (?:me|us) (?:about|what|who|when|where|why|how)|do you know)\b",
+    "note": REQUEST_LEAD
+    + r"(?:(?:note|decision|idea|plan)\s*:|(?:remember|record that|take a note|note this|save this|capture this|keep this)\b)",
 }
-ACTION = re.compile(
-    r"\b(?:draft|write|create|prepare|build|compose|make|outline|record|generate|log|update)\b",
+DRAFT_VERBS = (
+    r"draft|write|create|prepare|build|compose|make|outline|record|generate|log|update"
+)
+ACTION = re.compile(rf"\b(?:{DRAFT_VERBS})\b", re.IGNORECASE)
+ACTION_HEAD = re.compile(REQUEST_LEAD + rf"(?:{DRAFT_VERBS}|send)\b", re.IGNORECASE)
+OUTREACH_HEAD = re.compile(
+    REQUEST_LEAD
+    + r"(?:reply to|respond to|write back to|follow up with|thank(?!\s+you\b))\s+\w",
+    re.IGNORECASE,
+)
+NEGATED_HEAD = re.compile(
+    REQUEST_LEAD + r"(?:don['’]t|do not|never|no)\b", re.IGNORECASE
+)
+SHORTHAND_LEAD = re.compile(
+    REQUEST_LEAD
+    + r"(?:(?:a|an|the|one-page|short|quick|new|another|separate|one)\s+)*$",
     re.IGNORECASE,
 )
 CONTEXT_TAIL = re.compile(
-    r"\b(?:based on|using|from|about|regarding|after|now that)\b|\b(?:tasks?|action items)\s+to\b",
+    r"\b(?:based on|using|from|about|regarding|after|now that|asking|mentioning|including|covering|without|reply to|respond to)\b"
+    r"|\b(?:tasks?|action items)\s+to\b"
+    r"|\bfor\s+(?:the|our|his|her|their|sending|sharing|showing)\b"
+    r"|\bwith\s+(?:the|our|his|her|their|existing)\b"
+    r"|\b(?:and|but)\s+(?:no|don['’]t|do not|never|include|mention|ask|thank|confirm)\b",
     re.IGNORECASE,
 )
+
 TASK_REQUEST = re.compile(
     r"^\s*(?:create|add|queue|make|draft|set)\s+(?:a\s+)?task\s+(?:for me\s+)?to\s+"
     r"((?:follow up|review|prepare|draft|schedule|confirm|check|send|organize)\b[^\n;!?]{0,155})[.!]?\s*$",
@@ -127,14 +154,25 @@ MEETING_DAY = re.compile(
     rf"\b(?:call|meeting|discussion)\s+(?:on|from)\s+({WEEKDAY})\b",
     re.IGNORECASE,
 )
-BREAK = re.compile(
-    r"(?:\s*(?:;|\n|\band then\b|\bthen\b)\s*|"
-    r",?\s+and\s+(?=(?:(?:also|another|a|an|the|one-page|short|separate|new)\s+)*"
-    r"(?:draft|write|create|prepare|build|compose|make|outline|record|generate|log|update|"
+COORDINATED_KINDS = (
     r"e[ -]?mail|follow[ -]?up|(?:partner |account |internal )?brief|white[ -]?paper|"
-    r"deck|presentation|messaging|positioning|task|to.do|action item|crm note|hubspot note)\b))",
+    r"deck|presentation|messaging|positioning|task|to.do|action item|crm note|hubspot note"
+)
+DISTINCT_DELIVERABLE = re.compile(
+    REQUEST_LEAD
+    + r"(?:(?:(?:a|an|the)\s+)?(?:another|separate|one-page|internal|partner|account)\b"
+    + rf"|(?:a|an)\s+(?:(?:short|quick|sales)\s+)?(?:{COORDINATED_KINDS})\s+(?:for|to)\b)",
     re.IGNORECASE,
 )
+BREAK = re.compile(
+    r"\s*(?:;|\n|\band then\b|\bthen\b)\s*|"
+    r"(?<=[.!?])\s+(?=(?:(?:please|also|just)\s+)*(?:"
+    r"draft|write|create|prepare|build|compose|generate|log|save|remember|capture)\b)|"
+    rf"(?P<coordinator>,?\s+and\s+)(?=(?:(?:also|another|a|an|the|one-page|short|separate|new)\s+)*"
+    rf"(?:{DRAFT_VERBS}|{COORDINATED_KINDS})\b)",
+    re.IGNORECASE,
+)
+
 DEFAULT_ROLES = {
     "planner": "rules-v1",
     "retriever": "hybrid-v1",
@@ -190,47 +228,79 @@ SCAFFOLDING = {
 }
 
 
+def request_clauses(prompt):
+    start = 0
+    for boundary in BREAK.finditer(prompt):
+        if boundary["coordinator"] and not boundary.group().startswith(","):
+            prefix = prompt[start : boundary.start()]
+            following = prompt[boundary.end() :]
+            if not ACTION_HEAD.match(following) and (
+                OUTREACH_HEAD.match(prefix)
+                or (
+                    CONTEXT_TAIL.search(prefix)
+                    and not DISTINCT_DELIVERABLE.match(following)
+                )
+            ):
+                continue
+        if clause := prompt[start : boundary.start()].strip():
+            yield clause
+        start = boundary.end()
+    if clause := prompt[start:].strip():
+        yield clause
+
+
+def clause_command(clause):
+    return next(
+        (
+            name
+            for name, pattern in COMMANDS.items()
+            if re.search(pattern, clause, re.IGNORECASE)
+        ),
+        None,
+    )
+
+
+def requested_outputs(clause, *, allow_shorthand):
+    if NEGATED_HEAD.match(clause):
+        return []
+    intent = clause
+    # A leading source phrase belongs in the task's text, not the matching region.
+    if CONTEXT_TAIL.match(clause) and (action := ACTION.search(clause)):
+        intent = clause[action.start() :]
+    if OUTREACH_HEAD.match(intent):
+        return ["email"]
+    explicit = ACTION_HEAD.match(intent)
+    cutoff = CONTEXT_TAIL.search(intent)
+    claimed = []
+    for kind, pattern in PLANNER_RULES.items():
+        for match in re.finditer(pattern, intent, re.IGNORECASE):
+            start, end = match.span()
+            if cutoff and start > cutoff.start():
+                continue
+            if not explicit and not (
+                allow_shorthand and SHORTHAND_LEAD.fullmatch(intent[:start])
+            ):
+                continue
+            if any(start < high and end > low for low, high, _ in claimed):
+                continue
+            claimed.append((start, end, kind))
+    return list(dict.fromkeys(kind for _, _, kind in sorted(claimed)))
+
+
 def plan(prompt, note=False, *, strict=False):
     tasks = []
-    command = (
-        "note"
-        if note
-        else next(
-            (
-                name
-                for name, pattern in COMMANDS.items()
-                if re.search(pattern, prompt, re.IGNORECASE)
-            ),
-            None,
-        )
-    )
-    # A request to create a deliverable normally takes precedence over incidental questions.
-    if (
-        not note
-        and command != "queue"
-        and (command is None or (command == "research" and ACTION.search(prompt)))
-        and (not strict or ACTION.search(prompt))
-    ):
-        for clause in BREAK.split(prompt):
-            claimed = []
-            # In "After reviewing the deck, draft an email", the opening clause
-            # identifies evidence. Keep it in the writer request, outside intent matching.
-            intent = clause
-            if CONTEXT_TAIL.match(clause.lstrip()):
-                action = ACTION.search(clause)
-                if action:
-                    intent = clause[action.start() :]
-            cutoff = CONTEXT_TAIL.search(intent)
-            for kind, pattern in PLANNER_RULES.items():
-                for match in re.finditer(pattern, intent, re.IGNORECASE):
-                    start, end = match.span()
-                    if (cutoff and start > cutoff.start()) or any(
-                        start < high and end > low for low, high, _ in claimed
-                    ):
-                        continue
-                    claimed.append((start, end, kind))
-            for kind in dict.fromkeys(kind for _, _, kind in sorted(claimed)):
-                tasks.append({"kind": kind, "prompt": clause.strip()})
+    command = "note" if note else None
+    if not note:
+        for clause in request_clauses(prompt):
+            if read_only := clause_command(clause):
+                command = command or read_only
+                continue
+            tasks.extend(
+                {"kind": kind, "prompt": clause}
+                for kind in requested_outputs(
+                    clause, allow_shorthand=bool(tasks) or not strict
+                )
+            )
         if tasks:
             command = None
     distinct = list({(task["kind"], task["prompt"]): task for task in tasks}.values())

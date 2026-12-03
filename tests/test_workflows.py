@@ -106,6 +106,53 @@ class Workflows(unittest.TestCase):
             )
         )
 
+    def test_natural_followup_intake_and_research_for_a_new_account(self):
+        staged = self.desk.action(
+            "add_source",
+            {
+                "source": "Meeting transcripts",
+                "source_id": "safety-handbook-call",
+                "org": "Willow Bindery",
+                "person": "Sam Simms",
+                "email": "sam@willow.example",
+                "title": "Safety handbook consultation",
+                "body": (
+                    "Sam: The press checklist starts with the paper feed station.\n"
+                    "Alex: I'll provide the operator's checklist on Thursday.\n"
+                    "Sam: I will collect feedback once the operators try it."
+                ),
+            },
+        )
+        account = staged["response"]["account"]
+        self.desk.action("connection", {"online": True})
+        self.desk.action("connection", {"online": False})
+
+        fresh = self.request(
+            "Thank Sam Simms for the walkthrough and ask about the operator checklist.",
+            account=account,
+        )
+        self.assertEqual([job["kind"] for job in fresh["jobs"]], ["email"])
+        job = self.drain()[0]
+        self.assertEqual(job["stage"], "ready")
+        self.assertTrue(job["offline_completed"])
+        self.assertEqual(job["output"]["to"], "sam@willow.example")
+        self.assertTrue(job["output"]["source_ids"])
+        self.assertFalse(self.desk.state()["outbox"])
+
+        looked_up = self.request(
+            "What did Sam agree to about the press checklist in the email thread?",
+            account=account,
+        )
+        self.assertEqual(len(looked_up["jobs"]), 1)
+        self.assertEqual(looked_up["response"]["kind"], "research")
+
+        paused = self.request(
+            "Don't draft an email or a presentation. Just save this decision: the pilot stays paused.",
+            account=account,
+        )
+        self.assertEqual(len(paused["jobs"]), 1)
+        self.assertIn("notebook", paused["response"]["text"])
+
     def test_edit_learning_reconnect_approval_and_send_preference(self):
         self.request("Write a follow-up email after the checklist discussion.")
         email = self.drain()[0]
