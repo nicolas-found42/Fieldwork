@@ -321,6 +321,7 @@ def grounded_sentences(
     sentences, references, index, contact, transcripts, *, sender="Alex"
 ):
     results, source_ids = [], set()
+    venues = writer.venue_evidence(index)
     for number, sentence in enumerate(sentences, 1):
         cites = references[number]
         if not cites:
@@ -374,6 +375,10 @@ def grounded_sentences(
             if limit_span := writer.authority_conflict(sentence, index):
                 raise ValueError(
                     f"Sentence {number} turns a prerequisite into permission. Preserve the restriction in span {limit_span}."
+                )
+            if access_span := writer.venue_conflict(sentence, venues):
+                raise ValueError(
+                    f"Sentence {number} puts the activity at an access point. Keep the entry direction in span {access_span} separate from where the activity happens."
                 )
             source_ids.update(identity for identity, _ in originals)
         results.append({"sentence": number, "text": sentence, "references": cites})

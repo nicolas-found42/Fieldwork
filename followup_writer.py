@@ -131,6 +131,44 @@ MAX_SENTENCE_WORDS = 55
 MAX_POINTS = 7
 MAX_SPANS = 96
 SENTENCE_SPACE = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
+EVENT_VENUE = re.compile(
+    r"\b(?:demo(?:nstration)?|workshop|session|inspection|training|tour|briefing|exercise|walkthrough)\b"
+    r"\s+(?:(?:will|would|can|may|should|is|are|was|were)\s+)?"
+    r"(?:(?:take(?:s)? place|(?:be )?(?:held|conducted|based|scheduled)|be|occurs?|happens?|starts?)\s+)?"
+    r"(?:at|in|inside)\s+(?P<place>[^.!?;]+)",
+    re.IGNORECASE,
+)
+ACTIVITY_VENUE = re.compile(
+    r"\b(?:show|demonstrate|conduct|hold|run|present|perform)\b"
+    r"(?:\s+[\w’'-]+){0,18}?\s+(?:at|in|inside)\s+(?P<place>[^.!?;]+)",
+    re.IGNORECASE,
+)
+FRONTED_VENUE = re.compile(
+    r"^(?:at|in|inside)\s+(?P<place>[^,.!?;]+),\s+(?:[\w’'-]+\s+){1,6}"
+    r"(?:show|demonstrate|conduct|hold|run|present|perform)\b",
+    re.IGNORECASE,
+)
+PLACE_NEGATION = re.compile(
+    r"\b(?:not|never|(?:won|wouldn|can|couldn|shouldn|don|doesn|didn)['’]t)\b",
+    re.IGNORECASE,
+)
+ACCESS_ROUTE = re.compile(
+    r"\b(?P<instruction>use|(?:enter|arrive|come in|get in|go in|gain entry) (?:through|via|by|at)|"
+    r"access (?:through|via)|check in at)\s+(?P<place>[^.!?;]+)",
+    re.IGNORECASE,
+)
+ENTRY_FEATURE = re.compile(
+    r"\b(?:door\w*|gate\w*|entrance\w*|entry|ramp|lobby|foyer|reception|access point|checkpoint)\b",
+    re.IGNORECASE,
+)
+PLACE_END = re.compile(
+    r"[,;]|\s+\b(?:for|before|after|until|because|where|while|and|but|so|via|through)\b"
+    r"|\s+(?:at\s+\d|on\s+(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|\d)\b)",
+    re.IGNORECASE,
+)
+PLACE_FILLER = frozenset(
+    {"a", "an", "the", "at", "on", "of", "in", "our", "your", "their", "by"}
+)
 ABBREVIATION = re.compile(
     r"\b(?:[A-Za-z]|a\.m|p\.m|Mr|Ms|Mrs|Dr|No|vs|Inc|Ltd|e\.g|i\.e)\.$",
     re.IGNORECASE,
@@ -324,6 +362,8 @@ already made the choice. The draft must not presume decisions still open in the 
 Check the recipient's actual authority and the scope of each agreement. Distinguish addressing a
 prerequisite from getting permission. “I cannot authorize X” does not imply “we can start X
 after Y,” unless that exact permission or verified authorizing condition is also in the evidence.
+Distinguish where an event happens from the door, gate, check-in point, or route used to get there.
+An instruction to use an entrance does not place the activity at that entrance.
 Check every price against its original scope. A historical estimate for a different scope is
 not a placeholder or indicative quote for the current scope. A requested comparison can mention
 the old estimate only with its scope and historical status intact.
@@ -1010,6 +1050,63 @@ def authority_conflict(sentence, index):
     return None
 
 
+def venue_words(text):
+    place = PLACE_END.split(text, maxsplit=1)[0]
+    return frozenset(re.findall(r"[^\W_]+", clean(place).casefold())) - PLACE_FILLER
+
+
+def venue_claims(sentence):
+    places = set()
+    for pattern in (EVENT_VENUE, ACTIVITY_VENUE, FRONTED_VENUE):
+        for match in pattern.finditer(sentence):
+            if pattern is FRONTED_VENUE:
+                predicate = sentence[match.end("place") : match.end()]
+            else:
+                predicate = sentence[max(0, match.start() - 18) : match.start()]
+            if not PLACE_NEGATION.search(predicate) and (
+                place := venue_words(match["place"])
+            ):
+                places.add(place)
+    return places
+
+
+def venue_evidence(index):
+    access, venues = [], set()
+    for number, (_, text) in index.items():
+        for sentence in sentence_fragments(text):
+            venues.update(venue_claims(sentence))
+            for match in ACCESS_ROUTE.finditer(sentence):
+                if re.search(
+                    r"\b(?:not|never|don['’]t)\s*$",
+                    sentence[: match.start()],
+                    re.IGNORECASE,
+                ):
+                    continue
+                if match[
+                    "instruction"
+                ].casefold() == "use" and not ENTRY_FEATURE.search(
+                    PLACE_END.split(match["place"], maxsplit=1)[0]
+                ):
+                    continue
+                if place := venue_words(match["place"]):
+                    access.append((number, place))
+    return access, venues
+
+
+def venue_conflict(sentence, evidence):
+    """Reject an activity placed at a cited access point when a distinct venue is supplied."""
+    access, venues = evidence
+    if not access or not venues:
+        return None
+    for place in venue_claims(sentence):
+        if any(place <= venue for venue in venues):
+            continue
+        for number, entry in access:
+            if place == entry or (len(place) >= 2 and place < entry):
+                return number
+    return None
+
+
 def coverage_omissions(mapping, points, sentences, reference_index):
     essential = {
         point["point_id"]: point
@@ -1161,6 +1258,7 @@ def checked_sentences(
     span_addresses = {
         number: shareable_addresses(text) for number, (_, text) in index.items()
     }
+    venues = venue_evidence(index)
     trusted_addresses = {recipient_address.casefold()} if recipient_address else set()
     known_addresses = trusted_addresses | set().union(*span_addresses.values())
     for number, item in enumerate(rows, 1):
@@ -1240,6 +1338,11 @@ def checked_sentences(
                     raise ValueError(
                         f"Sentence item {number} treats another step as permission for a restricted action. "
                         f"Preserve the lack of authorization in span {limit_span} or omit that action."
+                    )
+                if access_span := venue_conflict(sentence, venues):
+                    raise ValueError(
+                        f"Sentence item {number} puts the activity at an access point. "
+                        f"Keep the entry direction in span {access_span} separate from where the activity happens."
                     )
                 missing_evidence = not references and (
                     sentence not in COURTESY
@@ -2290,5 +2393,20 @@ def verified_sources(data, contact, body):
     if review.get("body_key") == key(body) and review.get(
         "evidence_key"
     ) == evidence_key(data, contact):
+        sentences = [
+            sentence
+            for line in INLINE_EVIDENCE.sub("", body).splitlines()
+            for sentence in sentence_fragments(line)
+        ]
+        if any(venue_claims(sentence) for sentence in sentences):
+            _, index = numbered_spans(
+                source_records(
+                    data.get("pack", []),
+                    organization=data.get("profile", {}).get("org", ""),
+                )
+            )
+            venues = venue_evidence(index)
+            if any(venue_conflict(sentence, venues) for sentence in sentences):
+                return None
         return review["sources"]
     return None
