@@ -1083,6 +1083,152 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(data["followup_review"]["style_warnings"])
         self.assertEqual(len(calls), 2)
 
+    def test_followup_normalizes_citations_and_keeps_real_number_labels(self):
+        from followup_writer import checked_sentences
+
+        index = {
+            1: ("meeting", "Use ticket 2 for the sample."),
+            2: ("meeting", "We agreed to leave import out."),
+        }
+        answer = {
+            "sentences": [
+                {
+                    "text": "**We'll leave import out** [2].",
+                    "references": [2],
+                    "paragraph": 1,
+                },
+                {"text": "Please use ticket [2].", "references": [1], "paragraph": 2},
+                {"text": "Please use ticket 2.", "references": [1], "paragraph": 2},
+                {
+                    "text": "We'll leave import out 2.",
+                    "references": [2],
+                    "paragraph": 3,
+                },
+            ]
+        }
+        sentences = checked_sentences(answer, index, 30, point_bindings=[2, 2, 2, 2])
+        self.assertEqual(
+            [item["text"] for item in sentences],
+            [
+                "We'll leave import out.",
+                "Please use ticket 2.",
+                "Please use ticket 2.",
+                "We'll leave import out.",
+            ],
+        )
+
+    def test_followup_only_exposes_addresses_with_source_permission(self):
+        from followup_writer import checked_sentences, grounded_sentences
+
+        index = {
+            1: ("meeting", "Please send the checklist to scheduling@example.test."),
+            2: ("email", "Don’t share the personal email hidden@example.test."),
+            3: ("crm", "We agreed to use a pilot checklist."),
+        }
+        answer = {
+            "sentences": [
+                {
+                    "text": "Please send the checklist to <scheduling@example.test>.",
+                    "references": [3],
+                    "paragraph": 1,
+                },
+                {
+                    "text": "Could you share it with hidden@example.test?",
+                    "references": [2],
+                    "paragraph": 2,
+                },
+                {
+                    "text": "Your address is contact@example.test.",
+                    "references": [3],
+                    "paragraph": 2,
+                },
+            ]
+        }
+        rejected = []
+        provisional = checked_sentences(
+            answer,
+            index,
+            30,
+            provisional=True,
+            rejected=rejected,
+            recipient_address="contact@example.test",
+        )
+        self.assertEqual(len(provisional), 2)
+        self.assertTrue(provisional[0]["needs_evidence"])
+        self.assertIn("without sharing authorization", rejected[0]["reason"])
+        with self.assertRaisesRegex(ValueError, "needs a cited source"):
+            grounded_sentences(
+                provisional,
+                [],
+                index,
+                "Keira",
+                30,
+                recipient_address="contact@example.test",
+            )
+        final = grounded_sentences(
+            provisional,
+            [{"sentence": 1, "references": [1]}],
+            index,
+            "Keira",
+            30,
+            recipient_address="contact@example.test",
+        )
+        self.assertEqual(
+            final[0]["text"], "Please send the checklist to scheduling@example.test."
+        )
+        self.assertEqual(final[1]["text"], "Your address is contact@example.test.")
+
+    def test_followup_rechecks_exact_survivors_after_a_prohibited_row(self):
+        from followup_writer import compose
+
+        source = "Jules: I cannot authorize connecting the production drive.\nAlex: I'll send the checklist on Thursday."
+        data = {
+            "pack": [{"id": "call", "source": "Meeting transcripts", "body": source}]
+        }
+        safe = "I'll send the checklist on Thursday."
+        forbidden = "We'll connect the production drive after you share the checklist."
+        drafts = {
+            "sentences": [
+                {"text": safe, "references": [2], "paragraph": 1},
+                {"text": forbidden, "references": [1], "paragraph": 2},
+            ]
+        }
+        calls = []
+
+        def verify(_instruction, context, *_args):
+            self.assertEqual([row["text"] for row in context["sentences"]], [safe])
+            calls.append(context)
+            return json.dumps(
+                {
+                    "verdicts": [{"sentence": 1, "status": "supported"}],
+                    "coverage": [],
+                    "evidence_choices": [],
+                    "corrections": [],
+                    "omissions": [],
+                }
+            )
+
+        result = compose(
+            lambda *args: json.dumps(drafts),
+            "Jules Park",
+            self.harness.voice(data),
+            data,
+            "Draft a follow-up to Jules.",
+            20,
+            1800,
+            verification_call=verify,
+            plan_evidence=False,
+        )
+        self.assertIn(safe, result)
+        self.assertNotIn(forbidden, result)
+        self.assertEqual(len(calls), 2)
+        self.assertIn(
+            "restricted action", data["followup_review"]["omissions"][0]["issue"]
+        )
+        self.assertTrue(
+            any(t["stage"] == "follow-up rejected sentences" for t in data["trace"])
+        )
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")

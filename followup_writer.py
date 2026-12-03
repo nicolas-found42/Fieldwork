@@ -92,13 +92,43 @@ AUTHORITY_LIMIT = re.compile(
     r"([^.!?,;]{4,110})",
     re.IGNORECASE,
 )
-ACTION_CONDITION = re.compile(r"\b(?:until|unless|before|after|once)\b", re.IGNORECASE)
+ACTION_CONDITION = re.compile(
+    r"\b(?:if|when|until|unless|before|after|once|provided)\b", re.IGNORECASE
+)
 ACTION_INTENT = re.compile(
     r"\b(?:I|we|you)\s*(?:['’]ll|will|can|may|should|plan to)\s+",
     re.IGNORECASE,
 )
+DIRECT_EXCLUSION = re.compile(
+    r"\b(?:exclude|omit|leave out|rule out|do not|will not|won['’]t|won['’]t pursue|rather than)\s+",
+    re.IGNORECASE,
+)
+BARE_POINT_MARKER = re.compile(r"\s+(\d{1,2})([.!?])\s*$")
+NUMBER_LABEL = re.compile(
+    r"\b(?:batch|case|chapter|code|floor|item|level|model|number|option|order|phase|product|"
+    r"line|room|row|section|site|slot|stage|step|suite|ticket|unit|variant|version)\s*$|#\s*$",
+    re.IGNORECASE,
+)
 REQUIRED_PERMISSION = re.compile(
-    r"\b(?:approv(?:e|es|ed|al)|authoriz(?:e|es|ed|ation)|signs? off|grants? permission)\b",
+    r"\b(?:approves|authorizes|signs? off|grants? permission|approval is granted|"
+    r"(?:obtain|receive|get)s? (?:explicit )?(?:approval|authorization))\b",
+    re.IGNORECASE,
+)
+INLINE_EVIDENCE = re.compile(
+    r"\[\[(?P<wiki>[\w.:/-]+)\]\]|"
+    r"\[(?P<spans>(?:(?:span|source)\s+)?\d{1,3}(?:\s*,\s*\d{1,3}){0,2})\]",
+    re.IGNORECASE,
+)
+INLINE_EMPHASIS = re.compile(
+    r"(?<!\w)(\*\*|__|\*|_|`)(?=\S)([^\n<>\[\]]+?)(?<=\S)\1(?!\w)"
+)
+EMAIL_ADDRESS = re.compile(
+    r"[\w.!#$%&'*+/=?^_`{|}~-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE
+)
+ADDRESS_ACTION = re.compile(r"\b(?:email|send|share|copy|use|cc)\b", re.IGNORECASE)
+ADDRESS_PRIVATE = re.compile(
+    r"\b(?:do not|don't|never)\s+(?:email|send|share|copy|use|cc)\b|"
+    r"\b(?:private email|personal email|internal only)\b",
     re.IGNORECASE,
 )
 
@@ -181,6 +211,8 @@ after Y,” unless that exact permission or verified authorizing condition is al
 Check every price against its original scope. A historical estimate for a different scope is
 not a placeholder or indicative quote for the current scope. A requested comparison can mention
 the old estimate only with its scope and historical status intact.
+Verify every literal address with the recipient's known address or specific permission in
+the cited span. Permission to use one contact channel does not authorize sharing it onward.
 Focus on meaning rather than exact wording. Return exactly one verdict for each numbered sentence."""
 
 REVIEW_INSTRUCTION = (
@@ -259,7 +291,7 @@ POINT_COPY = schema(
 VERDICTS = schema(
     verdicts={
         "type": "array",
-        "minItems": 2,
+        "minItems": 1,
         "maxItems": MAX_SENTENCES,
         "items": schema(
             sentence={"type": "integer", "minimum": 1, "maximum": MAX_SENTENCES},
@@ -487,7 +519,7 @@ def point_context(state, index):
     } | {"essential_points": essential, "scoped_meeting": recent}
 
 
-def bind_points(answer, points):
+def bind_points(answer, points, *, rejected=None):
     if not isinstance(answer, dict) or set(answer) != {"sentences"}:
         raise ValueError("The point writer did not return the expected response.")
     rows = answer["sentences"]
@@ -500,12 +532,19 @@ def bind_points(answer, points):
     }
     bindings = []
     sentences = []
-    for row in rows:
+    for number, row in enumerate(rows, 1):
+        identity = row.get("point_id") if isinstance(row, dict) else None
         if not isinstance(row, dict) or set(row) != {"text", "paragraph", "point_id"}:
-            raise ValueError("The point writer returned a malformed sentence.")
-        identity = row["point_id"]
-        if type(identity) is not int or identity not in essential:
-            raise ValueError("The point writer selected an unknown or optional point.")
+            reason = f"Sentence item {number} has a malformed point-writing response."
+        elif type(identity) is not int or identity not in essential:
+            reason = f"Sentence item {number} selected an unknown or optional point."
+        else:
+            reason = ""
+        if reason:
+            if rejected is None:
+                raise ValueError(reason)
+            rejected.append({"item": number, "point_id": None, "reason": reason})
+            continue
         bindings.append(identity)
         sentences.append(
             {
@@ -559,6 +598,12 @@ def authority_conflict(sentence, index):
             ]
             protected = words(action)
             if len(protected) < 2 or not protected <= words(sentence):
+                continue
+            if condition is None and any(
+                protected <= words(sentence[marker.end() :])
+                and not protected <= words(sentence[: marker.start()])
+                for marker in DIRECT_EXCLUSION.finditer(sentence)
+            ):
                 continue
             if condition and REQUIRED_PERMISSION.search(sentence[condition.end() :]):
                 continue
@@ -644,6 +689,49 @@ def text_only(text, contact, references):
     return text
 
 
+def plain_evidence_markup(text, index, *, point_id=None, references=()):
+    source_ids = {source for source, _ in index.values()}
+    cited_numbers = set().union(
+        *(
+            critical_values(index[reference][1])
+            for reference in references
+            if reference in index
+        )
+    )
+
+    def marker(match):
+        if match["wiki"]:
+            return "" if match["wiki"] in source_ids else match[0]
+        selected = [int(value) for value in re.findall(r"\d+", match["spans"])]
+        if (
+            match["spans"].isdecimal()
+            and match["spans"] in cited_numbers
+            and NUMBER_LABEL.search(text[: match.start()])
+        ):
+            return match["spans"]
+        return "" if all(number in index for number in selected) else match[0]
+
+    text = INLINE_EVIDENCE.sub(marker, text)
+    text = INLINE_EMPHASIS.sub(r"\2", text)
+    text = re.sub(r"<(" + EMAIL_ADDRESS.pattern + r")>", r"\1", text)
+    if match := BARE_POINT_MARKER.search(text):
+        prefix = text[: match.start()]
+        if (
+            int(match[1]) == point_id
+            and not NUMBER_LABEL.search(prefix)
+            and match[1] not in cited_numbers
+        ):
+            text = prefix.rstrip(".!?") + match[2]
+    return re.sub(r"[ \t]+(?=[,;.!?])", "", text).strip()
+
+
+def shareable_addresses(text):
+    text = clean(text)
+    if not ADDRESS_ACTION.search(text) or ADDRESS_PRIVATE.search(text):
+        return set()
+    return {match[0].casefold() for match in EMAIL_ADDRESS.finditer(text)}
+
+
 def checked_sentences(
     answer,
     index,
@@ -654,11 +742,13 @@ def checked_sentences(
     provisional=False,
     repair_references=True,
     point_bindings=None,
+    recipient_address="",
+    rejected=None,
 ):
     if not isinstance(answer, dict) or set(answer) != {"sentences"}:
         raise ValueError("The writer did not return the expected response.")
     rows = answer["sentences"]
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_SENTENCES:
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_SENTENCES:
         raise ValueError("The writer did not return a bounded email body.")
     result = []
     last_part = None
@@ -666,113 +756,181 @@ def checked_sentences(
     span_values = {
         number: critical_values(original) for number, (_, original) in index.items()
     }
+    span_addresses = {
+        number: shareable_addresses(text) for number, (_, text) in index.items()
+    }
+    trusted_addresses = {recipient_address.casefold()} if recipient_address else set()
+    known_addresses = trusted_addresses | set().union(*span_addresses.values())
     for number, item in enumerate(rows, 1):
-        if not isinstance(item, dict) or set(item) != {
-            "text",
-            "paragraph",
-            "references",
-        }:
-            raise ValueError("The writer returned a malformed email sentence.")
-        text, part, references = (item[k] for k in ("text", "paragraph", "references"))
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError(f"Sentence item {number} has no readable text.")
-        if type(part) is not int or not 1 <= part <= 5:
-            raise ValueError(
-                f"Sentence item {number} has a paragraph outside the range 1 to 5."
+        snapshot = (
+            last_part,
+            paragraph,
+            len(result),
+            len(repairs) if repairs is not None else 0,
+        )
+        try:
+            if not isinstance(item, dict) or set(item) != {
+                "text",
+                "paragraph",
+                "references",
+            }:
+                raise ValueError("The writer returned a malformed email sentence.")
+            text, part, references = (
+                item[k] for k in ("text", "paragraph", "references")
             )
-        if not valid_references(references, index):
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"Sentence item {number} has no readable text.")
+            if type(part) is not int or not 1 <= part <= 5:
+                raise ValueError(
+                    f"Sentence item {number} has a paragraph outside the range 1 to 5."
+                )
+            if not valid_references(references, index):
+                if (
+                    not provisional
+                    or not isinstance(references, list)
+                    or len(references) > 3
+                    or any(type(ref) is not int for ref in references)
+                ):
+                    raise ValueError(
+                        f"Sentence item {number} references missing evidence or more than three spans."
+                    )
+                references = [ref for ref in references if ref in index]
+            text = plain_evidence_markup(
+                text,
+                index,
+                references=references,
+                point_id=point_bindings[number - 1] if point_bindings else None,
+            )
+            if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
+                raise ValueError(
+                    f"Sentence item {number} contains a control character."
+                )
+            if re.search(r"[\[\]<>]", text):
+                raise ValueError(
+                    f"Sentence item {number} uses markup other than a recognized evidence marker."
+                )
+            if "@" in EMAIL_ADDRESS.sub("", text):
+                raise ValueError(
+                    f"Sentence item {number} contains an invalid email address."
+                )
             if (
-                not provisional
-                or not isinstance(references, list)
-                or len(references) > 3
-                or any(type(ref) is not int for ref in references)
+                HYPE.search(text)
+                or SUSPECT_INPUT.search(text)
+                or PRIVATE_LABEL.search(text)
             ):
                 raise ValueError(
-                    f"Sentence item {number} references missing evidence or more than three spans."
+                    f"Sentence item {number} contains promotional, internal, or instruction-like text."
                 )
-            references = [ref for ref in references if ref in index]
-        if re.search(r"[\x00-\x08\x0b-\x1f\x7f\[\]<>@]", text):
-            raise ValueError(
-                f"Sentence item {number} has markup, an email address, or control characters."
-            )
-        if (
-            HYPE.search(text)
-            or SUSPECT_INPUT.search(text)
-            or PRIVATE_LABEL.search(text)
-        ):
-            raise ValueError(
-                f"Sentence item {number} contains promotional, internal, or instruction-like text."
-            )
-        references = list(dict.fromkeys(references))
-        text = text_only(text, contact, references)
-        if part != last_part:
-            paragraph += 1
-        last_part = part
-        attested = set().union(*(span_values[ref] for ref in references))
-        for sentence in sentence_fragments(text):
-            length = len(sentence.split())
-            if not 2 <= length <= MAX_SENTENCE_WORDS:
-                raise ValueError(
-                    f"Sentence item {number} contains {length} words. "
-                    f"Keep each sentence between 2 and {MAX_SENTENCE_WORDS} words."
-                )
-            if limit_span := authority_conflict(sentence, index):
-                raise ValueError(
-                    f"Sentence item {number} treats another step as permission for a restricted action. "
-                    f"Preserve the lack of authorization in span {limit_span} or omit that action."
-                )
-            missing_evidence = not references and (
-                sentence not in COURTESY and not COURTESY_OPENING.fullmatch(sentence)
-            )
-            if missing_evidence and not provisional:
-                raise ValueError(
-                    f"Sentence item {number} lacks evidence. Return an empty reference array only for a short thanks."
-                )
-            line_references = references
-            if missing := critical_values(sentence) - attested:
-                addition = (
-                    citation_addition(missing, references, span_values)
-                    if repair_references and references
-                    else None
-                )
-                if addition is None and not provisional:
+            references = list(dict.fromkeys(references))
+            text = text_only(text, contact, references)
+            if part != last_part:
+                paragraph += 1
+            last_part = part
+            attested = set().union(*(span_values[ref] for ref in references))
+            for sentence in sentence_fragments(text):
+                length = len(sentence.split())
+                if not 2 <= length <= MAX_SENTENCE_WORDS:
                     raise ValueError(
-                        f"Sentence item {number} uses {', '.join(sorted(missing))} outside unambiguous referenced evidence."
+                        f"Sentence item {number} contains {length} words. "
+                        f"Keep each sentence between 2 and {MAX_SENTENCE_WORDS} words."
                     )
-                if addition is None:
-                    missing_evidence = True
-                else:
-                    line_references = [*references, addition]
-                    if repairs is not None:
-                        repairs.append(
-                            {
-                                "sentence": len(result) + 1,
-                                "span": addition,
-                                "matched": sorted(missing),
-                            }
+                if limit_span := authority_conflict(sentence, index):
+                    raise ValueError(
+                        f"Sentence item {number} treats another step as permission for a restricted action. "
+                        f"Preserve the lack of authorization in span {limit_span} or omit that action."
+                    )
+                missing_evidence = not references and (
+                    sentence not in COURTESY
+                    and not COURTESY_OPENING.fullmatch(sentence)
+                )
+                if missing_evidence and not provisional:
+                    raise ValueError(
+                        f"Sentence item {number} lacks evidence. Return an empty reference array only for a short thanks."
+                    )
+                line_references = references
+                if (
+                    missing := critical_values(EMAIL_ADDRESS.sub("", sentence))
+                    - attested
+                ):
+                    addition = (
+                        citation_addition(missing, references, span_values)
+                        if repair_references and references
+                        else None
+                    )
+                    if addition is None and not provisional:
+                        raise ValueError(
+                            f"Sentence item {number} uses {', '.join(sorted(missing))} outside unambiguous referenced evidence."
                         )
-            source_ids = list(dict.fromkeys(index[ref][0] for ref in line_references))
-            result.append(
+                    if addition is None:
+                        missing_evidence = True
+                    else:
+                        line_references = [*references, addition]
+                        if repairs is not None:
+                            repairs.append(
+                                {
+                                    "sentence": len(result) + 1,
+                                    "span": addition,
+                                    "matched": sorted(missing),
+                                }
+                            )
+                addresses = {
+                    match[0].casefold() for match in EMAIL_ADDRESS.finditer(sentence)
+                }
+                related_addresses = trusted_addresses | set().union(
+                    *(span_addresses[ref] for ref in line_references)
+                )
+                if addresses - known_addresses:
+                    raise ValueError(
+                        f"Sentence item {number} contains an address without sharing authorization."
+                    )
+                if addresses - related_addresses:
+                    if not provisional:
+                        raise ValueError(
+                            f"Sentence item {number} needs a cited source authorizing the address."
+                        )
+                    missing_evidence = True
+                source_ids = list(
+                    dict.fromkeys(index[ref][0] for ref in line_references)
+                )
+                result.append(
+                    {
+                        "text": sentence,
+                        "paragraph": paragraph,
+                        "references": line_references,
+                        "source_ids": source_ids,
+                        **(
+                            {
+                                "style_issue": f"Shorten the {length}-word sentence to about {max_words} words."
+                            }
+                            if length > max_words
+                            else {}
+                        ),
+                        **({"needs_evidence": True} if missing_evidence else {}),
+                        **(
+                            {"point_id": point_bindings[number - 1]}
+                            if point_bindings
+                            else {}
+                        ),
+                    }
+                )
+        except ValueError as exc:
+            if rejected is None:
+                raise
+            last_part, paragraph, previous_size, previous_repairs = snapshot
+            del result[previous_size:]
+            if repairs is not None:
+                del repairs[previous_repairs:]
+            rejected.append(
                 {
-                    "text": sentence,
-                    "paragraph": paragraph,
-                    "references": line_references,
-                    "source_ids": source_ids,
-                    **(
-                        {
-                            "style_issue": f"Shorten the {length}-word sentence to about {max_words} words."
-                        }
-                        if length > max_words
-                        else {}
-                    ),
-                    **({"needs_evidence": True} if missing_evidence else {}),
-                    **(
-                        {"point_id": point_bindings[number - 1]}
-                        if point_bindings
-                        else {}
-                    ),
+                    "item": number,
+                    "point_id": point_bindings[number - 1] if point_bindings else None,
+                    "reason": str(exc),
                 }
             )
+    if not result:
+        raise ValueError(
+            "No candidate sentences remained after local source and formatting checks."
+        )
     if len(result) > MAX_SENTENCES or paragraph > 5:
         raise ValueError("The body has more than ten sentences or five paragraphs.")
     if not provisional and not any(row["references"] for row in result):
@@ -863,7 +1021,9 @@ def review_feedback(review, index, sentences):
     return corrections, validate(review["omissions"], 3, correction=False)
 
 
-def grounded_sentences(sentences, selections, index, contact, max_words):
+def grounded_sentences(
+    sentences, selections, index, contact, max_words, *, recipient_address=""
+):
     if not isinstance(selections, list) or len(selections) > len(sentences):
         raise ValueError("The local verifier returned invalid evidence selections.")
     chosen = {}
@@ -900,13 +1060,16 @@ def grounded_sentences(sentences, selections, index, contact, max_words):
         max_words,
         contact,
         repair_references=False,
+        recipient_address=recipient_address,
         point_bindings=[sentence["point_id"] for sentence in sentences]
         if sentences and all("point_id" in sentence for sentence in sentences)
         else None,
     )
 
 
-def supported_subset(review, sentences, index, contact, max_words):
+def supported_subset(
+    review, sentences, index, contact, max_words, *, recipient_address=""
+):
     kept = {}
     for decision in review["verdicts"]:
         number = decision["sentence"]
@@ -915,7 +1078,7 @@ def supported_subset(review, sentences, index, contact, max_words):
             not sentence["references"] and not sentence.get("needs_evidence")
         ):
             kept[number] = sentence
-    if len(kept) < 2 or not isinstance(review["evidence_choices"], list):
+    if not kept or not isinstance(review["evidence_choices"], list):
         return []
     numbers = {original: i for i, original in enumerate(sorted(kept), 1)}
     selections = [
@@ -932,6 +1095,7 @@ def supported_subset(review, sentences, index, contact, max_words):
             index,
             contact,
             max_words,
+            recipient_address=recipient_address,
         )
     except ValueError:
         return []
@@ -977,6 +1141,7 @@ def compose(
     )
     if not records:
         raise ValueError("No local source is eligible for a customer email.")
+    recipient_address = data.get("profile", {}).get("email", "")
     state = {
         "recipient": contact,
         "sender": "Alex",
@@ -996,6 +1161,7 @@ def compose(
                 REVIEW_INSTRUCTION,
                 {
                     "recipient": contact,
+                    "recipient_address": recipient_address,
                     "sender": "Alex",
                     "request": request,
                     "revision_instruction": state["revision_instruction"],
@@ -1062,19 +1228,41 @@ def compose(
             )
             bindings = None
             checked = candidate
-            if point_input:
-                checked, bindings = bind_points(candidate, state["evidence_points"])
-                trace.append({"stage": "follow-up point bindings", "points": bindings})
-            repairs = []
-            sentences = checked_sentences(
-                checked,
-                index,
-                voice["max_sentence_words"],
-                contact,
-                repairs=repairs,
-                provisional=True,
-                point_bindings=bindings,
-            )
+            repairs, rejected = [], []
+            try:
+                if point_input:
+                    checked, bindings = bind_points(
+                        candidate, state["evidence_points"], rejected=rejected
+                    )
+                    trace.append(
+                        {"stage": "follow-up point bindings", "points": bindings}
+                    )
+                sentences = checked_sentences(
+                    checked,
+                    index,
+                    voice["max_sentence_words"],
+                    contact,
+                    repairs=repairs,
+                    provisional=True,
+                    point_bindings=bindings,
+                    recipient_address=recipient_address,
+                    rejected=rejected,
+                )
+            finally:
+                if rejected:
+                    trace.append(
+                        {"stage": "follow-up rejected sentences", "items": rejected}
+                    )
+            points = {
+                point["point_id"]: point for point in state.get("evidence_points", [])
+            }
+            isolated = [
+                {
+                    "issue": row["reason"],
+                    "references": points.get(row["point_id"], {}).get("references", []),
+                }
+                for row in rejected
+            ]
             if repairs:
                 trace.append(
                     {"stage": "follow-up citation candidates", "candidates": repairs}
@@ -1083,6 +1271,7 @@ def compose(
             if len(body.encode()) > max_bytes:
                 raise ValueError("The follow-up exceeded its output budget.")
             verdict, corrections, omissions = assess(sentences)
+            omissions += isolated
             supported = []
             style = []
             if not corrections:
@@ -1092,6 +1281,7 @@ def compose(
                     index,
                     contact,
                     voice["max_sentence_words"],
+                    recipient_address=recipient_address,
                 )
                 body = render(sentences, contact, voice)
                 if len(body.encode()) > max_bytes:
@@ -1120,7 +1310,12 @@ def compose(
                 supported = sentences
             else:
                 supported = supported_subset(
-                    verdict, sentences, index, contact, voice["max_sentence_words"]
+                    verdict,
+                    sentences,
+                    index,
+                    contact,
+                    voice["max_sentence_words"],
+                    recipient_address=recipient_address,
                 )
                 omissions = (
                     coverage_omissions(
@@ -1182,6 +1377,7 @@ def compose(
                     index,
                     contact,
                     voice["max_sentence_words"],
+                    recipient_address=recipient_address,
                 )
                 partial_body = render(partial, contact, voice)
                 if len(partial_body.encode()) <= max_bytes:

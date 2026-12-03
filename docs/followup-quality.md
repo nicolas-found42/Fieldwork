@@ -29,3 +29,23 @@ On the ten development accounts, that version returned 10 reviewable emails. The
 Activity shows a separate word-edit rate and light-edit acceptance rate for follow-up emails on the current installation. The word denominator is the original customer-visible word count on approved emails. The acceptance denominator includes both approvals and rejections. In a headless fixture, changing one of 41 words and rejecting a second email displayed 2% and 50%, respectively. [Installation measurements](followup-evidence/installation-measurements.png)
 
 In a development comparison, a locally installed Gemma 4 26B drafted the receiving-pilot email in 17.1 seconds when asked to compose from individual evidence points. The exported email included both stores, the two-week duration, restricted logging scope, sample-log deadline and shift-lead request. It left the dependency between confirming leads and agreeing a start date implicit. Other cases still encountered fallback. [Point-based export](followup-evidence/point-based-export.png)
+
+## Run an independent review
+
+Run from the root of the checkout with Python 3.11 or later. Use new artifact names for a new candidate. The generator imports each fictional account into a fresh Desk, switches the simulated connection off, and disallows external sockets. For an installed model it permits only Ollama on loopback. The run records the source fingerprint, model digests, initial copy and trace.
+
+```sh
+cases=fixtures/followup-quality/development.json
+run_dir="$(mktemp -d)"
+python3 -m followup_eval generate --cases "$cases" --run "$run_dir/drafts.json" --writer auto --model gemma4:26b --strategy points
+python3 -m followup_eval packet --cases "$cases" --run "$run_dir/drafts.json" --out "$run_dir/editor-a.json" --seed 11
+python3 -m followup_eval packet --cases "$cases" --run "$run_dir/drafts.json" --out "$run_dir/editor-b.json" --seed 29
+```
+
+Give each editor only their own packet. Collect one JSON array per editor. Each entry needs its opaque `id`, an `accept` or `reject` decision, the full `edited_body` for an accepted item and a `blocking_issues` array. An accepted draft must have no unresolved blockers. Use both files to calculate each editor's results independently.
+
+```sh
+python3 -m followup_eval score --cases "$cases" --run "$run_dir/drafts.json" --edits "$run_dir/edits-a.json" --edits "$run_dir/edits-b.json" --legacy --out "$run_dir/scores.json"
+```
+
+To benchmark the no-server writer, use `--writer recorded` and omit the model and strategy flags. To measure a seller's actual approvals and rejections already stored on a laptop, use `python3 -m evaluation /path/to/workspace` or open **Activity → Quality measurements**.
