@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from time import monotonic
 from unicodedata import normalize
 
-from judgments import evidence_forms, evidence_from, normalize_claim
+from judgments import attribution_name, evidence_forms, evidence_from, normalize_claim
 
-CONTRACT = "narrative-claim-receipt-v1"
+CONTRACT = "narrative-claim-receipt-v2"
 NARRATIVE_KINDS = frozenset({"brief", "partner_brief", "white_paper", "messaging"})
 CITATION = re.compile(r"\s*\[\[([\w./:-]+)\]\]\s*$")
 WORDS = re.compile(r"[^\W\d_][\w’'−-]*", re.UNICODE)
@@ -77,6 +77,14 @@ QUOTED = re.compile(r'“[^”]+”|"[^"]+"')
 WORD_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[A-Z“])")
 TIME_PERIOD = re.compile(r"\b([ap])\.m\.(?=\s|$)", re.IGNORECASE)
 REPORTED_QUOTE = re.compile(r"^.+? reported: [“\"](.+)[”\"]$")
+NAMED_REPORT = re.compile(
+    r"^(?:As\s+)?(?P<speaker>[^:!?,]{1,60}?)\s+"
+    r"(?:reported|said|stated|confirmed|replied|noted|requested|asked|suggested|explained|mentioned)\b",
+    re.IGNORECASE,
+)
+UNBOUND_VOICE = re.compile(
+    r"\b(?:we|us|our|ours|ourselves|you|your|yours)\b", re.IGNORECASE
+)
 RECORDED_ACTION = re.compile(r"^(.+?) said they would (.+)$")
 FIRST_PERSON_ACTION = re.compile(r"^I(?: will|['’]ll)\s+", re.IGNORECASE)
 FIRST_PERSON = re.compile(
@@ -168,6 +176,34 @@ def _baseline(claim, sentence):
     return before
 
 
+def _reporter(text):
+    match = NAMED_REPORT.match(text)
+    return attribution_name(match["speaker"]) if match else ""
+
+
+def _attribution_problem(claim, sentence):
+    excerpt = claim.excerpt.removeprefix(f"{claim.owner}: ")
+    if (reporter := _reporter(sentence)) and _fold(reporter) not in {
+        _fold(claim.owner),
+        _fold(_reporter(excerpt)),
+        _fold(_reporter(claim.before)),
+    }:
+        return "changed the named reporting speaker"
+    if (
+        REPORTED_QUOTE.fullmatch(claim.before)
+        and UNBOUND_VOICE.search(excerpt)
+        and (
+            _fold(reporter) != _fold(claim.owner)
+            or not any(
+                _fold(quote[0][1:-1]) == _fold(excerpt)
+                for quote in QUOTED.finditer(sentence)
+            )
+        )
+    ):
+        return "rewrote a quotation with unbound group or recipient pronouns"
+    return None
+
+
 def _problem(claim, sentence, limit):
     if not isinstance(sentence, str) or not sentence or len(sentence) > 450:
         return "invalid sentence length"
@@ -175,6 +211,8 @@ def _problem(claim, sentence, limit):
         return "control characters or markup"
     if sentence[-1] not in ".?!" and not sentence.endswith((".”", "?”", "!”")):
         return "missing sentence punctuation"
+    if problem := _attribution_problem(claim, sentence):
+        return problem
     baseline = _baseline(claim, sentence)
     if baseline.rstrip('”"').endswith("?") != sentence.rstrip('”"').endswith("?"):
         return "changed question or statement"

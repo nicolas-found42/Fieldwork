@@ -18,5 +18,7 @@ The installed personal workspace kept its nine saved account setups across a cle
 | White-paper evidence | [Original problem section](26-offline-white-paper.jpg) · [Revised section flags missing evidence](27-white-paper-evidence-gap.jpg) |
 | Confirmed tasks | [Two direct actions with owners, dates, and clickable sources after a cancellation](28-actionable-task-preview.jpg) |
 | Process recovery | [The same partially drafted deck in the review queue after a forced worker restart](29-resumed-sales-deck.jpg) |
+| Partner review | [Who supplies each draft and who can approve both language versions](30-partner-approval-and-attribution.jpg) |
+| Installed release | [Selected local Gemma and embeddings, encrypted storage, and draft-only email approval](31-installed-release-local-models.jpg) |
 
 The offline report includes the requests, failed cases, coverage audits, and edit measurements for each frozen model run. [Acceptance report](offline-acceptance.md) · [Replay archive](offline-evaluation.zip)

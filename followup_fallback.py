@@ -502,7 +502,31 @@ def _recipient_recap(raw):
     return "", ""
 
 
-def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
+def _outward(direction, speaker, raw, contact, recipient_turn, previous_line, request):
+    if direction == "sender" or (
+        direction == "other"
+        and re.search(r"\b(?:ask|request|confirm|find out)\b", request, re.IGNORECASE)
+    ):
+        detail = re.fullmatch(
+            r"I (?:still )?need (?:to know )?(?:the name of (?:the person|whoever) who|"
+            r"to (?:know|confirm) who) (.{4,100}?)[.!]?",
+            raw,
+            re.IGNORECASE,
+        )
+        if detail and not ACTOR_PRONOUN.search(detail[1]):
+            return f"Could you confirm who {detail[1]}?", "ask"
+    if (
+        direction == "other"
+        and speaker
+        and (
+            pledge := re.fullmatch(
+                r"I(?:['’]ll| will) (.{4,150}?)[.!]?", raw, re.IGNORECASE
+            )
+        )
+        and not ACTOR_PRONOUN.search(pledge[1])
+        and DELIVERABLE.search(pledge[1])
+    ):
+        return f"{speaker} said they would {pledge[1]}.", "commitment"
     if direction == "sender":
         if EXPLORATORY_SELLER.search(raw) or (
             raw.endswith("?") and not ASK.search(raw)
@@ -590,6 +614,12 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
                 )
         return text, "ask" if ASK.search(text) else ""
     if direction == "recipient":
+        if accepted := re.fullmatch(
+            rf"({DATE.pattern})( (?:morning|afternoon|evening))? (?:still )?works[.!]?",
+            raw,
+            re.IGNORECASE,
+        ):
+            return f"{accepted[1]}{accepted[2] or ''} works for you.", "status"
         recap, phase = _neutral_recap(raw)
         if recap:
             return recap, phase
@@ -797,11 +827,21 @@ def candidate_lines(pack, contact, voice, request, *, organization=""):
     ]
     candidates, seen = [], set()
     sender = voice.get("signature", "")
+    mail_turns = {
+        record["id"]: list(_email(record, contact, sender)) for record in correspondence
+    }
+    written_replies = [
+        (source, sentence)
+        for source, turns in mail_turns.items()
+        for direction, _, sentence in turns
+        if direction == "recipient"
+    ]
+    requested_answers = set()
     for record in [*([primary] if primary and not withdrawn else []), *correspondence]:
         rows = (
             _dialogue(record, contact, sender)
             if record is primary
-            else _email(record, contact, sender)
+            else mail_turns[record["id"]]
         )
         recipient_turn = []
         previous = None
@@ -862,11 +902,35 @@ def candidate_lines(pack, contact, voice, request, *, organization=""):
             elif direction not in ("sender", "recipient"):
                 recipient_turn = []
             text, category = _outward(
-                direction, speaker, raw, contact, recipient_turn, previous_line
+                direction, speaker, raw, contact, recipient_turn, previous_line, request
             )
             previous, previous_line = direction, raw
             if not text:
                 continue
+            if (
+                record is primary
+                and category == "ask"
+                and text.startswith("Could you confirm who ")
+            ):
+                predicate = text.removeprefix("Could you confirm who ").rstrip("?")
+                answers = [
+                    (source, reply)
+                    for source, reply in written_replies
+                    if re.fullmatch(
+                        r"[A-Z][\w’'-]+(?: [A-Z][\w’'-]+){0,2} "
+                        + re.escape(predicate)
+                        + r"[.!]?",
+                        reply,
+                    )
+                    and not re.match(
+                        r"^(?:Nobody|Someone|Who|No one|Not sure)\b", reply
+                    )
+                ]
+                if len({reply.casefold().rstrip(".!") for _, reply in answers}) == 1:
+                    requested_answers.update(answers)
+                    continue
+            if (record["id"], raw) in requested_answers:
+                category = "status"
             category = _category(direction, raw, category)
             if text[-1] not in ".?!" and not text.endswith((".”", "?”", "!”")):
                 text += "."

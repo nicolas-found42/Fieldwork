@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from email.utils import parseaddr
 from functools import lru_cache
 
 from scenarios import CASES, ROOT, heading
@@ -190,9 +191,20 @@ SOURCE_ID = r"[\w][\w.:/-]{0,127}"
 SOURCE_MARK = re.compile(rf"\s+\[\[({SOURCE_ID})\]\]\s*$")
 LIST_MARK = re.compile(r"^\s*[-*]\s+")
 HEADING = re.compile(r"^\s*#{1,6}\s+")
-SPEAKER = re.compile(r"^([A-Z][A-Za-z' -]{0,35})(?:,\s*[^:\n]{1,32})?:\s+")
+SPEAKER = re.compile(
+    r"^(?P<name>[^\W\d_][\w.'’ -]{0,49}?)"
+    r"(?:[ \t]*\((?P<parenthetical>[^():\n]{1,50})\)|,[ \t]*(?P<department>[^:\n]{1,50}))?"
+    r":[ \t]+"
+)
 REPORTED_SPEAKER = re.compile(
     r"\s+(?:said|reported|stated|confirmed|replied)$", re.IGNORECASE
+)
+CORRESPONDENCE = frozenset({"Gmail", "Outlook", "Email"})
+MAIL_FIELD = re.compile(
+    r"^(?P<field>From|To|Cc|Bcc|Date|Sent|Subject):[ \t]*(?P<value>.*)$", re.IGNORECASE
+)
+NAME_PARTICLES = frozenset(
+    {"al", "da", "de", "del", "di", "dos", "du", "la", "le", "van", "von"}
 )
 EVIDENCE_FIELD = re.compile(
     r"^(?:audience|(?:(?:previous|prior|current|new|former) )?(?:stage|phase|status)|scope|owner|baseline|positioning|proof point|next steps?|working decision|participants|objection|response|guardrail)$",
@@ -223,18 +235,40 @@ COMMITMENT = re.compile(
     r"^(?:i|we)(?:\s+(?:will|plan to)|['’]ll)\s+(.+?)[.!]?$", re.IGNORECASE
 )
 PERSONAL_COMMITMENT = re.compile(r"^I(?: will|['’]ll)\s+(.+?)[.!]?$", re.IGNORECASE)
+_TASK_AVAILABILITY = re.compile(r"^I can\s+(.+?)[.!]?$", re.IGNORECASE)
+_STRUCTURED_TASK = re.compile(
+    r"^Task:\s*(?P<action>[^|]+?)\s*\|\s*Owner:\s*(?P<owner>[^|]+?)"
+    r"(?:\s*\|\s*Due:\s*(?P<due>[^|]+?))?$",
+    re.IGNORECASE,
+)
 UNCONFIRMED_TASK = re.compile(
     r"^(?:not|never|try|hope|consider|probably|maybe|be able to)\b|"
     r"\b(?:if|unless|depending on|subject to|provided that|assuming|as long as)\b",
     re.IGNORECASE,
 )
+_WEEKDAY = (
+    r"Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|"
+    r"Sat(?:urday)?|Sun(?:day)?"
+)
+_CALENDAR_DATE = (
+    r"(?:January|February|March|April|May|June|July|August|September|October|"
+    r"November|December)\s+\d{1,2}(?:,?\s+\d{4})?"
+)
+_TASK_TIMING = (
+    rf"(?:(?:{_WEEKDAY})(?:,?\s+{_CALENDAR_DATE})?|{_CALENDAR_DATE}|"
+    r"tomorrow|tonight|noon|end of day|\d{4}-\d{2}-\d{2})"
+)
 TASK_DEADLINE = re.compile(
-    r"\s+(?:by|on)\s+((?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|"
-    r"Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)(?:,?\s+(?:January|February|March|April|May|"
-    r"June|July|August|September|October|November|December)\s+\d{1,2}(?:,?\s+\d{4})?)?"
-    r"|tomorrow|tonight|noon|end of day|\d{4}-\d{2}-\d{2})$",
+    rf"\s+(?:(?:by|on)\s+)?(?P<due>{_TASK_TIMING})(?:\s+(?:instead|now))?$",
     re.IGNORECASE,
 )
+_TIMING_CORRECTION = re.compile(
+    rf"^(?:the\s+)?(?P<old>{_TASK_TIMING})(?:\s+(?:deadline|date|slot))?\s+"
+    r"(?:(?:is|was)\s+(?:no longer|not)|won['’]t be)\s+"
+    r"(?:possible|available|workable|feasible|valid|correct)\b",
+    re.IGNORECASE,
+)
+_WEEKDAY_ONLY = re.compile(rf"(?:{_WEEKDAY})", re.IGNORECASE)
 RETRACTED_COMMITMENT = re.compile(
     r"\b(?:no longer (?:need(?:s)? to|plan(?:s)? to|will)|(?:do|does) not need to|"
     r"don['’]t need to|doesn['’]t need to|won['’]t|will not|will no longer|"
@@ -299,6 +333,23 @@ class Evidence:
 
 def normalize_claim(text):
     return re.sub(r"\s+", " ", text.strip()).rstrip(".")
+
+
+def attribution_name(label):
+    """Accept only name-shaped labels, without interpreting a department as the actor."""
+    label = REPORTED_SPEAKER.sub("", label.strip())
+    parts = label.split()
+    if (
+        parts
+        and parts[0][0].isupper()
+        and all(
+            re.fullmatch(r"[^\W\d_][^\W\d_.'’\-]*(?:[.’'\-][^\W\d_]+)*\.?", part)
+            and (part[0].isupper() or part in NAME_PARTICLES)
+            for part in parts
+        )
+    ):
+        return " ".join(parts)
+    return ""
 
 
 def evidence_segments(body):
@@ -372,23 +423,48 @@ def evidence_from(pack):
         ):
             continue
         body = re.sub(r"<!--.*?-->", "", record.get("body", ""), flags=re.DOTALL)
+        is_mail = record.get("source") in CORRESPONDENCE
+        if record.get("source") == "Meeting transcripts":
+            body = transcript_text(body)
         owner = owner_role = ""
         for segment in evidence_segments(body):
             if HEADING.match(segment):
                 continue
             text = LIST_MARK.sub("", segment.strip())
+            if is_mail and text == "---":
+                owner = owner_role = ""
+                continue
+            if is_mail and (header := MAIL_FIELD.fullmatch(text)):
+                if header["field"].casefold() == "from":
+                    name, address = parseaddr(header["value"])
+                    owner = attribution_name(name)
+                    if (
+                        not owner
+                        and address
+                        and address.casefold() == record.get("email", "").casefold()
+                    ):
+                        owner = attribution_name(record.get("person", ""))
+                    owner_role = ""
+                continue
+            if is_mail and text.startswith(">"):
+                continue
             field = False
             if speaker := SPEAKER.match(text):
-                field = bool(EVIDENCE_FIELD.fullmatch(speaker[1]))
+                field = bool(EVIDENCE_FIELD.fullmatch(speaker["name"]))
                 if field:
                     owner = owner_role = ""
                 else:
-                    owner = REPORTED_SPEAKER.sub("", speaker[1])
-                    label = speaker[0].strip().removesuffix(":")
-                    owner_role = label.partition(",")[2].strip()
+                    owner = attribution_name(speaker["name"])
+                    owner_role = (
+                        speaker["parenthetical"] or speaker["department"] or ""
+                    ).strip()
                     if owner_role and not re.fullmatch(r"[\w ’'&/-]{1,32}", owner_role):
                         owner_role = ""
-                    if record.get("person", "").startswith(owner + " "):
+                    if (
+                        owner
+                        and not speaker["parenthetical"]
+                        and record.get("person", "").startswith(owner + " ")
+                    ):
                         owner = record["person"]
                     text = text[speaker.end() :]
             if (
@@ -402,8 +478,16 @@ def evidence_from(pack):
             units = _bounded_fact_units(text, field)
             if not units:
                 continue
+            if (
+                not owner
+                and record.get("authority") in ("provider", "human")
+                and re.match(r"^(?:I|we|my|our)\b", text, re.IGNORECASE)
+            ):
+                continue
             if not owner and (REQUEST.match(text) or COMMITMENT.match(text)):
-                if record.get("source") == "Meeting transcripts":
+                if record.get("source") == "Meeting transcripts" or record.get(
+                    "authority"
+                ) in ("provider", "human"):
                     continue
                 owner = record.get("person", "")
                 if not owner:
@@ -422,55 +506,191 @@ def evidence_from(pack):
 
 def confirmed_task(fact):
     """Render a named speaker's own unconditional promise as an actionable row."""
-    match = PERSONAL_COMMITMENT.fullmatch(fact.text)
-    if not fact.owner or not match:
+    parts = _active_task_parts(fact)
+    if not parts:
         return None
-    action = match[1]
-    if UNCONFIRMED_TASK.search(action) or "|" in action:
-        return None
-    due = TASK_DEADLINE.search(action)
-    if due:
-        action = action[: due.start()]
+    action, due = parts
     title = (
         f"{fact.owner} said: “{fact.text}”"
         if ATTRIBUTION_RISK.search(action)
         else action[0].upper() + action[1:]
     )
     row = f"Task: {title} | Owner: {fact.owner}"
-    return f"{row} | Due: {due[1]}" if due else row
+    return f"{row} | Due: {due}" if due else row
+
+
+@dataclass(frozen=True)
+class _TaskRevision(Evidence):
+    """A dated availability statement backed by an explicit timing correction."""
+
+    action_text: str = ""
+    due_text: str = ""
+
+
+def _task_timing(action):
+    if UNCONFIRMED_TASK.search(action) or "|" in action:
+        return None
+    due = TASK_DEADLINE.search(action)
+    if due:
+        return action[: due.start()].strip().rstrip(","), due["due"]
+    return action, ""
+
+
+def _active_task_parts(fact):
+    if not fact.owner:
+        return None
+    if isinstance(fact, _TaskRevision):
+        return fact.action_text, fact.due_text
+    if structured := _STRUCTURED_TASK.fullmatch(fact.text):
+        action, due = structured["action"].strip(), (structured["due"] or "").strip()
+        if (
+            structured["owner"] != fact.owner
+            or UNCONFIRMED_TASK.search(action)
+            or (due and not re.fullmatch(_TASK_TIMING, due, re.IGNORECASE))
+        ):
+            return None
+        return action, due
+    if commitment := PERSONAL_COMMITMENT.fullmatch(fact.text):
+        return _task_timing(commitment[1])
+    return None
+
+
+def _structured_task_fact(fact):
+    text = f"Task: {fact.text}" if fact.owner.casefold() == "task" else fact.text
+    if (matched := _STRUCTURED_TASK.fullmatch(text)) and (
+        owner := attribution_name(matched["owner"])
+    ):
+        return Evidence(fact.source_id, text, owner, fact.folder)
+    return fact
+
+
+def _task_identity(fact, action):
+    return fact.owner.casefold(), normalize_claim(action).casefold()
+
+
+def _task_is_later(index, earlier, other_index, later, times):
+    if earlier.source_id == later.source_id:
+        return other_index > index
+    return _later_record(times[later.source_id], times[earlier.source_id])
+
+
+def _same_task_day(past, corrected):
+    past, corrected = (value.casefold().replace(",", "") for value in (past, corrected))
+    return (
+        past == corrected
+        or bool(_WEEKDAY_ONLY.fullmatch(corrected))
+        and past[:3] == corrected[:3]
+    )
+
+
+def _dated_task_revision(index, fact, facts, previous, times):
+    if not fact.owner or not (availability := _TASK_AVAILABILITY.fullmatch(fact.text)):
+        return None
+    if not (parts := _task_timing(availability[1])):
+        return None
+    action, due = parts
+    if not due:
+        return None
+    prior = [
+        old_due
+        for other_index, other, old_due in previous.get(
+            _task_identity(fact, action), ()
+        )
+        if old_due
+        and not _same_task_day(old_due, due)
+        and not _same_task_day(due, old_due)
+        and _task_is_later(other_index, other, index, fact, times)
+    ]
+    if not prior:
+        return None
+    # A bare offer stays tentative. An explicit correction scopes a new date
+    # to a promise already made by the same named owner for the same action.
+    neighboring = facts[max(0, index - 1) : index] + facts[index + 1 : index + 2]
+    if not re.search(r"\binstead[.!]?$", fact.text, re.IGNORECASE) and not any(
+        other.source_id == fact.source_id
+        and other.owner == fact.owner
+        and (change := _TIMING_CORRECTION.match(other.text))
+        and any(_same_task_day(old, change["old"]) for old in prior)
+        for other in neighboring
+    ):
+        return None
+    return _TaskRevision(
+        fact.source_id, fact.text, fact.owner, fact.folder, fact.owner_role, action, due
+    )
 
 
 def task_evidence(pack):
-    """Skip an older, explicitly retracted task while keeping unrelated actors' work."""
+    """Return current named commitments and their exact supporting evidence."""
     primary = [
         row for row in pack if row.get("authority") not in ("generated", "derived")
     ]
-    facts = evidence_from(primary)
+    facts = [_structured_task_fact(fact) for fact in evidence_from(primary)]
     times = {
-        row["id"]: row.get("modified_at") or row.get("meeting_date") or ""
+        row["id"]: row.get("meeting_date")
+        or row.get("event_date")
+        or row.get("modified_at")
+        or ""
         for row in primary
     }
     cancellations = []
     for index, fact in enumerate(facts):
         if match := RETRACTED_COMMITMENT.search(fact.text):
             cancellations.append((index, fact, match))
+    commitments = {}
+    for index, fact in enumerate(facts):
+        if (parts := _active_task_parts(fact)) and confirmed_task(fact):
+            action, due = parts
+            commitments.setdefault(_task_identity(fact, action), []).append(
+                (index, fact, due)
+            )
+    original = facts[:]
+    for index, fact in enumerate(original):
+        if revision := _dated_task_revision(index, fact, original, commitments, times):
+            facts[index] = revision
+    for index, fact in enumerate(facts):
+        if isinstance(fact, _TaskRevision):
+            commitments[_task_identity(fact, fact.action_text)].append(
+                (index, fact, fact.due_text)
+            )
     allowed = []
     for index, fact in enumerate(facts):
-        commitment = PERSONAL_COMMITMENT.fullmatch(fact.text)
-        if commitment and any(
-            _retracts_task(index, fact, commitment[1], later_index, other, match, times)
-            for later_index, other, match in cancellations
-        ):
-            continue
+        if (parts := _active_task_parts(fact)) and confirmed_task(fact):
+            action, _ = parts
+            if any(
+                _retracts_task(index, fact, action, later_index, other, match, times)
+                for later_index, other, match in cancellations
+            ) or any(
+                other_due and _task_is_later(index, fact, other_index, other, times)
+                for other_index, other, other_due in commitments[
+                    _task_identity(fact, action)
+                ]
+            ):
+                continue
         allowed.append(fact)
     return allowed
 
 
+def current_task_rows(pack, limit=48):
+    """Expose the reconciled commitments used to ground task review."""
+    rows = []
+    for fact in task_evidence(pack):
+        if confirmed_task(fact):
+            action, due = _active_task_parts(fact)
+            rows.append(
+                {
+                    "action": action,
+                    "owner": fact.owner,
+                    "due_date": due or None,
+                    "source_id": fact.source_id,
+                }
+            )
+            if len(rows) == limit:
+                break
+    return rows
+
+
 def _retracts_task(index, fact, action, later_index, other, match, times):
-    if fact.source_id == other.source_id:
-        if later_index <= index:
-            return False
-    elif not _later_record(times[other.source_id], times[fact.source_id]):
+    if not _task_is_later(index, fact, later_index, other, times):
         return False
     actor = fact.owner.casefold()
     if not actor:
@@ -482,7 +702,7 @@ def _retracts_task(index, fact, action, later_index, other, match, times):
     )
     if not (named or own):
         return False
-    base = TASK_DEADLINE.sub("", action).casefold().strip()
+    base = action.casefold().strip()
     return bool(
         re.match(
             re.escape(base) + r"(?:$|\s+(?:by|on|this time|anymore|for this round)\b)",

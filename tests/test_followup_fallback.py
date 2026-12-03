@@ -25,6 +25,41 @@ def record(key, provider, body, *, title=None, date=None):
 class WorkspaceFollowupFallbackTests(unittest.TestCase):
     voice: ClassVar = {"greeting": "Hi", "closing": "Thanks,", "signature": "Taylor"}
 
+    def test_unsigned_email_preserves_named_commitment_and_resolves_answered_question(
+        self,
+    ):
+        meeting = record(
+            "meeting",
+            "Meeting transcripts",
+            "Dara: We agreed to use the station office.\n"
+            "Noel: I’ll send the key forms on Monday. I need the name of the person who will open the office.",
+            date="2026-08-03",
+        )
+        mail = record(
+            "reply",
+            "Gmail",
+            "Dara: Thursday morning still works.",
+            title="Station office handoff",
+            date="2026-08-04",
+        )
+        request = "Write Dara a recap and ask for the missing detail."
+        voice = {**self.voice, "signature": ""}
+
+        def draft():
+            candidates = fallback.candidate_lines(
+                [meeting, mail], "Dara", voice, request
+            )
+            return fallback.render(candidates, "Dara", voice, request, 1800)
+
+        first = draft()
+        self.assertIn("Noel said they would send the key forms on Monday.", first)
+        self.assertIn("Thursday morning works for you.", first)
+        self.assertIn("Could you confirm who will open the office?", first)
+        mail["body"] += " Sasha Tan will open the office."
+        updated = draft()
+        self.assertNotIn("confirm who", updated)
+        self.assertIn("Sasha Tan will open the office. [[reply]]", updated)
+
     def test_workspace_keeps_timestamped_commitment_gate_and_written_refinement(self):
         meeting = record(
             "access-preview",

@@ -750,6 +750,29 @@ class HarnessTests(unittest.TestCase):
             )
             generate.assert_not_called()
 
+    def test_instructions_about_existing_draft_stay_attached_and_worklists_route(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        brief = (
+            "Prepare an internal operating brief for our dispatch meeting. "
+            "Make it explicit which shift owns the returns and what is still undecided."
+        )
+        work = (
+            "Move the confirmed repairs from the facilities handover onto our task queue. "
+            "Spell out who owns each repair and when it is due."
+        )
+        with patch("harness.generate") as generate:
+            self.assertEqual(
+                harness.plan(brief)["tasks"], [{"kind": "brief", "prompt": brief}]
+            )
+            self.assertEqual(
+                harness.plan(work)["tasks"], [{"kind": "task", "prompt": work}]
+            )
+            generate.assert_not_called()
+        self.assertEqual(
+            plan(brief + " Also draft a separate deck for the meeting.")["kinds"],
+            ["brief", "deck"],
+        )
+
     def test_open_items_use_current_meeting_and_preserve_uncertain_dates(self):
         from followup_writer import (
             missing_open_items,

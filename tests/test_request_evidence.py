@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,177 @@ from outputs import task_items
 
 
 class RequestEvidenceTests(unittest.TestCase):
+    def test_partner_brief_keeps_exception_and_limit_to_this_decision(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": "Create a partner brief for the terminology workshop.",
+            "pack": [
+                {
+                    "id": "rules",
+                    "folder": "docs",
+                    "body": "One editor cannot approve both handbooks unless the board confirms that authority. "
+                    "The workshop does not authorize distribution. The release date remains undecided.",
+                },
+            ],
+        }
+        body = harness.draft("museum", "partner_brief", data)
+        for expected in (
+            "unless the board",
+            "does not authorize distribution",
+            "date remains undecided",
+        ):
+            self.assertIn(expected, body)
+        self.assertEqual(
+            harness.coverage_findings("museum", "partner_brief", data, body), []
+        )
+
+    def test_crm_handoff_preserves_authority_dependency_and_scheduling(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": "Leave the next rep a CRM note about the archive review.",
+            "pack": [
+                {
+                    "id": "deal",
+                    "folder": "deals",
+                    "body": "Current stage: compliance review. The council approved evaluating the archive service. "
+                    "Security approval remains pending. No launch date was set.",
+                },
+                {
+                    "id": "call",
+                    "folder": "meetings",
+                    "source": "Meeting transcripts",
+                    "body": "Lin Wu, Operations: I own the record retention answer. "
+                    "I will check the contracts with counsel.\n"
+                    "Kai West: The main question is whether staff can retain the inspection records. "
+                    "We will wait for counsel before booking the installation.",
+                },
+                {
+                    "id": "old",
+                    "title": "Withdrawn schedule",
+                    "folder": "docs",
+                    "body": "Security approval remains open. No installation date was booked.",
+                },
+            ],
+        }
+        data["body"] = harness.draft("archives", "crm_note", data)
+        for text in (
+            "approved evaluating",
+            "approval remains pending",
+            "Lin Wu (Operations)",
+            "I own the record retention answer",
+            "check the contracts with counsel",
+            "staff can retain the inspection records",
+            "No launch date was set",
+            "wait for counsel before booking",
+        ):
+            self.assertIn(text, data["body"])
+        self.assertNotIn("[[old]]", data["body"])
+        harness.verify("archives", "crm_note", data)
+
+    def test_outline_recovers_only_the_outer_close_after_exact_section_validation(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = {
+            "prompt": "Create a three-slide sales deck on the chamber test.",
+            "pack": [
+                {
+                    "id": "chamber",
+                    "folder": "docs",
+                    "body": (
+                        "Clerks miss the badge number under the current process.\n"
+                        "The trial uses one quarantined chamber.\n"
+                        "Approval is required before the trial can start."
+                    ),
+                }
+            ],
+        }
+        headings = harness.sections("deck", data)
+        options = {
+            entry["text"]: entry["id"]
+            for entry in harness.statement_options("new-site", "deck", data)
+        }
+        valid = {
+            "sections": {
+                headings[0]: {
+                    "statements": [
+                        options[
+                            "Clerks miss the badge number under the current process."
+                        ]
+                    ],
+                    "speaker_note": 0,
+                },
+                headings[1]: {
+                    "statements": [options["The trial uses one quarantined chamber."]],
+                    "speaker_note": 0,
+                },
+                headings[2]: {
+                    "statements": [
+                        options["Approval is required before the trial can start."]
+                    ],
+                    "speaker_note": 0,
+                },
+            },
+        }
+        budget = harness.budget("deck")
+        with patch.object(
+            harness, "local_call", return_value=json.dumps(valid, indent=2)[:-1]
+        ) as call:
+            draft = harness.local_model(
+                "new-site", "deck", data, budget, "writer", timeout=8
+            )
+        self.assertIn(
+            "Clerks miss the badge number under the current process. [[chamber]]", draft
+        )
+        schema = call.call_args.args[5]
+        self.assertEqual(schema["required"], ["sections"])
+        self.assertEqual(next(iter(schema["properties"])), "essentials")
+        self.assertEqual(call.call_args.args[3:5], (8, 650))
+        self.assertEqual(data["trace"][0]["stage"], "outline closing brace recovered")
+        self.assertNotIn("request_evidence", data)
+        for invalid in (
+            json.dumps(valid)[:-2],
+            json.dumps(valid).replace('"speaker_note": 0', '"speaker_note": 987')[:-1],
+            json.dumps({**valid, "injected": []})[:-1],
+            '{"sections":{},"sections":{}}',
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(harness, "local_call", return_value=invalid),
+                self.assertRaises(ValueError),
+            ):
+                harness.local_model(
+                    "new-site", "deck", data, budget, "writer", timeout=8
+                )
+
+    def test_decision_brief_keeps_the_approval_authority_separate_from_its_proof(self):
+        harness = Harness(writer_mode="recorded", workspace=True)
+        data = {
+            "prompt": "Prepare a decision brief on whether to expand the after-school workshop.",
+            "pack": [
+                {
+                    "id": "safety-check",
+                    "folder": "docs",
+                    "body": "We need a signed equipment inspection before requesting expansion.",
+                },
+                {
+                    "id": "approving-office",
+                    "folder": "meetings",
+                    "body": "The education office must approve the satellite workshop before any expansion.",
+                },
+            ],
+        }
+        requirements = harness.coverage_plan("workshop", "brief", data)
+        self.assertEqual(
+            [(row["category"], row["source_id"]) for row in requirements],
+            [
+                ("approval evidence", "safety-check"),
+                ("approval gate", "approving-office"),
+            ],
+        )
+        draft = harness.draft("workshop", "brief", data)
+        self.assertIn("signed equipment inspection", draft)
+        self.assertIn("education office must approve", draft)
+        harness.verify("workshop", "brief", {**data, "body": draft})
+
     def test_protected_selection_is_current_scoped_bounded_and_reproducible(self):
         harness = Harness(writer_mode="recorded", workspace=True)
         data = {
