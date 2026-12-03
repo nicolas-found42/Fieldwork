@@ -5,10 +5,11 @@ from typing import ClassVar
 from unittest.mock import patch
 
 import followup_fallback as fallback
-from followup_writer import source_records
+from desk import Desk
+from followup_writer import evidence_key, source_records, verified_sources
 from golden_eval import run_case
 from harness import Harness
-from judgments import NeedsJudgment
+from judgments import NeedsJudgment, key
 
 
 def record(key, provider, body, *, title=None, date=None):
@@ -24,6 +25,119 @@ def record(key, provider, body, *, title=None, date=None):
 
 class WorkspaceFollowupFallbackTests(unittest.TestCase):
     voice: ClassVar = {"greeting": "Hi", "closing": "Thanks,", "signature": "Taylor"}
+
+    def test_drafting_warning_follows_the_adopted_review_copy(self):
+        harness = Harness(
+            workspace=True, writer_mode="local", config={"voice": self.voice}
+        )
+        candidate = (
+            "Hi Casey,\n\nThe guide will arrive Friday. [[call]]\n\nThanks,\nTaylor"
+        )
+        actual_purpose = (
+            "The workshop will check whether visitors can find the next stop."
+        )
+        source_copy = candidate.replace(
+            "\n\nThanks", f"\n\n{actual_purpose} [[call]]\n\nThanks"
+        )
+        omission = "The draft does not state the purpose of the workshop."
+
+        def proposed(_call, contact, _voice, data, *args, **kwargs):
+            data["followup_review"] = {
+                "body_key": key(candidate),
+                "evidence_key": evidence_key(data, contact),
+                "sources": ["call"],
+                "omissions": [{"issue": omission}],
+                "style_warnings": ["Shorten the candidate sentence."],
+            }
+            return candidate
+
+        for accepted in (False, True):
+            with (
+                self.subTest(accepted=accepted),
+                patch("followup_writer.compose", side_effect=proposed),
+                patch.object(harness, "extractive", return_value=source_copy),
+                patch.object(harness, "accept_model_copy", return_value=accepted),
+                patch.object(harness, "workspace_critics", return_value=[]),
+            ):
+                data = {
+                    "prompt": "Draft a follow-up email.",
+                    "profile": {"person": "Casey"},
+                    "pack": [],
+                }
+                data["body"] = harness.revise("crest", "email", data)
+                writer = next(
+                    score
+                    for score in harness.critique("crest", "email", data)
+                    if score["criterion"] == "Follow-up writer"
+                )
+                if accepted:
+                    self.assertEqual(data["body"], candidate)
+                    self.assertEqual(
+                        verified_sources(data, "Casey", candidate), ["call"]
+                    )
+                    self.assertIn(omission, writer["issues"][0])
+                    self.assertIn(
+                        "Shorten the candidate sentence.", writer["issues"][0]
+                    )
+                else:
+                    self.assertIn(actual_purpose, data["body"])
+                    self.assertNotIn("followup_review", data)
+                    self.assertEqual(
+                        writer["issues"],
+                        [
+                            "The local draft did not pass verification. Review the source-based draft."
+                        ],
+                    )
+                    rejected = next(
+                        item
+                        for item in data["trace"]
+                        if item["stage"] == "editor fallback"
+                    )
+                    self.assertEqual(
+                        rejected["candidate_omissions"], [{"issue": omission}]
+                    )
+
+    def test_email_structure_critic_receives_the_actual_subject_separately(self):
+        with TemporaryDirectory() as directory:
+            desk = Desk(directory, mode="workspace", writer_mode="local")
+            row = {"account": "crest", "kind": "email"}
+            data = {
+                "profile": {"org": "Crest", "person": "Casey"},
+                "prompt": "Ask Casey to select a reviewer.",
+                "body": "Hi Casey,\n\nThe guide will arrive Friday.\n\nThanks,\nTaylor",
+            }
+            seen = []
+
+            def critic(role, instruction, state, *args, **kwargs):
+                if "structure and request coverage" not in instruction:
+                    self.assertNotIn("email_subject", state)
+                    return {"findings": []}
+                self.assertIn(
+                    "Do not require a subject line in the draft body.", instruction
+                )
+                seen.append(state["email_subject"])
+                return {
+                    "findings": [
+                        {
+                            "issue": "The draft omits the requested reviewer question.",
+                            "excerpt": "",
+                        }
+                    ]
+                }
+
+            with patch.object(desk.harness, "decide", side_effect=critic):
+                desk.critique_draft(row, data)
+                data["email_headers"] = {"subject": "Reviewer for the Friday guide"}
+                scores = desk.critique_draft(row, data)
+            self.assertEqual(seen, ["Crest follow-up", "Reviewer for the Friday guide"])
+            coverage = next(
+                score
+                for score in scores
+                if score["criterion"] == "Structure and request coverage"
+            )
+            self.assertEqual(
+                coverage["issues"], ["The draft omits the requested reviewer question."]
+            )
 
     def test_unsigned_email_preserves_named_commitment_and_resolves_answered_question(
         self,

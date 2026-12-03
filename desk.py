@@ -1767,6 +1767,14 @@ class Desk:
         if self.mode == "workspace":
             data["voice_profile"] = dict(self.harness.config.get("voice", {}))
 
+    def critique_draft(self, row, data):
+        if row["kind"] != "email":
+            return self.harness.critique(row["account"], row["kind"], data)
+        subject = data.get("email_headers", {}).get("subject") or self.title(row, data)
+        return self.harness.critique(
+            row["account"], row["kind"], data, email_subject=subject
+        )
+
     def harness_step(self, row, data):
         stage, account, kind = row["stage"], row["account"], row["kind"]
         budget = self.harness.budget(kind, data)
@@ -1792,7 +1800,7 @@ class Desk:
             data["body"] = self.harness.draft(account, kind, data)
             return "critiquing"
         if stage == "critiquing":
-            data["critics"] = self.harness.critique(account, kind, data)
+            data["critics"] = self.critique_draft(row, data)
             # Review findings survive the round budget and must be acknowledged.
             failed = [result for result in data["critics"] if not result["passed"]]
             data["warnings"] = self.critic_warnings(failed)
@@ -2218,7 +2226,7 @@ class Desk:
                 )
                 self.verify(account, kind, data)
             else:
-                data["critics"] = self.harness.critique(account, kind, data)
+                data["critics"] = self.critique_draft(row, data)
                 data["warnings"] = self.critic_warnings(data["critics"])
                 self.harness.verify(account, kind, data)
             data.pop("issue", None)

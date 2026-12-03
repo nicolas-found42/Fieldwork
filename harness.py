@@ -1596,10 +1596,15 @@ class Harness:
         draft_text = self.extractive(account, kind, data, limits)
         chosen_model = "extractive-v1"
         attempt = None
+        followup_candidate = adopted_followup = None
+        followup_status = ""
+        followup_attempted = False
         previous_copy = data.get("body", "")
         if adapter := self.adapters.get((role, model)):
             attempt = adapter(account, kind, data, limits)
         elif kind == "email" and (followup_model := self.followup_model(role)):
+            followup_attempted = True
+            previous_followup = data.get("followup_review")
             model = "ollama:" + followup_model
             remaining = limits.seconds - data.get("elapsed", 0)
             verifier = self.followup_model("verifier") or followup_model
@@ -1632,33 +1637,30 @@ class Harness:
                     plan_evidence=followup_model != WRITER_MODEL,
                     strategy=self.followup_strategy,
                 )
-                data["followup_review"]["writer"] = followup_model
-                data["followup_review"]["verifier"] = verifier
-                omissions = data["followup_review"].get("omissions", ())
-                warnings = [
-                    *(f"Still open: {item['issue']}" for item in omissions),
-                    *data["followup_review"].get("style_warnings", ()),
-                ]
-                if warnings:
-                    data["writer_warning"] = " ".join(warnings)
-                else:
-                    data.pop("writer_warning", None)
+                followup_candidate = data["followup_review"]
+                followup_candidate["writer"] = followup_model
+                followup_candidate["verifier"] = verifier
             except (OSError, ValueError, TypeError) as exc:
                 data.setdefault("trace", []).append(
                     {"stage": f"{role} fallback", "model": model, "detail": str(exc)}
                 )
-                if role == "editor" and followup_writer.verified_sources(
-                    data, contact_name(account, data), previous_copy
+                if (
+                    role == "editor"
+                    and previous_followup
+                    and followup_writer.verified_sources(
+                        {**data, "followup_review": previous_followup},
+                        contact_name(account, data),
+                        previous_copy,
+                    )
                 ):
                     draft_text = previous_copy
-                    chosen_model = "ollama:" + data["followup_review"]["writer"]
-                    data["writer_warning"] = (
-                        "The local editor could not verify the revision. Check the previous draft before approving."
+                    chosen_model = "ollama:" + previous_followup.get(
+                        "writer", followup_model
                     )
+                    adopted_followup = previous_followup
+                    followup_status = "The local editor could not verify the revision. Check the previous draft before approving."
                 else:
-                    data["writer_warning"] = (
-                        "The local model could not produce a verified follow-up. Review the evidence-based fallback."
-                    )
+                    followup_status = "The local model could not produce a verified follow-up. Review the evidence-based fallback."
         elif self.requires_local_model(role):
             try:
                 attempt = self.local_model(
@@ -1703,14 +1705,16 @@ class Harness:
                         )
                     )
                 )
-                if fallback_preferred:
-                    data["writer_warning"] = (
-                        "The model omitted current conditions or actions. Review the source-based draft."
-                    )
             if (
                 not self.accept_model_copy(account, kind, data, attempt)
                 or fallback_preferred
             ):
+                if followup_candidate is not None:
+                    followup_status = (
+                        "The model omitted current conditions or actions. Review the source-based draft."
+                        if fallback_preferred
+                        else "The local draft did not pass verification. Review the source-based draft."
+                    )
                 data.setdefault("trace", []).append(
                     {
                         "stage": f"{role} fallback",
@@ -1718,11 +1722,42 @@ class Harness:
                         "detail": "The source-based fallback preserves more material details."
                         if fallback_preferred
                         else "Candidate did not pass the independent checks.",
+                        **(
+                            {
+                                "candidate_omissions": followup_candidate.get(
+                                    "omissions", []
+                                ),
+                                "candidate_style_warnings": followup_candidate.get(
+                                    "style_warnings", []
+                                ),
+                            }
+                            if followup_candidate is not None
+                            else {}
+                        ),
                     }
                 )
             else:
                 draft_text = attempt
                 chosen_model = model
+                adopted_followup = followup_candidate
+        if followup_attempted:
+            if adopted_followup is not None:
+                data["followup_review"] = adopted_followup
+            else:
+                data.pop("followup_review", None)
+            review = adopted_followup or {}
+            warnings = [
+                *(
+                    f"Still open: {item['issue']}"
+                    for item in review.get("omissions", ())
+                ),
+                *review.get("style_warnings", ()),
+                followup_status,
+            ]
+            if warning := " ".join(filter(None, warnings)):
+                data["writer_warning"] = warning
+            else:
+                data.pop("writer_warning", None)
         if kind != "email" and self.requires_local_model(role):
             if chosen_model == model:
                 data.pop("harness_warnings", None)
@@ -3305,7 +3340,7 @@ class Harness:
             )
         )
 
-    def critique(self, account, kind, data, *, section=None):
+    def critique(self, account, kind, data, *, section=None, email_subject=None):
         model = self.roles["critics"]
         if adapter := self.adapters.get(("critics", model)):
             scores = adapter(account, kind, data)
@@ -3318,7 +3353,14 @@ class Harness:
         if self.requires_local_model("critics") and remaining > 0:
             if "critics" in self.live_defaults:
                 scores.extend(
-                    self.workspace_critics(kind, data, section, remaining, report)
+                    self.workspace_critics(
+                        kind,
+                        data,
+                        section,
+                        remaining,
+                        report,
+                        email_subject=email_subject,
+                    )
                 )
             else:
                 findings = self.model_issues("critics", kind, data, remaining, report)
@@ -3404,7 +3446,9 @@ class Harness:
                     break
         return notes
 
-    def workspace_critics(self, kind, data, section, remaining, trace):
+    def workspace_critics(
+        self, kind, data, section, remaining, trace, *, email_subject=None
+    ):
         # Leave room for the final local verifier even when the model queues calls.
         deadline = monotonic() + min(5 if section else 9, max(0, remaining - 6))
         draft = re.sub(r"\s+\[\[[\w.:/-]+\]\]", "", data.get("body", ""))
@@ -3419,6 +3463,14 @@ class Harness:
         )
         if kind == "email":
             evidence["unsigned_correspondence"] = self.unsigned_email_evidence(data)
+        structure = {"request": request, **evidence}
+        structure_instruction = (
+            "Check the request for important missing content, empty sections, repeated copy, and poor organization. "
+            "An omission with no quoted wording may use an empty excerpt."
+        )
+        if kind == "email" and email_subject:
+            structure["email_subject"] = email_subject
+            structure_instruction += " The email subject is supplied separately. Do not require a subject line in the draft body."
         axes = (
             (
                 "Factual accuracy",
@@ -3438,9 +3490,8 @@ class Harness:
             ),
             (
                 "Structure and request coverage",
-                task_contract
-                + "Check the request for important missing content, empty sections, repeated copy, and poor organization. An omission with no quoted wording may use an empty excerpt.",
-                {"request": request, **evidence},
+                task_contract + structure_instruction,
+                structure,
             ),
         )
         maximum = 2
