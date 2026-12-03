@@ -76,4 +76,4 @@ The installation readout reports counts and denominators. Offline completion use
 
 Build the current static app with `python3 pages/build.py`. The first build fetches the pinned Pyodide runtime and verifies its archive and SQLite wheel. Later builds can use `--offline`. Serve `.pages/` locally and open the `gtm-agent-demo/` subpath. After installation, a service worker supports offline reloads and IndexedDB keeps the fictional workspace in the current browser profile. Local Ollama, native dictation, mounted Markdown files, and macOS encrypted storage are laptop features. Browser storage settings determine the lifetime of the demo data.
 
-The [previously published Pages demo](https://nicolas-found42.github.io/gtm-agent-demo/) has its own [deployment repository](https://github.com/nicolas-found42/gtm-agent-demo). Building this checkout writes local files.
+Every push to `main` builds and deploys the offline browser app. [Open the Fieldwork demo](https://nicolas-found42.github.io/gtm-agent/) · [Deployment history](https://github.com/nicolas-found42/gtm-agent/actions/workflows/pages.yml)
