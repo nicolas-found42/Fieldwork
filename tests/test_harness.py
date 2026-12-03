@@ -1113,6 +1113,117 @@ class HarnessTests(unittest.TestCase):
                 )
             )
 
+    def test_partner_brief_preserves_time_zone_both_preparations_and_joint_gate(self):
+        data = {
+            "prompt": "Draft a partner brief for Asha's recycling design meeting so each group can prepare, with no implied approval.",
+            "pack": [
+                {
+                    "id": "calendar",
+                    "source": "Google Calendar",
+                    "folder": "meetings",
+                    "body": (
+                        "Recycling design meeting. Tuesday, April 6, 2:15 p.m. Pacific. "
+                        "Working decision: choose one drop-off point or a rotating set of locations."
+                    ),
+                },
+                {
+                    "id": "discussion",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": (
+                        "Asha Pei: The neighborhood association will bring a map of candidate sites.\n"
+                        "Claire Yen: We'll prepare the accessibility checklist for the session."
+                    ),
+                },
+                {
+                    "id": "guidelines",
+                    "source": "Notion",
+                    "folder": "docs",
+                    "body": (
+                        "The association and the county must each approve the site and the announcement in writing before the date can be published."
+                    ),
+                },
+            ],
+        }
+        data["body"] = self.harness.draft("recycling", "partner_brief", data)
+        for expected in (
+            "2:15 p.m. Pacific",
+            "bring a map of candidate sites",
+            "prepare the accessibility checklist",
+            "must each approve the site and the announcement in writing",
+        ):
+            self.assertIn(expected, data["body"])
+        self.harness.verify("recycling", "partner_brief", data)
+
+    def test_crm_preserves_explicit_pipeline_transition_and_actual_response_owner(self):
+        data = {
+            "prompt": "Log a CRM note explaining what changed, the remaining question, and who has the ball for the next answer.",
+            "pack": [
+                {
+                    "id": "crm",
+                    "source": "HubSpot",
+                    "folder": "deals",
+                    "body": (
+                        "Previous stage: Qualification. Current stage: Risk review. "
+                        "The buyer accepted the documentation schedule in principle."
+                    ),
+                },
+                {
+                    "id": "call",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": (
+                        "Maurice: The open question is whether each school can upload its own assessment form.\n"
+                        "Nika Grant, seller's Counsel: I own the reply about the assessment form. "
+                        "I will check with compliance before responding."
+                    ),
+                },
+            ],
+        }
+        data["body"] = self.harness.draft("schools", "crm_note", data)
+        for expected in (
+            "Previous stage: Qualification.",
+            "Current stage: Risk review.",
+            "accepted the documentation schedule in principle",
+            "can upload its own assessment form",
+            "Nika Grant (seller's Counsel)",
+            "I own the reply",
+        ):
+            self.assertIn(expected, data["body"])
+        self.harness.verify("schools", "crm_note", data)
+
+    def test_deck_does_not_frame_an_ordinary_current_practice_as_next_action(self):
+        data = {
+            "prompt": "Build a deck on the forms pilot with the current workflow, proposed approach, and choice of reviewer.",
+            "pack": [
+                {
+                    "id": "forms",
+                    "source": "Meeting transcripts",
+                    "folder": "meetings",
+                    "body": (
+                        "Asha Pei: Staff save approved worksheets in a shared folder. "
+                        "Dispatch sometimes opens an outdated worksheet. "
+                        "Editors would open the worksheet, record the supervisor approval, and send the same file to review. "
+                        "Please ask me who should act as the final checklist reviewer. "
+                        "That reviewer's permission is required before the trial can begin."
+                    ),
+                }
+            ],
+        }
+        data["body"] = self.harness.draft("forms", "deck", data)
+        current = (
+            data["body"]
+            .split("## Current workflow\n\n")[1]
+            .split("## Proposed approach")[0]
+        )
+        next_step = data["body"].split("## Next steps\n\n")[1]
+        self.assertIn("approved worksheets in a shared folder", current)
+        self.assertIn("who should act as the final checklist reviewer", next_step)
+        self.assertIn("permission is required", next_step)
+        self.assertNotIn("shared folder", next_step)
+        self.assertNotIn("recorded next action", next_step)
+        self.harness.verify("forms", "deck", data)
+
     def test_named_weekday_uses_matching_call_and_leaves_account_context(self):
         data = self.data("Draft the follow-up to Jules from Tuesday’s call.")
         data["pack"] += [

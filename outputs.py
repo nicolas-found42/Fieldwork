@@ -84,6 +84,20 @@ COMMITMENT = re.compile(
     r"collect|return|bring|reach out|reply|reserve|research|write)\b.*)",
     re.IGNORECASE,
 )
+REPORTED_COMMITMENT = re.compile(
+    r"^(?P<owner>[^\W\d_][\w.'’\-]*(?: [^\W\d_][\w.'’\-]*){0,4}) "
+    r"(?:said|confirmed)(?: that)? (?:they|she|he) (?:would|will) (?P<action>.+)$",
+    re.IGNORECASE,
+)
+UNNAMED_ACTOR = re.compile(
+    r"^(?:a|an|the|someone|somebody|anyone|nobody|no one|he|she|they|we|i|you)\b",
+    re.IGNORECASE,
+)
+TENTATIVE_ACTION = re.compile(
+    r"^(?:not|never|maybe|probably|try to|like to|prefer to|consider|hope to|be able to)\b"
+    r"|\b(?:unless|provided that|assuming|depending on|subject to|only (?:if|after|once)|as long as|if)\b",
+    re.IGNORECASE,
+)
 DUE_SUFFIX = re.compile(
     r"\s+(?:by|on)\s+((?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|"
     r"Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|tomorrow|tonight|noon|"
@@ -113,9 +127,21 @@ def _action_lines(line, structured):
     if structured:
         line = TASK_LABEL.sub("", line)
         if declaration := COMMITMENT.match(line):
-            yield declaration["action"], True
+            yield declaration["action"], "self"
         elif not EMPTY_ACTION.fullmatch(line):
-            yield line, False
+            owner = ""
+            if (
+                (
+                    reported := REPORTED_COMMITMENT.fullmatch(
+                        line.split("|", 1)[0].strip()
+                    )
+                )
+                and reported["owner"][0].isupper()
+                and not UNNAMED_ACTOR.match(reported["owner"])
+                and not TENTATIVE_ACTION.search(reported["action"])
+            ):
+                owner = reported["owner"]
+            yield line, owner
         return
     quotes = iter(QUOTED.finditer(line))
     quoted = next(quotes, None)
@@ -129,7 +155,7 @@ def _action_lines(line, structured):
                 continue
         sentence = line[start : boundary.start()] if boundary else line[start:]
         if match := COMMITMENT.match(sentence):
-            yield match["action"], True
+            yield match["action"], "self"
         if boundary:
             start = boundary.end()
 
@@ -154,7 +180,7 @@ def task_items(draft, evidence, explicit=False):
         structured = explicit and bool(
             LIST_MARKER.match(line) or TASK_LABEL.match(content)
         )
-        for action, commitment in _action_lines(content, structured):
+        for action, inferred_owner in _action_lines(content, structured):
             label, *fields = action.split("|")
             details = {
                 key.strip().casefold(): value.strip()
@@ -164,12 +190,12 @@ def task_items(draft, evidence, explicit=False):
             }
             title = label.strip().rstrip(".!")
             due = details.get("due") or ""
-            if (commitment or structured) and (suffix := DUE_SUFFIX.search(title)):
+            if (inferred_owner or structured) and (suffix := DUE_SUFFIX.search(title)):
                 title = title[: suffix.start()]
                 due = due or suffix[1]
             if not title:
                 continue
-            owner = details.get("owner", "self" if commitment else "")
+            owner = details.get("owner", inferred_owner)
             key = (title.casefold(), due.casefold(), owner.casefold())
             task = items.setdefault(
                 key,

@@ -166,6 +166,51 @@ class Outputs(unittest.TestCase):
             json.loads(export_artifact(crm, "json")[2])["notes"], record["notes"]
         )
 
+    def test_reported_task_owners_are_exported_without_inventing_assignments(self):
+        body = (
+            "# Tasks\n\n## Confirmed actions\n\n"
+            "- Éva D’Arcy said they would send the inventory by Thursday, December 10. [[fenwick-call]]\n"
+            "- Sam confirmed he will deposit the keys on Friday. [[fenwick-call]]\n"
+            "- Mei Tan said she would upload the photos. [[fenwick-call]]\n"
+            "- Devin said they would send the request if approved. [[fenwick-call]]\n"
+            "- Dara said she would consider a second walkthrough. [[fenwick-call]]\n"
+            "- Someone said they would publish the summary. [[fenwick-call]]\n"
+            "- Pick up the proof copies. [[fenwick-call]]\n"
+            "- Sam said he would pick up the proofs | Owner: Dana | Due: 2026-12-14. [[fenwick-call]]"
+        )
+        job = draft("task", body=body)
+        tasks = job["output"]["tasks"]
+        self.assertEqual(
+            [(row["owner"], row["due"]) for row in tasks],
+            [
+                ("Éva D’Arcy", "Thursday, December 10"),
+                ("Sam", "Friday"),
+                ("Mei Tan", ""),
+                ("", ""),
+                ("", ""),
+                ("", ""),
+                ("", ""),
+                ("Dana", "2026-12-14."),
+            ],
+        )
+        self.assertEqual(
+            tasks[0]["title"], "Éva D’Arcy said they would send the inventory"
+        )
+        self.assertTrue(all(row["source_ids"] == ["fenwick-call"] for row in tasks))
+        self.assertEqual(json.loads(export_artifact(job, "json")[2])["tasks"], tasks)
+        self.assertEqual(
+            approval_payloads(job, ACCOUNT)["HubSpot tasks"]["tasks"], tasks
+        )
+        self.assertEqual(
+            approval_payloads(job, ACCOUNT, delivery_provider="asana")["Asana tasks"][
+                "tasks"
+            ],
+            tasks,
+        )
+
+        email = draft("email", body="Hi Jules,\n\n" + body)
+        self.assertEqual(email["output"]["tasks"], [])
+
     def test_email_header_edits_use_only_local_contacts_and_a_single_line_subject(self):
         account = {
             **ACCOUNT,

@@ -1,0 +1,18 @@
+# Fieldwork browser review
+
+The installed personal workspace kept its nine saved account setups across a clean restart. Its Settings screen shows the encrypted workspace, the selected Gemma revision, the embedding model, and email approval preferences. The development workspaces used fictional records for drafting, editing, import, and delivery checks. All captures were taken in the Codex in-app browser.
+
+![Installed model revisions and email preferences](23-installed-local-models.jpg)
+
+| Workflow | Browser evidence |
+| --- | --- |
+| First launch and setup | [Original demo](01-baseline.jpg) · [Connection setup in progress](02-connections-in-progress.jpg) · [Personal connection setups](10-encrypted-connections.jpg) |
+| Drafting from local records | [Job queue](03-workspace-queue.jpg) · [Initial brief review](04-brief-first-review.jpg) · [Synced vault](05-synced-vault.jpg) · [Offline partner brief](06-partner-brief-offline.jpg) |
+| Reconnecting and approving | [Inspect a cited source](07-source-inspection.jpg) · [Approval and pending deliveries](08-approval-audit.jpg) · [Reconnected queue](09-reconnected-review-queue.jpg) |
+| Compact laptop window | [Original navigation](11-compact-before.jpg) · [All destinations after the layout fix](11-compact-window.jpg) |
+| Draft quality and revisions | [Initial sales deck](12-offline-sales-deck.jpg) · [Revised workflow slide](14-revised-sales-deck.jpg) · [Deck with source-backed speaker notes and open findings](20-final-deck-review.jpg) |
+| Office exports | [Word brief and references](15-word-partner-brief.jpg) · [PowerPoint workflow slide](16-powerpoint-current-workflow.jpg) |
+| Editing and evaluation | [Saved private review set](17-private-review-set.jpg) · [Initial citation picker](18-editor-with-evidence.jpg) · [Numbered references in the editor](19-readable-citation-editor.jpg) |
+| Historical source import | [Offline Dragon task and project](21-dragon-offline-history.jpg) · [Vault updates in another open tab](22-live-vault-refresh.jpg) |
+
+The offline report includes the requests, failed cases, coverage audits, and edit measurements for each frozen model run. [Acceptance report](offline-acceptance.md) · [Replay archive](offline-evaluation.zip)

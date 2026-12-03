@@ -208,15 +208,17 @@ GUIDANCE_ONLY = re.compile(
 SCOPE_LIMIT = re.compile(
     r"\b(?:excludes?|excluded|exclusions?|out of scope|outside (?:the )?(?:scope|pilot|trial)|"
     r"limited to|limited scope|covers? only|only covers?|off.limits|does not (?:include|cover)|"
-    r"remain(?:s)? (?:outside|out of|unchanged|as.is)|"
-    r"(?:stay|stays|left) (?:unchanged|as.is)|(?:no|without) changes? to|"
+    r"remain(?:s)? (?:outside|out of|unchanged|as.is|in place)|"
+    r"(?:stay|stays|left) (?:unchanged|as.is|in place)|(?:no|without) changes? to|"
+    r"(?:does|will) not go (?:out )?(?:to|on) air|"
     r"(?:must|will) not (?:include|use|deploy|change|alter))\b",
     re.IGNORECASE,
 )
 SCOPE_INCLUSION = re.compile(
     r"\b(?:pilot|trial|test|exercise|evaluation)\b[^.?!]{0,35}\b(?:takes place|happens?|runs?|covers?|uses?|includes?|is limited|consists)\b|"
     r"^(?:use|test|train(?: on)?|work with|operate|run|limit)\b[^.?!]{0,85}\bonly\b|"
-    r"^(?:test|pilot|try)\b[^.?!]{0,85}\b(?:on|at|in|during)\b",
+    r"^(?:test|pilot|try)\b[^.?!]{0,85}\b(?:on|at|in|during)\b|"
+    r"\b(?:like|want|plan|propos(?:e|ed|es)) to (?:test|pilot|try)\b[^.?!]{0,85}\b(?:on|at|in|during)\b",
     re.IGNORECASE,
 )
 MESSAGING_SCOPE = re.compile(
@@ -233,11 +235,18 @@ EVIDENCE_COLLECTION_REQUEST = re.compile(
     re.IGNORECASE,
 )
 CURRENT_STAGE_REQUEST = re.compile(
-    r"\b(?:current\s+)?(?:(?:deal|opportunity|pipeline)\s+)?(?:stage|phase|status)\b",
+    r"\b(?:current\s+)?(?:(?:deal|opportunity|pipeline)\s+)?(?:stage|phase|status)\b|\b(?:what (?:moved|changed|advanced)|(?:deal|opportunity|pipeline) (?:progress|transition))\b",
     re.IGNORECASE,
 )
 EXPLICIT_STAGE = re.compile(
-    r"\b(?:stage|phase|status)(?:\s*:|\s+is\b)|\b(?:remains|is|moved) in (?:technical |commercial |early )?(?:evaluation|discovery|qualification|negotiation)\b",
+    r"\b(?:stage|phase|status)(?:\s*:|\s+is\b)|\b(?:remains|is|moved) in (?:technical |commercial |early )?(?:evaluation|discovery|qualification|negotiation)\b|\b(?:moved|advanced|transitioned) from .{2,65}\bto\b",
+    re.IGNORECASE,
+)
+PREVIOUS_STAGE = re.compile(
+    r"^(?:previous|prior|former|old) (?:stage|phase|status)\s*:", re.IGNORECASE
+)
+CRM_QUALIFIED_DECISION = re.compile(
+    r"\b(?:accepted|agreed|approved)\b[^.!?]{0,85}\b(?:in principle|subject to|contingent on)\b",
     re.IGNORECASE,
 )
 WITHDRAWN_RECORD = re.compile(
@@ -245,11 +254,33 @@ WITHDRAWN_RECORD = re.compile(
     re.IGNORECASE,
 )
 OWNER_REQUEST = re.compile(
-    r"\b(?:named owner|who (?:owns|is responsible)|owner of|who will (?:reply|answer|decide|respond))\b",
+    r"\b(?:named owner|who (?:owns|is responsible|has the ball)|owner of|who will (?:reply|answer|decide|respond)|whether .{2,70}\bhas the ball)\b",
     re.IGNORECASE,
 )
 EXPLICIT_OWNER = re.compile(
-    r"\b(?:owns?|owned by|responsible for|assigned to)\b", re.IGNORECASE
+    r"\b(?:(?:i|we) own|owns|owned by|responsible for|assigned to)\b", re.IGNORECASE
+)
+NAMED_OPEN_QUESTION = re.compile(
+    r"\b(?:open|remaining|outstanding|pending|unresolved) (?:customer )?question (?:is|concerns|about)\b",
+    re.IGNORECASE,
+)
+PARTNER_WORKING_CHOICE = re.compile(
+    r"^(?:working|agenda|design) decision\s*:", re.IGNORECASE
+)
+UNCONFIRMED_CAPACITY = re.compile(
+    r"\b(?:capacity|availability) (?:is|has) not (?:been )?(?:confirmed|approved)|\bno commitment to (?:host|provide|reserve)\b",
+    re.IGNORECASE,
+)
+PARTNER_TIME = re.compile(
+    r"\b(?:\d{1,2}:\d{2}(?:\s*[ap]\.m\.)?|\d{1,2}\s*[ap]\.m\.|noon|midnight)\s+(?:Eastern|Central|Mountain|Pacific|Atlantic|[ECMP](?:[SD])?T|UTC|GMT|BST|CET|CEST|IST|JST|AEST|AEDT)\b",
+    re.IGNORECASE,
+)
+PARTNER_PREPARATION = re.compile(
+    r"\b(?:will|agreed to|committed to|['’]ll)\s+(?:bring|prepare|provide|supply)\b|\b(?:i|we)['’]ll\s+(?:bring|prepare|provide|supply)\b",
+    re.IGNORECASE,
+)
+JOINT_APPROVAL = re.compile(
+    r"\b(?:both|each|joint|in writing|written)\b", re.IGNORECASE
 )
 PROOF_COUNT = re.compile(
     r"\b(two|three|four|[2-4])\s+(?:(?:distinct|different|separate|individual|supported|sourced|evidence.backed)\s+){0,3}(?:proof points?|guardrails?|examples of proof)\b",
@@ -1973,6 +2004,7 @@ class Harness:
         )
         if kind == "messaging" and "Objection response" in sections:
             scope_heading = "Objection response"
+        partner = kind == "partner_brief"
         track_open = bool(followup_writer.OPEN_ITEMS_REQUEST.search(self.prompt(data)))
         track_stage = kind == "crm_note" and bool(
             CURRENT_STAGE_REQUEST.search(self.prompt(data))
@@ -1980,7 +2012,13 @@ class Harness:
         track_owner = kind == "crm_note" and bool(
             OWNER_REQUEST.search(self.prompt(data))
         )
-        if not scope_heading and not track_open and not track_stage and not track_owner:
+        if (
+            not scope_heading
+            and not track_open
+            and not track_stage
+            and not track_owner
+            and not partner
+        ):
             return []
         contact, voice = contact_name(account, data), self.voice(data)
         pack = self.planning_evidence(kind, data)
@@ -1996,15 +2034,40 @@ class Harness:
             and row["meeting_date"] < newest_meeting
         }
         requirements, used = [], set()
-        for fact in evidence_from(pack):
+        facts = evidence_from(pack)
+        stage_sources = {
+            fact.source_id
+            for fact in facts
+            if EXPLICIT_STAGE.search(fact.text) and not PREVIOUS_STAGE.match(fact.text)
+        }
+        for fact in facts:
             if fact.source_id in historical or fact.text in used:
                 continue
-            if scope_heading and (
+            if kind == "deck" and {
+                "decision gate",
+                "decision ask",
+            } & document_plan.roles(fact.text):
+                category, heading = "review decision", "Next steps"
+            elif scope_heading and (
                 SCOPE_LIMIT.search(fact.text)
                 or kind == "messaging"
                 and MESSAGING_SCOPE.search(fact.text)
             ):
                 category, heading = "scope constraint", scope_heading
+            elif partner and PARTNER_TIME.search(fact.text):
+                category, heading = "meeting time and zone", "Shared context"
+            elif (
+                partner
+                and JOINT_APPROVAL.search(fact.text)
+                and "decision gate" in document_plan.roles(fact.text)
+            ):
+                category, heading = "joint approval gate", "Partner discussion"
+            elif partner and PARTNER_PREPARATION.search(fact.text):
+                category, heading = "partner preparation", "Next step"
+            elif partner and PARTNER_WORKING_CHOICE.search(fact.text):
+                category, heading = "partner decision", "Partner discussion"
+            elif partner and UNCONFIRMED_CAPACITY.search(fact.text):
+                category, heading = "unconfirmed capacity", "Shared context"
             elif kind == "white_paper" and "evaluation status" in document_plan.roles(
                 fact.text
             ):
@@ -2021,9 +2084,18 @@ class Harness:
             elif (
                 track_stage
                 and EXPLICIT_STAGE.search(fact.text)
+                and not PREVIOUS_STAGE.match(fact.text)
                 and not any(row["category"] == "deal stage" for row in requirements)
             ):
                 category, heading = "deal stage", "Account update"
+            elif (
+                track_stage
+                and PREVIOUS_STAGE.match(fact.text)
+                and fact.source_id in stage_sources
+            ):
+                category, heading = "previous deal stage", "Account update"
+            elif track_stage and CRM_QUALIFIED_DECISION.search(fact.text):
+                category, heading = "qualified decision", "Account update"
             elif (
                 track_owner
                 and EXPLICIT_OWNER.search(fact.text)
@@ -2032,6 +2104,7 @@ class Harness:
                 category, heading = "response owner", "Next step"
             elif track_open and (
                 followup_writer.open_item_cue(fact.text)
+                or NAMED_OPEN_QUESTION.search(fact.text)
                 or REQUESTED_QUESTION.search(fact.text)
                 or fact.text.endswith("?")
                 and fact.owner
@@ -2058,8 +2131,16 @@ class Harness:
             )
         categories = (
             "open question",
+            "review decision",
+            "previous deal stage",
             "deal stage",
             "response owner",
+            "qualified decision",
+            "meeting time and zone",
+            "joint approval gate",
+            "partner preparation",
+            "partner decision",
+            "unconfirmed capacity",
             "evaluation status",
             "scope constraint",
             "included scope",

@@ -6,8 +6,8 @@ PLANNED_KINDS = {"deck", "white_paper", "messaging", "crm_note"}
 ROLE_SIGNALS = {
     "audience": r"\b(?:audience|intended (?:readers?|for)|written for|designed for|buyers?|decision.makers?|primary users?|users? (?:include|are)|speak to|message (?:targets|is for))\b",
     "opportunity": r"\b(?:objective|goal|opportunity|decision|proposal|purpose|problem|reason|aims? to|evaluation)\b",
-    "workflow": r"\b(?:baseline|current(?:ly)?|today|existing|manual(?:ly)?|as.is|usual(?:ly)?|each shift|every day|routine|already (?:in|use|handle)|now (?:use|handle))\b",
-    "problem": r"\b(?:problems?|difficult\w*|errors?|wrong|mismatch\w*|bottlenecks?|slow\w*|delays?|gaps?|duplicat\w*|los(?:e|es|ing|t)|loss(?:es)?|miss(?:es|ed|ing)?|misplac\w*|fail(?:s|ed|ing)?|omit(?:s|ted|ting)?|skips?|skip(?:ped|ping)|drop(?:s|ped|ping)?|inconsistent|rework|wait\w*|friction)\b",
+    "workflow": r"\b(?:baseline|current(?:ly)?|today|existing|manual(?:ly)?|as.is|usual(?:ly)?|each shift|every day|routine|shared folder|already (?:in|use|handle)|now (?:use|handle))\b",
+    "problem": r"\b(?:problems?|difficult\w*|errors?|wrong|mismatch\w*|bottlenecks?|slow\w*|delays?|gaps?|duplicat\w*|los(?:e|es|ing|t)|loss(?:es)?|miss(?:es|ed|ing)?|misplac\w*|fail(?:s|ed|ing)?|omit(?:s|ted|ting)?|skips?|skip(?:ped|ping)|drop(?:s|ped|ping)?|inconsistent|rework|wait\w*|friction|(?:receives?|uses?|opens?|loads?) (?:an? |the )?(?:earlier|outdated|older|stale)|(?:versions?|copies) look (?:final|the same|identical))\b",
     "approach": r"\b(?:scope|pilot|trial|test|demonstration|procedure|proposed|approach|controlled|prototype|exercise|practice|selected|limited|excludes?)\b",
     "positioning": r"\b(?:position(?:ing)?|value proposition|designed to|purpose|helps?|benefit|offer\w*|intended to)\b",
     "proof": r"\b(?:observed|demonstrated|tested|shows?|records?|tracks?|labels?|checks?|routes?|flags?|reports?|rejects?|prevents?|filters?|allows?|captures?|identifies|displays?|lists?|can|verified|measured|passes?|follows?|preserves?|supports?|retains?|requires?)\b",
@@ -21,6 +21,8 @@ ROLE_SIGNALS = {
     "status": r"\b(?:stage|pipeline|qualification|discovery|evaluation|negotiation|deal status|opportunity status)\b",
     "owner": r"\b(?:owns?|owned|owner|responsible|contact|leads?|assigned|sponsor|account manager)\b",
     "decision": r"\b(?:approved|approval|decided|decision|confirmed|declined|accepted|agreed|confirmed)\b",
+    "decision gate": r"\b(?:(?:approval|authorization|permission|sign.off) (?:is required|is needed|must be recorded)|must (?:each |both )?(?:approve|authorize|sign off)|(?:only |not )?(?:start|begin|launch|publish) (?:until|after)|(?:required|needed) before\b)",
+    "decision ask": r"\b(?:ask (?:me|us|the team|the audience) (?:who|which|whether|what) (?:should |can |will )?|(?:decides?|chooses?|determine|select) (?:who|which|whether)|(?:who|which role) should (?:act|approve|serve|review|own))\b",
     "next": r"\b(?:next|pending|awaiting|waiting|follow.up|still|unresolved|need to|to be confirmed|not yet|(?:will|shall) (?:send|share|confirm|review|arrange|collect|check|schedule|decide|choose|approve|assess))\b",
 }
 ROLE_SIGNALS = {
@@ -41,7 +43,7 @@ SECTION_ROLES = {
     "Evaluation": ("evaluation", "proof"),
     "Account update": ("status", "decision", "owner"),
     "Next step": ("next", "owner", "decision"),
-    "Next steps": ("next", "owner", "decision"),
+    "Next steps": ("decision gate", "decision ask", "next"),
 }
 ASK = re.compile(
     r"\b(?:asked|question is|question about|question came up|wants to know)\b",
@@ -56,6 +58,10 @@ PRESENTER_CUE = re.compile(
 )
 PROCEDURE_LEAD = re.compile(
     r"^(?:scan|compare|flag|check|test|add|record|count|run|use|demonstrate|verify|walk through)\b",
+    re.IGNORECASE,
+)
+PROCESS_SEQUENCE = re.compile(
+    r"\b(?:open|check|scan|compare|record|send|share|forward|submit|approve)\b",
     re.IGNORECASE,
 )
 OBJECTION_SAFEGUARD = re.compile(
@@ -152,6 +158,11 @@ def speaker_rank(heading, row):
     matches = set(row["roles"])
     score = rank(heading, row)
     if (
+        heading == "Proposed approach"
+        and len(set(PROCESS_SEQUENCE.findall(row["text"].casefold()))) >= 2
+    ):
+        return 15
+    if (
         heading == "Current workflow"
         and {"problem", "workflow"} & matches
         and PRESENTER_CUE.match(row["text"])
@@ -244,10 +255,25 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
         )
         if heading in ("Approach", "Proposed approach"):
             target = min(6, max(target, len(required[heading]) + 1))
+        elif (
+            kind == "deck"
+            and heading == "Current workflow"
+            and any("problem" in row["roles"] for row in statements)
+        ) or (
+            kind == "deck"
+            and heading == "Next steps"
+            and any(
+                {"decision gate", "decision ask"} & set(row["roles"])
+                for row in statements
+            )
+        ):
+            target = max(target, 2)
         elif kind == "white_paper" and heading == "Evaluation":
             target = max(target, min(3, 2 + len(required[heading])))
         elif heading == "Objection response" and required[heading]:
             target = min(3, len(required[heading]) + 1)
+        elif kind == "crm_note" and required[heading]:
+            target = min(4, max(target, len(required[heading]) + 1))
         desired = selected.get(heading, {}).get("statements", [])
         available = [
             identity
@@ -284,6 +310,10 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
             if len(result[heading]["statements"]) >= target:
                 break
             take(heading, identity)
+        if kind == "deck" and heading == "Next steps":
+            result[heading]["statements"].sort(
+                key=lambda identity: "decision ask" not in table[identity]["roles"]
+            )
     if kind == "deck":
         for heading in headings:
             lead = result[heading]["statements"]

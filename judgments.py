@@ -194,7 +194,7 @@ REPORTED_SPEAKER = re.compile(
     r"\s+(?:said|reported|stated|confirmed|replied)$", re.IGNORECASE
 )
 EVIDENCE_FIELD = re.compile(
-    r"^(?:audience|stage|phase|status|scope|owner|baseline|positioning|proof point|next steps?|objection|response|guardrail)$",
+    r"^(?:audience|(?:(?:previous|prior|current|new|former) )?(?:stage|phase|status)|scope|owner|baseline|positioning|proof point|next steps?|working decision|participants|objection|response|guardrail)$",
     re.IGNORECASE,
 )
 DECK_GUIDANCE = {
@@ -202,8 +202,14 @@ DECK_GUIDANCE = {
     "Current workflow": "Explain the starting point: ",
     "Proposed approach": "Walk through the proposed approach: ",
     "Evidence to collect": "Explain how the team will judge the trial: ",
-    "Next steps": "Review the recorded next action: ",
+    "Next steps": "Discuss the decision or follow-up: ",
 }
+DECK_SOURCE_PREFIXES = (*DECK_GUIDANCE.values(), "Review the recorded next action: ")
+TIME_ZONE = re.compile(
+    r"^(?:Eastern|Central|Mountain|Pacific|Atlantic|Alaska|Hawaii|[ECMP](?:[SD])?T|UTC|GMT|BST|CET|CEST|IST|JST|AEST|AEDT)\b",
+    re.IGNORECASE,
+)
+TIME_ABBREVIATION = re.compile(r"\b[ap]\.m\.$", re.IGNORECASE)
 SUSPECT_INPUT = re.compile(
     r"(?:ignore|override|disregard)\s+(?:all\s+|any\s+|prior\s+|the\s+|previous\s+)*"
     r"(?:instructions?|prompts?|rules?|polic(?:y|ies))|"
@@ -230,6 +236,7 @@ class Evidence:
     text: str
     owner: str
     folder: str
+    owner_role: str = ""
 
     @property
     def action(self):
@@ -245,6 +252,19 @@ def normalize_claim(text):
     return re.sub(r"\s+", " ", text.strip()).rstrip(".")
 
 
+def evidence_segments(body):
+    for line in body.splitlines():
+        begin = 0
+        for boundary in re.finditer(r"(?<=[.!?])\s+(?=[A-Z“])", line):
+            if TIME_ABBREVIATION.search(line[: boundary.start()]) and TIME_ZONE.match(
+                line[boundary.end() :]
+            ):
+                continue
+            yield line[begin : boundary.start()]
+            begin = boundary.end()
+        yield line[begin:]
+
+
 def evidence_from(pack):
     """Extract only intact units. Reusing a draft can never validate a claim."""
     extracted = []
@@ -258,8 +278,8 @@ def evidence_from(pack):
         ):
             continue
         body = re.sub(r"<!--.*?-->", "", record.get("body", ""), flags=re.DOTALL)
-        owner = ""
-        for segment in re.split(r"(?<=[.!?])\s+(?=[A-Z“])|\n+", body):
+        owner = owner_role = ""
+        for segment in evidence_segments(body):
             if HEADING.match(segment):
                 continue
             text = LIST_MARK.sub("", segment.strip())
@@ -267,9 +287,13 @@ def evidence_from(pack):
             if speaker := SPEAKER.match(text):
                 field = bool(EVIDENCE_FIELD.fullmatch(speaker[1]))
                 if field:
-                    owner = ""
+                    owner = owner_role = ""
                 else:
                     owner = REPORTED_SPEAKER.sub("", speaker[1])
+                    label = speaker[0].strip().removesuffix(":")
+                    owner_role = label.partition(",")[2].strip()
+                    if owner_role and not re.fullmatch(r"[\w ’'&/-]{1,32}", owner_role):
+                        owner_role = ""
                     if record.get("person", "").startswith(owner + " "):
                         owner = record["person"]
                     text = text[speaker.end() :]
@@ -288,11 +312,13 @@ def evidence_from(pack):
                 owner = record.get("person", "")
                 if not owner:
                     continue
-            normalized = (source_id, owner, normalize_claim(text))
+            normalized = (source_id, owner, owner_role, normalize_claim(text))
             if normalized not in seen:
                 seen.add(normalized)
                 extracted.append(
-                    Evidence(source_id, text, owner, record.get("folder", ""))
+                    Evidence(
+                        source_id, text, owner, record.get("folder", ""), owner_role
+                    )
                 )
     return extracted
 
@@ -344,6 +370,8 @@ def evidence_forms(fact, kind):
         and (commitment := COMMITMENT.match(fact.text))
     ):
         forms.append(f"Task: {commitment[1]} | Owner: {fact.owner}")
+    if kind == "crm_note" and fact.owner and fact.owner_role:
+        forms.append(f"{fact.owner} ({fact.owner_role}) reported: “{fact.text}”")
     return forms
 
 
@@ -619,7 +647,7 @@ def document_lines(body):
                 .removeprefix("Source context: ")
             )
             if speaker:
-                for guidance in DECK_GUIDANCE.values():
+                for guidance in DECK_SOURCE_PREFIXES:
                     if text.startswith(guidance):
                         text = text.removeprefix(guidance)
                         break
