@@ -1,16 +1,16 @@
 # Offline drafting acceptance
 
-## Current signed release qualification
+## Final signed build qualification
 
-The installed Fieldwork 0.1.0 build passed strict signature checks, and its native binary matched the signed staging build. All 50 shipped source files matched the checkout. Both delivery-package evaluations ran offline with the selected local Gemma and generated all 21 expected exports. The two delivery runs reused cases exposed during earlier development. [Package and evaluation receipts](offline-evaluation.zip)
+The last Fieldwork 0.1.0 build tested across both cohorts had packaged runtime `bd6958707706cf975b9e6d22d09ce27a02696fea7fff9433033586910ef2473f`. The signed staging build matched the installed app at verification, and both passed strict signature checks. All 50 shipped source files matched the checkout. The build completed both exposed replays offline with all 21 expected exports. [Package and evaluation receipts](offline-evaluation.zip)
 
 | Independent development review | Offline ready | Light edits | Words edited | Context-complete | Missing facts | Unsupported claims |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Delivery package, eight exposed cases](#delivery-package-replay-of-the-exposed-eight) | 8/8 | 1/8 | 468/858 (54.5%) | 7/8 | 1/45 | 0 |
-| [Delivery package, repeat of the original three](#remediation-package-replay-of-the-original-three) | 3/3 | 0/3 | 332/518 (64.1%) | 3/3 | 0/29 | 1 |
+| [Final installed build, eight exposed cases](#final-installed-build-replay-of-the-exposed-eight) | 8/8 | 1/8 | 479/871 (55.0%) | 8/8 | 0/45 | 0 |
+| [Final installed build, repeat of the original three](#final-installed-build-replay-of-the-original-three) | 3/3 | 0/3 | 334/459 (72.8%) | 2/3 | 5/29 | 0 |
 | [Original held-out three-case first look](#first-look-on-three-fresh-signed-package-cases) | 3/3 | 0/3 | 390/294 (132.7%) | 1/3 | 12/29 | 0 |
 
-Neither delivery run met the proposed synthetic quality targets. Actual seller acceptance, authenticated provider operations, long-haul battery and cabin performance, and commercial pilot acceptance remain unmeasured.
+Both final runs missed the overall synthetic quality gate. The previous three-case replay retains its [unsupported venue finding](#remediation-package-replay-of-the-original-three). Actual seller acceptance, authenticated provider operations, long-haul battery and cabin performance, and commercial pilot acceptance remain unmeasured.
 
 ## Evaluation method
 
@@ -402,3 +402,25 @@ The delivery build completed the same three cases as the earlier held-out test a
 All three requests reached offline review with six exports and empty outboxes. Ready jobs took 33.9–58.1 seconds, with a median of 56.2 seconds. The email used writer fallback and passed a follow-up-specific model check and deterministic verification. The brief passed deterministic verification when the final model was unavailable. The white paper passed both. The model returned 32 of 40 structured critic responses, with all four axes completed in four of ten batches. Eight calls timed out or hit the deadline. The three jobs carried 25 warnings. [Offline evaluation archive](offline-evaluation.zip)
 
 The editor accepted all three after editing and judged each context-complete. No draft met the light-edit threshold. The editor made 332 edits across 518 original words (64.1%). The audit found all 29 required groups present and one unsupported claim in the follow-up. Its opening described the service door as the demonstration site. The source specified the door for entry and the receiving station for the demonstration. The run passed offline completion and context recovery and missed the editorial and factual targets. The [original first-look results](#first-look-on-three-fresh-signed-package-cases) record the independent review before those requests were exposed to development. [Offline evaluation archive](offline-evaluation.zip)
+
+## Final narrow regression controls
+
+The recorded venue check rejected the earlier Caldern sentence that placed the demonstration at the Ash Street service door. The exact saved task's corrected source-based copy passed deterministic verification. A separately explicit email request reached offline review with the entrance instruction. With the model disabled, the original natural request created no job in this focused control. The historical signed run and its independent service-door finding are preserved in the archive. [Offline evaluation archive](offline-evaluation.zip)
+
+The recorded Plainbridge check kept the decision of whom to ask to review and which bilingual layout to prepare. The normal workspace used an explicitly routed version of the request and reached review with Markdown and Word exports and no warnings. The receipt also preserves the direct check on the exact captured source evidence. [Offline evaluation archive](offline-evaluation.zip)
+
+The Bellarook PDF control exported the retained white-paper draft with local model sockets denied. The “Next steps” heading and its first paragraph begin together on page two. The two-page PDF preserved every nonblank text line, and every cross-reference offset passed validation. [Offline evaluation archive](offline-evaluation.zip)
+
+## Final installed build replay of the exposed eight
+
+The final signed Fieldwork 0.1.0 build completed the eight previously exposed sixth-cohort requests at 13:22 UTC on December 3, 2026. The evaluator used the signed staging app. Its packaged Python fingerprint was `bd6958707706cf975b9e6d22d09ce27a02696fea7fff9433033586910ef2473f`, and its checkout fingerprint was `7274353c6eb5f08191e7a019b666d924c4753c148718e7c6e9150e0140bceeb1`. The strict-signed staging and personal app copies shared the same Python runtime, native binary and signature resources. [Offline evaluation archive](offline-evaluation.zip)
+
+All eight reached offline review in 15.4–61.1 seconds, with a 32.1-second median. They produced all 15 exports and left their outboxes empty. Final Gemma-assisted and deterministic verification passed all eight. Of 92 critic calls, 61 returned structured responses and 31 timed out or reached the deadline. Five of 23 batches completed all four axes. The jobs carried 51 review warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+The independent editor accepted all eight after editing and judged them all context-complete. The partner brief preserved what the attendees would decide about bilingual layout and city reviewers, as well as the approval gate. All 45 required fact groups were present and no claim was materially unsupported. The task list remained the only light edit, at 4 edits across 38 original words. The pooled measurement was 479 edits across 871 original words (55.0%). The run passed offline completion, context recovery, and factual coverage and missed the editorial targets. [Offline evaluation archive](offline-evaluation.zip)
+
+## Final installed build replay of the original three
+
+The same installed build completed the exposed three-case repeat at 13:17 UTC on December 3, 2026. All three requests reached offline review in 31.6–60.8 seconds, produced six exports, and left their outboxes empty. The paper passed final Gemma and deterministic verification. The brief and email passed deterministic verification after the final model was unavailable. The email used source-based copy after writer and editor fallback. The model returned 28 of 40 structured critic responses, with all four criteria completed in two of ten batches. Twelve calls timed out or reached the deadline. The jobs carried 24 review warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+The independent reviewer accepted all three after editing and found two context-complete. None met the light-edit threshold. The editor made 334 edits across 459 original words (72.8%). The audit found 5 of 29 required fact groups missing and zero materially unsupported claims. The Caldern email correctly described the Ash Street door as the entrance. It omitted the confirmed 10 a.m. time, Lee and the receiving station, both weighing steps, the supervisor's role in preparing cages, and the request for Farah to confirm who would let the technician in. The [preceding exposed replay](#remediation-package-replay-of-the-original-three) retains its original review of the unsupported venue claim. The [original first look](#first-look-on-three-fresh-signed-package-cases) remains the holdout result. [Offline evaluation archive](offline-evaluation.zip)
