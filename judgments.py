@@ -322,6 +322,19 @@ def evidence_forms(fact, kind):
     return forms
 
 
+def supported_forms(fact, kind, contact):
+    if kind != "email":
+        return evidence_forms(fact, kind)
+    if fact.owner == "Alex" and not fact.text.startswith("Task:"):
+        # The app drafts in Alex's voice. A literal sender statement can retain that voice.
+        return [fact.claim(), fact.text]
+    forms = evidence_forms(fact, "email" if contact and fact.owner == contact else "")
+    # A bare first-person customer quote reads as a statement by the seller.
+    if ATTRIBUTION_RISK.search(fact.text):
+        forms = [form for form in forms if form != fact.text]
+    return forms
+
+
 def document_lines(body):
     for lineno, raw in enumerate(body.splitlines(), 1):
         text = raw.strip()
@@ -371,9 +384,7 @@ def style_issues(body, known_headings, style=None):
 def verify_lines(body, pack, kind, scaffolding, headings, contact=None):
     facts = {}
     for fact in evidence_from(pack):
-        # Recasting someone else's statement as 'you said' changes attribution.
-        agreed_kind = kind if kind != "email" or fact.owner == contact else ""
-        for form in evidence_forms(fact, agreed_kind):
+        for form in supported_forms(fact, kind, contact):
             facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
     issues, support = [], set()
     for number, text, source_id, is_heading in document_lines(body):

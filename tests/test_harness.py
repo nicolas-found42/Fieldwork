@@ -245,6 +245,49 @@ class HarnessTests(unittest.TestCase):
             self.assertIn("format", generate.call_args_list[0].args[0])
             self.assertEqual(generate.call_args_list[3].args[0]["model"], "qwen3:0.6b")
 
+    def test_customer_first_person_stays_attributed_in_extractive_email(self):
+        from judgments import Evidence, supported_forms, verify_lines
+
+        statement = "I sent the board the old estimate."
+        record = {
+            "id": "call",
+            "source": "Meeting transcripts",
+            "folder": "meetings",
+            "person": "Calvin Suarez",
+            "body": "Calvin, ops finance: " + statement,
+        }
+        customer_fact = Evidence("call", statement, "Calvin Suarez", "meetings")
+        forms = supported_forms(customer_fact, "email", "Calvin Suarez")
+        self.assertNotIn(statement, forms)
+        self.assertTrue(
+            verify_lines(
+                statement + " [[call]]",
+                [record],
+                "email",
+                set(),
+                set(),
+                "Calvin Suarez",
+            )[0]
+        )
+        self.assertFalse(
+            verify_lines(
+                forms[-1] + " [[call]]",
+                [record],
+                "email",
+                set(),
+                set(),
+                "Calvin Suarez",
+            )[0]
+        )
+        self.assertIn(
+            statement,
+            supported_forms(
+                Evidence("call", statement, "Alex", "meetings"),
+                "email",
+                "Calvin Suarez",
+            ),
+        )
+
     def test_natural_followup_requests_do_not_include_context_artifacts(self):
         for request in (
             "Draft a note I can send to Kira about the pilot.",
@@ -291,6 +334,7 @@ class HarnessTests(unittest.TestCase):
         }
         verdict = {
             "verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)],
+            "evidence_choices": [],
             "corrections": [],
             "omissions": [],
         }
@@ -425,6 +469,7 @@ class HarnessTests(unittest.TestCase):
                     {"sentence": 1, "status": "insufficient"},
                     {"sentence": 2, "status": status},
                 ],
+                "evidence_choices": [],
                 "corrections": corrections,
                 "omissions": [],
             }
@@ -492,6 +537,7 @@ class HarnessTests(unittest.TestCase):
             "verdicts": [
                 {"sentence": number, "status": "supported"} for number in (1, 2)
             ],
+            "evidence_choices": [],
             "corrections": [],
             "omissions": [
                 {"issue": "Ask Jordan to confirm the shift leads.", "references": [1]}
@@ -576,6 +622,7 @@ class HarnessTests(unittest.TestCase):
                 {"sentence": 1, "status": "supported"},
                 {"sentence": 2, "status": "contradicted"},
             ],
+            "evidence_choices": [],
             "corrections": [
                 {
                     "sentence": 2,
@@ -608,6 +655,167 @@ class HarnessTests(unittest.TestCase):
             )
         self.assertEqual(len(calls), 2)
         self.assertNotIn("followup_review", data)
+
+    def test_followup_verifier_can_ground_an_uncited_question_without_rewriting(self):
+        from followup_writer import compose
+
+        data = {
+            "pack": [
+                {
+                    "id": "transcript",
+                    "source": "Meeting transcripts",
+                    "body": "Jade: Tuesday at 10 a.m. or Wednesday at noon could work. Please choose one.",
+                }
+            ]
+        }
+        candidate = {
+            "sentences": [
+                {
+                    "text": "Tuesday at 10 a.m. or Wednesday at noon would work.",
+                    "paragraph": 1,
+                    "references": [1],
+                },
+                {"text": "Which slot works for you?", "paragraph": 2, "references": []},
+            ]
+        }
+        ready = {
+            "verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)],
+            "evidence_choices": [{"sentence": 2, "references": [1]}],
+            "corrections": [],
+            "omissions": [],
+        }
+        calls = []
+
+        def decide(_instruction, context, *_rest):
+            self.assertTrue(context["sentences"][1]["needs_evidence"])
+            calls.append(context)
+            return json.dumps(ready)
+
+        result = compose(
+            lambda *args: json.dumps(candidate),
+            "Jordan Pike",
+            self.harness.voice(data),
+            data,
+            "Offer the two times.",
+            20,
+            1800,
+            verification_call=decide,
+            plan_evidence=False,
+        )
+        self.assertIn("Which slot works for you? [[transcript]]", result)
+        self.assertEqual(len(calls), 1)
+
+    def test_followup_verifier_choice_does_not_bypass_exact_date_guard(self):
+        from followup_writer import checked_sentences, grounded_sentences
+
+        index = {1: ("slot", "Jade: We have Tuesday at 10 a.m. or Wednesday at noon.")}
+        candidate = {
+            "sentences": [
+                {"text": "Thanks for making time.", "paragraph": 1, "references": []},
+                {
+                    "text": "Could you confirm Thursday at noon?",
+                    "paragraph": 2,
+                    "references": [],
+                },
+            ]
+        }
+        provisional = checked_sentences(candidate, index, 20, provisional=True)
+        self.assertTrue(provisional[1]["needs_evidence"])
+        with self.assertRaisesRegex(ValueError, "thursday"):
+            grounded_sentences(
+                provisional, [{"sentence": 2, "references": [1]}], index, "Ari", 20
+            )
+        with self.assertRaisesRegex(ValueError, "missing or ambiguous evidence"):
+            grounded_sentences(
+                provisional, [{"sentence": 2, "references": [7]}], index, "Ari", 20
+            )
+
+    def test_followup_rechecks_the_supported_remainder_after_two_rejected_drafts(self):
+        from followup_writer import compose
+
+        original = "We can review the sample together."
+        unsupported = "I'll send a fixed price quotation."
+        candidate = {
+            "sentences": [
+                {"text": "Thanks for the call.", "paragraph": 1, "references": []},
+                {"text": original, "paragraph": 1, "references": [1]},
+                {"text": unsupported, "paragraph": 2, "references": [1]},
+            ]
+        }
+
+        def run(remaining_supported):
+            data = {
+                "pack": [
+                    {
+                        "id": "call",
+                        "source": "Meeting transcripts",
+                        "body": "Alex: We can review the sample together. We are not ready to offer a fixed price.",
+                    }
+                ]
+            }
+            passes = []
+            writer_inputs = []
+
+            def write(_instructions, context, *_args):
+                writer_inputs.append(json.loads(json.dumps(context)))
+                return json.dumps(candidate)
+
+            def verify(_instructions, context, *_args):
+                sentences = context["sentences"]
+                passes.append([entry["text"] for entry in sentences])
+                verdicts = [
+                    {
+                        "sentence": entry["sentence"],
+                        "status": "contradicted"
+                        if entry["text"] == unsupported
+                        else "supported"
+                        if remaining_supported
+                        or len(sentences) == 3
+                        or entry["sentence"] == 1
+                        else "insufficient",
+                    }
+                    for entry in sentences
+                ]
+                return json.dumps(
+                    {
+                        "verdicts": verdicts,
+                        "evidence_choices": [],
+                        "corrections": [],
+                        "omissions": [],
+                    }
+                )
+
+            def draft():
+                return compose(
+                    write,
+                    "Jordan Pike",
+                    self.harness.voice(data),
+                    data,
+                    "Follow up on the sample.",
+                    20,
+                    1800,
+                    verification_call=verify,
+                    plan_evidence=False,
+                )
+
+            if remaining_supported:
+                result = draft()
+                self.assertIn(original, result)
+                self.assertNotIn(unsupported, result)
+                self.assertTrue(data["followup_review"]["omissions"])
+            else:
+                with self.assertRaisesRegex(ValueError, "contradicted"):
+                    draft()
+                self.assertNotIn("followup_review", data)
+            self.assertEqual(passes[-1], ["Thanks for the call.", original])
+            self.assertEqual(
+                writer_inputs[1]["feedback"]["supported_sentences"][1]["text"],
+                original,
+            )
+
+        for remaining_supported in (True, False):
+            with self.subTest(remaining_supported):
+                run(remaining_supported)
 
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})

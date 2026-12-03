@@ -74,6 +74,9 @@ recap or a generic question. A simple thanks may introduce the first paragraph. 
 recipient's name in the body or use stiff phrasing like "you'll need to". Avoid relative dates,
 including "today", unless a specific requested next step uses that phrase in the record.
 Use the voice profile's preferred sentence length when present. It describes pacing only.
+If revision feedback includes supported sentences, keep their wording. Add the missing action or
+repair the disputed sentence, and omit a claim you cannot ground. Leave exact reference selection
+to the evidence reviewer if you are unsure which span to recommend.
 
 Use 'I'll' for what Alex explicitly agreed to do. Assign every other action to its actual owner.
 Preserve conditions. A request, preference, or proposal is not an approval or a commitment.
@@ -103,6 +106,11 @@ Focus on meaning rather than exact wording. Return exactly one verdict for each 
 REVIEW_INSTRUCTION = (
     VERIFIER_INSTRUCTION
     + """
+If a suggested citation does not support a sentence or the sentence has no references, choose up
+to three actual span numbers from the source records. Put the selection in evidence_choices. Mark
+the sentence supported only if the selected spans support the complete sentence. A question like
+“Which option works?” can refer to explicitly sourced options in nearby email sentences. Its spans
+must still identify the actual options. Literal overlap in a word, date, or amount is insufficient.
 For each factual failure, put the concrete reason in corrections with the relevant evidence references.
 Then identify up to three essential omissions grounded in the request and latest discussion. Consider
 what the recipient must decide or send, a specific unresolved choice, key promised deliverables
@@ -167,6 +175,14 @@ VERDICTS = schema(
 )
 FOLLOWUP_REVIEW = schema(
     verdicts=VERDICTS["properties"]["verdicts"],
+    evidence_choices={
+        "type": "array",
+        "maxItems": MAX_SENTENCES,
+        "items": schema(
+            sentence={"type": "integer", "minimum": 1, "maximum": MAX_SENTENCES},
+            references={**REFERENCES, "minItems": 1},
+        ),
+    },
     corrections={
         "type": "array",
         "maxItems": MAX_SENTENCES,
@@ -352,7 +368,16 @@ def text_only(text, contact, references):
     return text
 
 
-def checked_sentences(answer, index, max_words, contact="", *, repairs=None):
+def checked_sentences(
+    answer,
+    index,
+    max_words,
+    contact="",
+    *,
+    repairs=None,
+    provisional=False,
+    repair_references=True,
+):
     if not isinstance(answer, dict) or set(answer) != {"sentences"}:
         raise ValueError("The writer did not return the expected response.")
     rows = answer["sentences"]
@@ -379,9 +404,16 @@ def checked_sentences(answer, index, max_words, contact="", *, repairs=None):
                 f"Sentence item {number} has a paragraph outside the range 1 to 5."
             )
         if not valid_references(references, index):
-            raise ValueError(
-                f"Sentence item {number} references missing evidence or more than three spans."
-            )
+            if (
+                not provisional
+                or not isinstance(references, list)
+                or len(references) > 3
+                or any(type(ref) is not int for ref in references)
+            ):
+                raise ValueError(
+                    f"Sentence item {number} references missing evidence or more than three spans."
+                )
+            references = [ref for ref in references if ref in index]
         if re.search(r"[\x00-\x08\x0b-\x1f\x7f\[\]<>@]", text):
             raise ValueError(
                 f"Sentence item {number} has markup, an email address, or control characters."
@@ -406,28 +438,36 @@ def checked_sentences(answer, index, max_words, contact="", *, repairs=None):
                 raise ValueError(
                     f"Sentence item {number} contains a sentence of {length} words. Use 2 to {max_words} words per sentence."
                 )
-            if not references and (
+            missing_evidence = not references and (
                 sentence not in COURTESY and not COURTESY_OPENING.fullmatch(sentence)
-            ):
+            )
+            if missing_evidence and not provisional:
                 raise ValueError(
                     f"Sentence item {number} lacks evidence. Return an empty reference array only for a short thanks."
                 )
             line_references = references
             if missing := critical_values(sentence) - attested:
-                addition = citation_addition(missing, references, span_values)
-                if addition is None:
+                addition = (
+                    citation_addition(missing, references, span_values)
+                    if repair_references and references
+                    else None
+                )
+                if addition is None and not provisional:
                     raise ValueError(
                         f"Sentence item {number} uses {', '.join(sorted(missing))} outside unambiguous referenced evidence."
                     )
-                line_references = [*references, addition]
-                if repairs is not None:
-                    repairs.append(
-                        {
-                            "sentence": len(result) + 1,
-                            "span": addition,
-                            "matched": sorted(missing),
-                        }
-                    )
+                if addition is None:
+                    missing_evidence = True
+                else:
+                    line_references = [*references, addition]
+                    if repairs is not None:
+                        repairs.append(
+                            {
+                                "sentence": len(result) + 1,
+                                "span": addition,
+                                "matched": sorted(missing),
+                            }
+                        )
             source_ids = list(dict.fromkeys(index[ref][0] for ref in line_references))
             result.append(
                 {
@@ -435,11 +475,12 @@ def checked_sentences(answer, index, max_words, contact="", *, repairs=None):
                     "paragraph": paragraph,
                     "references": line_references,
                     "source_ids": source_ids,
+                    **({"needs_evidence": True} if missing_evidence else {}),
                 }
             )
     if len(result) > MAX_SENTENCES or paragraph > 5:
         raise ValueError("The body has more than ten sentences or five paragraphs.")
-    if not any(row["references"] for row in result):
+    if not provisional and not any(row["references"] for row in result):
         raise ValueError("The draft has no independently checkable content.")
     return result
 
@@ -468,7 +509,10 @@ def checked_verdicts(answer, sentences, *, allow_courtesy=False):
                 "The local evidence verifier returned an invalid sentence decision."
             )
         ids.add(index)
-        substantive = not allow_courtesy or bool(sentences[index - 1]["references"])
+        sentence = sentences[index - 1]
+        substantive = not allow_courtesy or bool(
+            sentence["references"] or sentence.get("needs_evidence")
+        )
         if verdict != "supported" and substantive:
             problems.append(f"Sentence {index} is {verdict}.")
     return problems
@@ -477,6 +521,7 @@ def checked_verdicts(answer, sentences, *, allow_courtesy=False):
 def review_feedback(review, index, sentences):
     if not isinstance(review, dict) or set(review) != {
         "verdicts",
+        "evidence_choices",
         "corrections",
         "omissions",
     }:
@@ -520,6 +565,73 @@ def review_feedback(review, index, sentences):
     else:
         corrections = []
     return corrections, validate(review["omissions"], 3, correction=False)
+
+
+def grounded_sentences(sentences, selections, index, contact, max_words):
+    if not isinstance(selections, list) or len(selections) > len(sentences):
+        raise ValueError("The local verifier returned invalid evidence selections.")
+    chosen = {}
+    for choice in selections:
+        if not isinstance(choice, dict) or set(choice) != {"sentence", "references"}:
+            raise ValueError(
+                "The local verifier returned a malformed evidence selection."
+            )
+        number, references = choice["sentence"], choice["references"]
+        if (
+            type(number) is not int
+            or not 1 <= number <= len(sentences)
+            or number in chosen
+            or not references
+            or not valid_references(references, index)
+        ):
+            raise ValueError(
+                "The local verifier selected missing or ambiguous evidence."
+            )
+        chosen[number] = references
+    refined = {
+        "sentences": [
+            {
+                "text": sentence["text"],
+                "paragraph": sentence["paragraph"],
+                "references": chosen.get(number, sentence["references"]),
+            }
+            for number, sentence in enumerate(sentences, 1)
+        ]
+    }
+    return checked_sentences(
+        refined, index, max_words, contact, repair_references=False
+    )
+
+
+def supported_subset(review, sentences, index, contact, max_words):
+    kept = {}
+    for decision in review["verdicts"]:
+        number = decision["sentence"]
+        sentence = sentences[number - 1]
+        if decision["status"] == "supported" or (
+            not sentence["references"] and not sentence.get("needs_evidence")
+        ):
+            kept[number] = sentence
+    if len(kept) < 2 or not isinstance(review["evidence_choices"], list):
+        return []
+    numbers = {original: i for i, original in enumerate(sorted(kept), 1)}
+    selections = [
+        {**item, "sentence": numbers[item["sentence"]]}
+        for item in review["evidence_choices"]
+        if isinstance(item, dict)
+        and type(item.get("sentence")) is int
+        and item["sentence"] in numbers
+    ]
+    try:
+        return grounded_sentences(
+            [kept[number] for number in sorted(kept)],
+            selections,
+            index,
+            contact,
+            max_words,
+        )
+    except ValueError:
+        return []
 
 
 def render(sentences, contact, voice):
@@ -573,6 +685,31 @@ def compose(
         state["revision_instruction"] += " Keep the email brief."
     trace = data.setdefault("trace", [])
     verification_call = verification_call or call
+
+    def assess(sentences):
+        verdict = json.loads(
+            verification_call(
+                REVIEW_INSTRUCTION,
+                {
+                    "recipient": contact,
+                    "sender": "Alex",
+                    "request": request,
+                    "revision_instruction": state["revision_instruction"],
+                    "source_records": state["source_records"],
+                    "evidence_points": state.get("evidence_points", []),
+                    "sentences": [
+                        {"sentence": i, **entry} for i, entry in enumerate(sentences, 1)
+                    ],
+                },
+                budget(),
+                510,
+                FOLLOWUP_REVIEW,
+            )
+        )
+        trace.append({"stage": "follow-up evidence review", "decisions": verdict})
+        corrections, omissions = review_feedback(verdict, index, sentences)
+        return verdict, corrections, omissions
+
     if plan_evidence and budget() > 6:
         try:
             plan = json.loads(
@@ -600,6 +737,8 @@ def compose(
             trace.append({"stage": "follow-up evidence plan", "points": points})
     failure = ""
     best = None
+    partial = []
+    partial_omissions = []
     for attempt in range(2):
         if budget() < (2 if attempt == 0 else 8):
             break
@@ -616,7 +755,12 @@ def compose(
             )
             repairs = []
             sentences = checked_sentences(
-                candidate, index, voice["max_sentence_words"], contact, repairs=repairs
+                candidate,
+                index,
+                voice["max_sentence_words"],
+                contact,
+                repairs=repairs,
+                provisional=True,
             )
             if repairs:
                 trace.append(
@@ -625,33 +769,30 @@ def compose(
             body = render(sentences, contact, voice)
             if len(body.encode()) > max_bytes:
                 raise ValueError("The follow-up exceeded its output budget.")
-            verdict = json.loads(
-                verification_call(
-                    REVIEW_INSTRUCTION,
-                    {
-                        "recipient": contact,
-                        "sender": "Alex",
-                        "request": request,
-                        "revision_instruction": state["revision_instruction"],
-                        "source_records": state["source_records"],
-                        "evidence_points": state.get("evidence_points", []),
-                        "sentences": [
-                            {"sentence": i, **entry}
-                            for i, entry in enumerate(sentences, 1)
-                        ],
-                    },
-                    budget(),
-                    510,
-                    FOLLOWUP_REVIEW,
-                )
-            )
-            trace.append({"stage": "follow-up evidence review", "decisions": verdict})
-            corrections, omissions = review_feedback(verdict, index, sentences)
+            verdict, corrections, omissions = assess(sentences)
+            supported = []
             if not corrections:
+                sentences = grounded_sentences(
+                    sentences,
+                    verdict["evidence_choices"],
+                    index,
+                    contact,
+                    voice["max_sentence_words"],
+                )
+                body = render(sentences, contact, voice)
+                if len(body.encode()) > max_bytes:
+                    raise ValueError("The cited follow-up exceeded its output budget.")
                 if best is None or len(omissions) < len(best[2]):
                     best = (body, sentences, omissions)
                 if not omissions:
                     break
+                supported = sentences
+            else:
+                supported = supported_subset(
+                    verdict, sentences, index, contact, voice["max_sentence_words"]
+                )
+                if len(supported) > len(partial):
+                    partial, partial_omissions = supported, omissions
             details = corrections + omissions
             spans = list(
                 dict.fromkeys(
@@ -661,6 +802,7 @@ def compose(
             state["feedback"] = {
                 "corrections": corrections,
                 "essential_omissions": omissions,
+                "supported_sentences": supported,
                 "evidence": [{"span": ref, "text": index[ref][1]} for ref in spans[:8]],
             }
             state["previous_attempt"] = candidate
@@ -685,6 +827,36 @@ def compose(
             state["feedback"] = failure
             if candidate is not None:
                 state["previous_attempt"] = candidate
+    if best is None and partial and budget() > 7:
+        try:
+            verdict, corrections, omissions = assess(partial)
+            if not corrections:
+                partial = grounded_sentences(
+                    partial,
+                    verdict["evidence_choices"],
+                    index,
+                    contact,
+                    voice["max_sentence_words"],
+                )
+                partial_body = render(partial, contact, voice)
+                if len(partial_body.encode()) <= max_bytes:
+                    missing = omissions or partial_omissions
+                    best = (
+                        partial_body,
+                        partial,
+                        missing
+                        or [
+                            {
+                                "issue": "Review the draft for a next step omitted during evidence verification.",
+                                "references": [],
+                            }
+                        ],
+                    )
+                    trace.append({"stage": "follow-up supported excerpt retained"})
+        except (OSError, TypeError, ValueError) as exc:
+            trace.append(
+                {"stage": "follow-up excerpt rejected", "detail": str(exc)[:180]}
+            )
     if best:
         body, sentences, omissions = best
         data["followup_review"] = {

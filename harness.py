@@ -15,7 +15,7 @@ import followup_writer
 from judgments import (
     COMMITMENT,
     NeedsJudgment,
-    evidence_forms,
+    supported_forms,
     evidence_from,
     normalize_claim,
     style_issues,
@@ -986,9 +986,7 @@ class Harness:
         contact = contact_name(account, data)
 
         def cite(fact):
-            forms = evidence_forms(
-                fact, kind if kind != "email" or fact.owner == contact else ""
-            )
+            forms = supported_forms(fact, kind, contact)
             return f"{forms[-1]} [[{fact.source_id}]]"
 
         if kind == "email":
