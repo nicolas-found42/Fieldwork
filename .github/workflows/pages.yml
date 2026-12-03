@@ -39,9 +39,9 @@ jobs:
             git show "$PREVIOUS:pages/docs-urls.txt" > "$RUNNER_TEMP/docs-urls-before.txt"
             python pages/check_docs.py --previous-urls "$RUNNER_TEMP/docs-urls-before.txt"
           fi
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: .pages/gtm-agent-demo
@@ -61,4 +61,4 @@ jobs:
       url: ${{ steps.publish.outputs.page_url }}
     steps:
       - id: publish
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
