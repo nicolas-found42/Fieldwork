@@ -457,7 +457,7 @@ function activity() {
 }
 
 function metricsMarkup() {
-  const names = { offline_completion: "Offline completion", light_edit_acceptance: "Light-edit acceptance", context_hit_rate: "Context hit rate" };
+  const names = { offline_completion: "Offline completion", light_edit_acceptance: "Light-edit acceptance", context_hit_rate: "Context hit rate", followup_words_changed: "Follow-up words changed", followup_light_acceptance: "Follow-ups approved with light edits" };
   return `<dl class="metrics">${Object.entries(names).map(([key, label]) => {
     const metric = state.metrics?.[key];
     const measured = metric?.rate != null && metric.denominator > 0;

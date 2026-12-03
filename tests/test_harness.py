@@ -926,6 +926,163 @@ class HarnessTests(unittest.TestCase):
             )
         )
 
+    def test_point_authoring_limits_draft_context_and_binds_original_evidence(self):
+        from followup_writer import EVIDENCE_POINTS, POINT_COPY, compose
+
+        data = {
+            "pack": [
+                {
+                    "id": "old",
+                    "source": "Meeting transcripts",
+                    "meeting_date": "2026-06-01",
+                    "body": "The team explored four sites.",
+                },
+                {
+                    "id": "current",
+                    "source": "Meeting transcripts",
+                    "meeting_date": "2026-06-03",
+                    "body": "Alex: Use Central and West.\nAlex: Could you tell me which shift lead should receive the checklist?",
+                },
+                {
+                    "id": "forecast",
+                    "source": "HubSpot",
+                    "body": "Internal forecast assumes twelve locations are approved.",
+                },
+            ]
+        }
+        evidence_plan = {
+            "points": [
+                {
+                    "point": "Use Central and West.",
+                    "importance": "essential",
+                    "references": [2],
+                },
+                {
+                    "point": "Ask who should receive the checklist.",
+                    "importance": "essential",
+                    "references": [3],
+                },
+                {
+                    "point": "An old forecast exists.",
+                    "importance": "context",
+                    "references": [4],
+                },
+            ]
+        }
+        copy = {
+            "sentences": [
+                {
+                    "text": "We'll test at Central and West.",
+                    "paragraph": 1,
+                    "point_id": 1,
+                },
+                {
+                    "text": "Which shift lead should get the checklist?",
+                    "paragraph": 2,
+                    "point_id": 2,
+                },
+            ]
+        }
+
+        def writer(_instruction, state, _timeout, _tokens, schema):
+            if schema == EVIDENCE_POINTS:
+                return json.dumps(evidence_plan)
+            self.assertEqual(schema, POINT_COPY)
+            self.assertEqual(state["scoped_meeting"]["source_id"], "current")
+            self.assertNotIn("forecast assumes", json.dumps(state))
+            self.assertNotIn("four sites", json.dumps(state))
+            self.assertEqual([p["point_id"] for p in state["essential_points"]], [1, 2])
+            return json.dumps(copy)
+
+        def verifier(_instruction, state, *_args):
+            self.assertEqual(
+                [item["references"] for item in state["sentences"]], [[2], [3]]
+            )
+            self.assertEqual([item["point_id"] for item in state["sentences"]], [1, 2])
+            return json.dumps(
+                {
+                    "verdicts": [
+                        {"sentence": i, "status": "supported"} for i in (1, 2)
+                    ],
+                    "evidence_choices": [],
+                    "corrections": [],
+                    "omissions": [],
+                    "coverage": [{"point": i, "sentences": [i]} for i in (1, 2)],
+                }
+            )
+
+        result = compose(
+            writer,
+            "Dana Ortiz",
+            self.harness.voice(data),
+            data,
+            "Follow up on the trial.",
+            20,
+            1800,
+            verification_call=verifier,
+            strategy="points",
+        )
+        self.assertIn("Which shift lead should get the checklist? [[current]]", result)
+        self.assertEqual(data["followup_review"]["sources"], ["current"])
+
+    def test_followup_retains_a_supported_moderate_style_overrun(self):
+        from followup_writer import compose
+
+        data = {
+            "pack": [
+                {
+                    "id": "call",
+                    "source": "Meeting transcripts",
+                    "body": "Sender will write a checklist for the first shift based on the sample.",
+                }
+            ]
+        }
+        original = (
+            "I'll send you the one-page checklist for the first shift after we review the sample, "
+            "so your team can check that the walkthrough reflects how the team handles receiving during the first shift."
+        )
+        base = {"text": "Thanks for the call.", "paragraph": 1, "references": []}
+        candidates = iter(
+            {"sentences": [base, {"text": body, "paragraph": 2, "references": [1]}]}
+            for body in (original, "I'll send the sample on Wednesday.")
+        )
+        calls = []
+
+        def verify(_instruction, state, *_rest):
+            calls.append(state)
+            matched = state["sentences"][1]["text"] == original
+            return json.dumps(
+                {
+                    "verdicts": [
+                        {"sentence": 1, "status": "supported"},
+                        {
+                            "sentence": 2,
+                            "status": "supported" if matched else "insufficient",
+                        },
+                    ],
+                    "coverage": [],
+                    "evidence_choices": [],
+                    "corrections": [],
+                    "omissions": [],
+                }
+            )
+
+        result = compose(
+            lambda *args: json.dumps(next(candidates)),
+            "Dana Ortiz",
+            self.harness.voice(data),
+            data,
+            "Draft the call follow-up.",
+            20,
+            1800,
+            verification_call=verify,
+            plan_evidence=False,
+        )
+        self.assertIn(original, result)
+        self.assertNotIn("Wednesday", result)
+        self.assertTrue(data["followup_review"]["style_warnings"])
+        self.assertEqual(len(calls), 2)
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")

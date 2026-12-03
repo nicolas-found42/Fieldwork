@@ -408,6 +408,9 @@ class Harness:
         self, directory=None, writer_mode="recorded", *, config=None, adapters=None
     ):
         self.config = config if config is not None else job_config(directory)
+        self.followup_strategy = self.config.get("followup_strategy", "direct")
+        if self.followup_strategy not in ("direct", "points"):
+            raise ValueError("Select direct or points for follow-up drafting.")
         self.adapters = adapters or {}
         self.writer_mode = writer_mode
         self.roles = {**DEFAULT_ROLES, **self.config.get("roles", {})}
@@ -827,14 +830,17 @@ class Harness:
                     limits.tokens,
                     verification_call=call_as(verifier),
                     plan_evidence=followup_model != WRITER_MODEL,
+                    strategy=self.followup_strategy,
                 )
                 data["followup_review"]["writer"] = followup_model
                 data["followup_review"]["verifier"] = verifier
                 omissions = data["followup_review"].get("omissions", ())
-                if omissions:
-                    data["writer_warning"] = " ".join(
-                        f"Still open: {item['issue']}" for item in omissions
-                    )
+                warnings = [
+                    *(f"Still open: {item['issue']}" for item in omissions),
+                    *data["followup_review"].get("style_warnings", ()),
+                ]
+                if warnings:
+                    data["writer_warning"] = " ".join(warnings)
                 else:
                     data.pop("writer_warning", None)
             except (OSError, ValueError, TypeError) as exc:

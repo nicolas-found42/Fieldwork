@@ -225,6 +225,8 @@ def configured_model(settings, directory):
     config = {}
     if model:
         config["roles"] = {"writer": f"ollama:{model}"}
+    if strategy := settings.get("strategy"):
+        config["followup_strategy"] = strategy
     if budget_seconds is not None:
         config["budgets"] = {"email": {"seconds": budget_seconds}}
     if settings["installed_model_digests"]:
@@ -382,6 +384,8 @@ def generate_locked(args):
         or bool(args.model),
     }
     settings["installed_model_digests"] = model_inventory(settings["allow_loopback"])
+    if strategy := getattr(args, "strategy", None):
+        settings["strategy"] = strategy
     code = runtime_fingerprint()
     if args.resume:
         run = load_json(args.run)
@@ -663,6 +667,11 @@ def main():
     )
     build.add_argument(
         "--model", help="Choose an installed Ollama writer by exact tag."
+    )
+    build.add_argument(
+        "--strategy",
+        choices=("direct", "points"),
+        help="Select how the local writer composes follow-ups.",
     )
     build.add_argument(
         "--budget-seconds", type=int, choices=range(1, 91), metavar="1..90"

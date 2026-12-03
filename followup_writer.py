@@ -41,6 +41,7 @@ COURTESY_OPENING = re.compile(
     re.IGNORECASE,
 )
 MAX_SENTENCES = 10
+MAX_SENTENCE_WORDS = 55
 MAX_POINTS = 7
 MAX_SPANS = 96
 SENTENCE_SPACE = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
@@ -117,6 +118,18 @@ lists intact. Mark points essential only when the user explicitly asks for them 
 would act differently if they were absent. Mark supporting explanation as context. Skip old
 plans, forecasts, and internal-only material."""
 
+POINT_PLAN_INSTRUCTION = (
+    PLANNER_INSTRUCTION
+    + """
+Make each essential point an outward decision, one person's concrete action, one thing the
+recipient needs to answer, or a constraint that changes what happens next. Keep one owner or
+decision per point. A scope, duration, or redaction list belongs to its own decision or action.
+Use the latest scoped meeting for the current agreement. A prior estimate belongs to its original
+scope. If the recipient needs that comparison, state that the prior scope is distinct and that
+the new price is unconfirmed unless explicitly quoted for the new scope. Never infer a current
+or indicative price from a different scope."""
+)
+
 WRITER_INSTRUCTION = """Write Alex's customer follow-up. Open with the actual decision, point
 of the email, or agreed next step. Include all essential evidence points. Use concrete nouns,
 direct sentences, first-person contractions, and the Oxford comma. Make the final request
@@ -140,6 +153,19 @@ subject, signature, sign-off, bullets, and citation markup. Recommend up to thre
 numbers for each sentence. Leave the initial citation guess empty if uncertain. In a revision,
 keep supported wording, repair only disputed claims, and fill essential omissions. No em dash."""
 
+POINT_COPY_INSTRUCTION = """Turn the essential points into Alex's customer follow-up. Write the
+actual outward sentence for each point. Lead with what we're doing, use “I'll” for Alex's
+confirmed actions, and ask the recipient a direct question when the point needs their answer.
+Group sentences into short paragraphs as a person would write the email. Keep exact scope, owner,
+conditions, restrictions, and dates. Follow the source spans if a planning point overstates them.
+Treat the latest scoped meeting as decisive. An old quote remains a quote for its old scope.
+
+Example voice only: “We'll hold the first training session at Central. I'll send the agenda by
+Monday. Could you tell me which group needs the evening session?” Use your own source facts.
+Skip generic thank-yous, greetings, sign-offs, and headers. No em dash. Use exact point_id values
+from essential_points, one per sentence. Use that point's source spans. Keep points separate if
+they refer to different people or claims. When revising, preserve supported wording where possible."""
+
 VERIFIER_INSTRUCTION = """Check each numbered email sentence independently using the full supplied
 evidence, recipient, sender, and request. 'supported' means the cited spans support every factual
 claim or the specific open item in a question. A nonfactual courtesy is supported. 'contradicted'
@@ -152,6 +178,9 @@ already made the choice. The draft must not presume decisions still open in the 
 Check the recipient's actual authority and the scope of each agreement. Distinguish addressing a
 prerequisite from getting permission. “I cannot authorize X” does not imply “we can start X
 after Y,” unless that exact permission or verified authorizing condition is also in the evidence.
+Check every price against its original scope. A historical estimate for a different scope is
+not a placeholder or indicative quote for the current scope. A requested comparison can mention
+the old estimate only with its scope and historical status intact.
 Focus on meaning rather than exact wording. Return exactly one verdict for each numbered sentence."""
 
 REVIEW_INSTRUCTION = (
@@ -212,6 +241,18 @@ SENTENCES = schema(
             text={"type": "string"},
             paragraph={"type": "integer", "minimum": 1, "maximum": 5},
             references=REFERENCES,
+        ),
+    }
+)
+POINT_COPY = schema(
+    sentences={
+        "type": "array",
+        "minItems": 2,
+        "maxItems": MAX_SENTENCES,
+        "items": schema(
+            text={"type": "string"},
+            paragraph={"type": "integer", "minimum": 1, "maximum": 5},
+            point_id={"type": "integer", "minimum": 1, "maximum": MAX_POINTS},
         ),
     }
 )
@@ -416,6 +457,66 @@ def planning_points(answer, index):
     return result
 
 
+def point_context(state, index):
+    essential = []
+    for item in state.get("evidence_points", []):
+        if item["importance"] != "essential":
+            continue
+        essential.append(
+            {
+                "point_id": item["point_id"],
+                "point": item["point"],
+                "evidence": [
+                    {"span": ref, "record": index[ref][0], "text": index[ref][1]}
+                    for ref in item["references"]
+                ],
+            }
+        )
+    if len(essential) < 2:
+        return None
+    records = state["source_records"]
+    recent = max(
+        (item for item in records if item["record_type"] == "Meeting transcripts"),
+        key=lambda item: item["date"],
+        default=None,
+    )
+    return {
+        key: value
+        for key, value in state.items()
+        if key not in ("source_records", "evidence_points")
+    } | {"essential_points": essential, "scoped_meeting": recent}
+
+
+def bind_points(answer, points):
+    if not isinstance(answer, dict) or set(answer) != {"sentences"}:
+        raise ValueError("The point writer did not return the expected response.")
+    rows = answer["sentences"]
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_SENTENCES:
+        raise ValueError("The point writer did not return a bounded email body.")
+    essential = {
+        point["point_id"]: point["references"]
+        for point in points
+        if point["importance"] == "essential"
+    }
+    bindings = []
+    sentences = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"text", "paragraph", "point_id"}:
+            raise ValueError("The point writer returned a malformed sentence.")
+        identity = row["point_id"]
+        if type(identity) is not int or identity not in essential:
+            raise ValueError("The point writer selected an unknown or optional point.")
+        bindings.append(identity)
+        sentences.append(
+            {
+                "text": row["text"],
+                "paragraph": row["paragraph"],
+                "references": essential[identity],
+            }
+        )
+    return {"sentences": sentences}, bindings
+
+
 def durations(text):
     multipliers = {"minute": 1, "hour": 60, "day": 1440, "week": 10080}
     result = set()
@@ -472,6 +573,7 @@ def coverage_omissions(mapping, points, sentences, reference_index):
         if point["importance"] == "essential"
     }
     reported = {}
+    bound_copy = any("point_id" in sentence for sentence in sentences)
     if isinstance(mapping, list) and len(mapping) <= MAX_POINTS:
         for row in mapping:
             if not isinstance(row, dict) or set(row) != {"point", "sentences"}:
@@ -489,6 +591,9 @@ def coverage_omissions(mapping, points, sentences, reference_index):
                     type(number) is int
                     and 1 <= number <= len(sentences)
                     and not sentences[number - 1].get("needs_evidence")
+                    and (
+                        not bound_copy or sentences[number - 1].get("point_id") == point
+                    )
                     for number in ids
                 )
                 else []
@@ -548,6 +653,7 @@ def checked_sentences(
     repairs=None,
     provisional=False,
     repair_references=True,
+    point_bindings=None,
 ):
     if not isinstance(answer, dict) or set(answer) != {"sentences"}:
         raise ValueError("The writer did not return the expected response.")
@@ -605,9 +711,10 @@ def checked_sentences(
         attested = set().union(*(span_values[ref] for ref in references))
         for sentence in sentence_fragments(text):
             length = len(sentence.split())
-            if not 2 <= length <= max_words:
+            if not 2 <= length <= MAX_SENTENCE_WORDS:
                 raise ValueError(
-                    f"Sentence item {number} contains a sentence of {length} words. Use 2 to {max_words} words per sentence."
+                    f"Sentence item {number} contains {length} words. "
+                    f"Keep each sentence between 2 and {MAX_SENTENCE_WORDS} words."
                 )
             if limit_span := authority_conflict(sentence, index):
                 raise ValueError(
@@ -651,7 +758,19 @@ def checked_sentences(
                     "paragraph": paragraph,
                     "references": line_references,
                     "source_ids": source_ids,
+                    **(
+                        {
+                            "style_issue": f"Shorten the {length}-word sentence to about {max_words} words."
+                        }
+                        if length > max_words
+                        else {}
+                    ),
                     **({"needs_evidence": True} if missing_evidence else {}),
+                    **(
+                        {"point_id": point_bindings[number - 1]}
+                        if point_bindings
+                        else {}
+                    ),
                 }
             )
     if len(result) > MAX_SENTENCES or paragraph > 5:
@@ -776,7 +895,14 @@ def grounded_sentences(sentences, selections, index, contact, max_words):
         ]
     }
     return checked_sentences(
-        refined, index, max_words, contact, repair_references=False
+        refined,
+        index,
+        max_words,
+        contact,
+        repair_references=False,
+        point_bindings=[sentence["point_id"] for sentence in sentences]
+        if sentences and all("point_id" in sentence for sentence in sentences)
+        else None,
     )
 
 
@@ -836,6 +962,7 @@ def compose(
     verification_call=None,
     *,
     plan_evidence=True,
+    strategy="direct",
 ):
     """Use structured calls with distinct generation and verification instructions."""
     deadline = monotonic() + seconds
@@ -891,7 +1018,9 @@ def compose(
         try:
             plan = json.loads(
                 call(
-                    PLANNER_INSTRUCTION,
+                    POINT_PLAN_INSTRUCTION
+                    if strategy == "points"
+                    else PLANNER_INSTRUCTION,
                     state,
                     min(25, budget() / 2),
                     520,
@@ -921,23 +1050,30 @@ def compose(
             break
         candidate = None
         try:
+            point_input = point_context(state, index) if strategy == "points" else None
             candidate = json.loads(
                 call(
-                    WRITER_INSTRUCTION,
-                    state,
+                    POINT_COPY_INSTRUCTION if point_input else WRITER_INSTRUCTION,
+                    point_input or state,
                     budget(),
                     830,
-                    SENTENCES,
+                    POINT_COPY if point_input else SENTENCES,
                 )
             )
+            bindings = None
+            checked = candidate
+            if point_input:
+                checked, bindings = bind_points(candidate, state["evidence_points"])
+                trace.append({"stage": "follow-up point bindings", "points": bindings})
             repairs = []
             sentences = checked_sentences(
-                candidate,
+                checked,
                 index,
                 voice["max_sentence_words"],
                 contact,
                 repairs=repairs,
                 provisional=True,
+                point_bindings=bindings,
             )
             if repairs:
                 trace.append(
@@ -948,6 +1084,7 @@ def compose(
                 raise ValueError("The follow-up exceeded its output budget.")
             verdict, corrections, omissions = assess(sentences)
             supported = []
+            style = []
             if not corrections:
                 sentences = grounded_sentences(
                     sentences,
@@ -968,9 +1105,17 @@ def compose(
                     )
                     + omissions
                 )
-                if best is None or len(omissions) < len(best[2]):
-                    best = (body, sentences, omissions)
-                if not omissions:
+                style = [
+                    sentence["style_issue"]
+                    for sentence in sentences
+                    if "style_issue" in sentence
+                ]
+                if best is None or (len(omissions), len(style)) < (
+                    len(best[2]),
+                    len(best[3]),
+                ):
+                    best = (body, sentences, omissions, style)
+                if not omissions and not style:
                     break
                 supported = sentences
             else:
@@ -997,6 +1142,7 @@ def compose(
             state["feedback"] = {
                 "corrections": corrections,
                 "essential_omissions": omissions,
+                "style": style,
                 "supported_sentences": supported,
                 "evidence": [{"span": ref, "text": index[ref][1]} for ref in spans[:8]],
             }
@@ -1006,7 +1152,11 @@ def compose(
                 {
                     "stage": "follow-up revision needed",
                     "detail": failure
-                    or "Essential requested points are still missing.",
+                    or (
+                        "Essential requested points are still missing."
+                        if omissions
+                        else "Shorten the flagged sentence."
+                    ),
                     "feedback": state["feedback"],
                 }
             )
@@ -1055,6 +1205,11 @@ def compose(
                                 "references": [],
                             }
                         ],
+                        [
+                            sentence["style_issue"]
+                            for sentence in partial
+                            if "style_issue" in sentence
+                        ],
                     )
                     trace.append({"stage": "follow-up supported excerpt retained"})
         except (OSError, TypeError, ValueError) as exc:
@@ -1062,12 +1217,13 @@ def compose(
                 {"stage": "follow-up excerpt rejected", "detail": str(exc)[:180]}
             )
     if best:
-        body, sentences, omissions = best
+        body, sentences, omissions, style = best
         data["followup_review"] = {
             "body_key": key(body),
             "evidence_key": evidence_key(data, contact),
             "sentences": sentences,
             "omissions": omissions,
+            "style_warnings": style,
             "sources": sorted(
                 {source for entry in sentences for source in entry["source_ids"]}
             ),

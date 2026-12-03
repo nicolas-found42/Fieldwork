@@ -52,3 +52,46 @@ class Measurements(unittest.TestCase):
         self.assertEqual(result["context_hit_rate"]["rate"], 0.5)
         self.assertEqual(result["edit_size"]["rate"], 0.5)
         self.assertEqual(result["time_to_ready"]["email"]["median_seconds"], 5)
+
+    def test_followup_rates_exclude_other_outputs_and_count_rejections(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript(
+            "create table jobs(id,kind,stage,created,data); create table edits(id,job,before);"
+        )
+        self.assertIsNone(readout(db)["followup_words_changed"]["rate"])
+        rows = [
+            (
+                "email",
+                "approved",
+                "One two three four five. [[e1]]",
+                "One two three four six.",
+            ),
+            ("email", "rejected", "", ""),
+            (
+                "deck",
+                "approved",
+                "many unchanged words on slides",
+                "many unchanged words on slides",
+            ),
+        ]
+        for i, (kind, stage, before, after) in enumerate(rows):
+            db.execute(
+                "insert into jobs values (?,?,?,?,?)",
+                (
+                    i,
+                    kind,
+                    stage,
+                    "2026-01-01",
+                    json.dumps({"first_review_body": before, "body": after}),
+                ),
+            )
+        metrics = readout(db)
+        self.assertEqual(
+            metrics["followup_words_changed"],
+            {"numerator": 1, "denominator": 5, "rate": 0.2},
+        )
+        self.assertEqual(
+            metrics["followup_light_acceptance"],
+            {"numerator": 0, "denominator": 2, "rate": 0.0},
+        )

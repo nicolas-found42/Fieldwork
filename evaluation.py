@@ -107,6 +107,7 @@ def readout(db):
     offline_requested = offline_finished = accepted_lightly = decided = 0
     context_complete = context_rated = blocked = 0
     edited = original = 0
+    email_decisions = email_light = email_changed = email_words = 0
     durations = defaultdict(list)
     edits = {}
     for job, before in db.execute("select job,before from edits order by id"):
@@ -141,6 +142,8 @@ def readout(db):
         if stage not in ("approved", "rejected"):
             continue
         decided += 1
+        if kind == "email":
+            email_decisions += 1
         if stage == "approved":
             final = data.get("body", "")
             initial = data.get("first_review_body", edits.get(identity, final))
@@ -151,8 +154,12 @@ def readout(db):
             )
             edited += changed
             original += length
-            if length and changed / length < 0.20:
-                accepted_lightly += 1
+            light = bool(length and changed / length < 0.20)
+            accepted_lightly += int(light)
+            if kind == "email":
+                email_changed += changed
+                email_words += length
+                email_light += int(light)
         rating = data.get("context_complete")
         if type(rating) is bool:
             context_rated += 1
@@ -172,6 +179,8 @@ def readout(db):
         "offline_completion": fraction(offline_finished, offline_requested),
         "light_edit_acceptance": fraction(accepted_lightly, decided),
         "edit_size": fraction(edited, original),
+        "followup_words_changed": fraction(email_changed, email_words),
+        "followup_light_acceptance": fraction(email_light, email_decisions),
         "context_hit_rate": fraction(context_complete, context_rated),
         "currently_blocked": blocked,
         "time_to_ready": {
