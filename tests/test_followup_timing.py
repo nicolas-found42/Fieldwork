@@ -4,6 +4,8 @@ import json
 import unittest
 
 from followup_writer import (
+    EVIDENCE_POINTS,
+    POINT_COPY,
     compose,
     grounded_sentences,
     missing_open_items,
@@ -28,6 +30,143 @@ SOURCE = {
 
 
 class FollowupTimingTests(unittest.TestCase):
+    def test_confirmed_mail_daypart_supplements_good_copy_before_fresh_review(self):
+        pack = [
+            {
+                "id": "training-call",
+                "title": "Workshop handoff",
+                "source": "Meeting transcripts",
+                "authority": "provider",
+                "meeting_date": "2026-03-04",
+                "body": "Cam: We agreed to try the first handoff on Tuesday, March 10.\nTaylor: I’ll send the route card on Monday, March 9. I need the name of the person who will open the room.",
+            },
+            {
+                "id": "followup-mail",
+                "title": "Workshop handoff timing",
+                "source": "Gmail",
+                "authority": "provider",
+                "modified_at": "2026-03-05T10:00:00Z",
+                "body": "From: Cam <cam@example.test>\nThe Tuesday handoff is unchanged. Tuesday afternoon still works.",
+            },
+            {
+                "id": "internal",
+                "title": "Internal only",
+                "source": "Email",
+                "authority": "provider",
+                "body": "Internal only: hide the outdated security code daffodil.",
+            },
+        ]
+        _, index = numbered_spans(source_records(pack))
+        refs = {
+            needle: next(
+                number for number, (_, text) in index.items() if needle in text
+            )
+            for needle in ("first handoff", "route card", "Tuesday afternoon")
+        }
+        reviewed = []
+
+        def model(instruction, state, timeout, tokens, schema):
+            self.assertNotIn("daffodil", json.dumps(state))
+            if schema == EVIDENCE_POINTS:
+                self.assertTrue(
+                    any(
+                        "afternoon" in row["detail"] for row in state["current_details"]
+                    )
+                )
+                return json.dumps(
+                    {
+                        "points": [
+                            {
+                                "point": "Current handoff date",
+                                "references": [refs["first handoff"]],
+                                "importance": "essential",
+                            },
+                            {
+                                "point": "Route card and person who will open the room",
+                                "references": [refs["route card"]],
+                                "importance": "essential",
+                            },
+                        ]
+                    }
+                )
+            self.assertEqual(schema, POINT_COPY)
+            return json.dumps(
+                {
+                    "sentences": [
+                        {
+                            "text": "I’ll send the route card on Monday, March 9.",
+                            "paragraph": 1,
+                            "point_id": 2,
+                        },
+                        {
+                            "text": "The first handoff is set for Tuesday, March 10.",
+                            "paragraph": 1,
+                            "point_id": 1,
+                        },
+                        {
+                            "text": "Could you confirm who will open the room.",
+                            "paragraph": 2,
+                            "point_id": 2,
+                        },
+                    ]
+                }
+            )
+
+        def verify(instruction, state, timeout, tokens, schema):
+            reviewed.extend(state["sentences"])
+            return json.dumps(
+                {
+                    "verdicts": [
+                        {"sentence": item["sentence"], "status": "supported"}
+                        for item in reviewed
+                    ],
+                    "evidence_choices": [
+                        {"sentence": item["sentence"], "references": item["references"]}
+                        for item in reviewed
+                    ],
+                    "coverage": [
+                        {
+                            "point": point,
+                            "sentences": [
+                                item["sentence"]
+                                for item in reviewed
+                                if item.get("point_id") == point
+                            ],
+                        }
+                        for point in (1, 2)
+                    ],
+                    "corrections": [],
+                    "omissions": [],
+                }
+            )
+
+        task = {"pack": pack}
+        copy = compose(
+            model,
+            "Cam",
+            {
+                "greeting": "Hi",
+                "closing": "Thanks,",
+                "signature": "Taylor",
+                "max_sentence_words": 30,
+            },
+            task,
+            "Write Cam a follow-up and ask who will open the room.",
+            20,
+            1800,
+            strategy="points",
+            verification_call=verify,
+        )
+        self.assertIn("The first handoff is set for Tuesday, March 10.", copy)
+        self.assertIn("Tuesday afternoon works for you. [[followup-mail]]", copy)
+        self.assertIn("Could you confirm who will open the room?", copy)
+        self.assertEqual(copy.count("?"), 1)
+        check = next(item for item in reviewed if "afternoon" in item["text"])
+        self.assertEqual(check["references"], [refs["Tuesday afternoon"]])
+        self.assertEqual(
+            task["followup_review"]["sources"], ["followup-mail", "training-call"]
+        )
+
     def test_proposed_day_and_unanswered_status_enter_independent_verifier_together(
         self,
     ):

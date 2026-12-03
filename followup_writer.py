@@ -245,6 +245,8 @@ plans, forecasts, and internal-only material."""
 POINT_PLAN_INSTRUCTION = (
     PLANNER_INSTRUCTION
     + """
+Use the supplied current-details list as a checklist against the numbered evidence. Preserve a
+confirmed daypart, not just its date, and carry forward the explicit owner of each action.
 Make each essential point an outward decision, one person's concrete action, one thing the
 recipient needs to answer, or a constraint that changes what happens next. Keep one owner or
 decision per point. A scope, duration, or redaction list belongs to its own decision or action.
@@ -286,6 +288,10 @@ confirmed actions, and ask the recipient a direct question when the point needs 
 Group sentences into short paragraphs as a person would write the email. Keep exact scope, owner,
 conditions, restrictions, and dates. Follow the source spans if a planning point overstates them.
 Treat the latest scoped meeting as decisive. An old quote remains a quote for its old scope.
+Use the current-details list with its numbered sources to check which specifics a reader needs.
+Lead with the result or next action, not a line-by-line recap. Put an actual open request in a
+single direct question at the end. Never ask the recipient to perform the sender’s action or to
+reconfirm a decision that a later message already resolves.
 Use the earlier explicit commitment and a later compatible clarification together when a point
 has both citations. State the sender's confirmed action once, with its supported format and date.
 Report the recipient's request separately only when an unaddressed decision or responsibility remains.
@@ -1077,7 +1083,9 @@ def text_only(text, contact, references):
         first = contact.split()[0]
         if re.fullmatch(rf"(?:Thanks|Thank you),\s*{re.escape(first)}[.!]?", text):
             return "Thanks for your time."
-    if text and not text.endswith((".", "?", "!")):
+    if re.match(r"^(?:Can|Could|Would|Will) you\b", text) and not text.endswith("!"):
+        text = text.rstrip(".?") + "?"
+    elif text and not text.endswith((".", "?", "!")):
         text += "."
     return text
 
@@ -1660,6 +1668,63 @@ def unresolved_targets(mapping, omissions, before, after):
     ]
 
 
+def current_details(candidates, index, request, concise):
+    """Bind useful outward details to the exact source span already supplied to Gemma."""
+    # The fallback calls normalization and citation helpers from this module.
+    from followup_fallback import coverage_rows
+
+    details = []
+    for row in coverage_rows(candidates, request, concise=concise):
+        original = clean(row.line.source_text)
+        matches = [
+            number
+            for number, (source, excerpt) in index.items()
+            if source == row.line.source_id and original in clean(excerpt)
+        ]
+        if len(matches) == 1:
+            details.append((row, matches[0]))
+    return details
+
+
+def retain_current_details(sentences, details):
+    """Pass at most two exact, still-uncovered facts through ordinary citation and verification."""
+    from followup_fallback import covers_detail
+
+    phases = ("ask", "status", "sender_check", "gate", "deliverable")
+    kept = list(sentences)
+    added = []
+    for phase in phases:
+        for row, ref in details:
+            if len(added) >= 2 or len(kept) >= MAX_SENTENCES:
+                return kept, added
+            copy = [entry["text"] for entry in kept]
+            if (
+                row.phase != phase
+                or covers_detail(row, copy)
+                or phase == "ask"
+                and any(sentence.endswith("?") for sentence in copy)
+            ):
+                continue
+            target = max(
+                range(len(kept)),
+                key=lambda i: len(words(row.line.text) & words(kept[i]["text"])),
+            )
+            leading_ask = next(
+                (i for i, entry in enumerate(kept) if entry["text"].endswith("?")),
+                len(kept),
+            )
+            position = len(kept) if phase == "ask" else min(target + 1, leading_ask)
+            paragraph = (
+                kept[position - 1]["paragraph"] if position else kept[0]["paragraph"]
+            )
+            kept.insert(
+                position,
+                {"text": row.line.text, "paragraph": paragraph, "references": [ref]},
+            )
+            added.append({"detail": row.line.text, "span": ref, "kind": phase})
+    return kept, added
+
+
 def compose(
     call,
     contact,
@@ -1708,6 +1773,31 @@ def compose(
         state["revision_instruction"] += (
             " The sender identity is unknown. Keep any speaker's commitment attributed by name."
         )
+    anchored_details = []
+    if strategy == "points" and any(row["authority"] for row in records):
+        from followup_fallback import candidate_lines
+
+        anchored_details = current_details(
+            candidate_lines(
+                data.get("pack", []),
+                contact,
+                voice,
+                request,
+                organization=data.get("profile", {}).get("org", ""),
+            ),
+            index,
+            request,
+            data.get("concise", False),
+        )
+        state["current_details"] = [
+            {
+                "kind": row.phase,
+                "detail": row.line.text,
+                "span": ref,
+                "source_role": row.line.role,
+            }
+            for row, ref in anchored_details
+        ]
     trace = data.setdefault("trace", [])
     verification_call = verification_call or call
 
@@ -1962,6 +2052,43 @@ def compose(
                                 "sentences": restored,
                             }
                         )
+            if (
+                anchored_details
+                and (supplement := retain_current_details(sentences, anchored_details))[
+                    1
+                ]
+            ):
+                kept, added = supplement
+                try:
+                    trial = checked_sentences(
+                        {
+                            "sentences": [
+                                {
+                                    key: row[key]
+                                    for key in ("text", "paragraph", "references")
+                                }
+                                for row in kept
+                            ]
+                        },
+                        index,
+                        voice["max_sentence_words"],
+                        contact,
+                        provisional=True,
+                        point_bindings=[row.get("point_id") for row in kept]
+                        if any(row.get("point_id") is not None for row in kept)
+                        else None,
+                        recipient_address=recipient_address,
+                    )
+                except ValueError:
+                    trial = []
+                if trial and len(render(trial, contact, voice).encode()) <= max_bytes:
+                    sentences = trial
+                    trace.append(
+                        {
+                            "stage": "follow-up current details retained",
+                            "details": added,
+                        }
+                    )
             body = render(sentences, contact, voice)
             if len(body.encode()) > max_bytes:
                 raise ValueError("The follow-up exceeded its output budget.")

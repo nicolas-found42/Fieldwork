@@ -1173,32 +1173,84 @@ def corrected_count_conflicts(candidates, body):
     return []
 
 
+CONFIRMED_WINDOW = re.compile(
+    r"\b(?:morning|afternoon|evening|noon|midnight)\b", re.IGNORECASE
+)
+TIMING_CONFIRMATION = re.compile(
+    r"\b(?:works|scheduled|agreed|confirmed|set for)\b", re.IGNORECASE
+)
+EXPLICIT_LIMIT = re.compile(
+    r"\b(?:only|limited to|single|nothing beyond)\b", re.IGNORECASE
+)
+
+
+def coverage_rows(candidates, request, *, concise=False):
+    return [
+        row
+        for row in _pick(candidates, concise, REQUEST_NO_ASK.search(request))
+        if row.phase
+        in ("gate", "scope", "commitment", "sender_check", "deliverable", "ask")
+        or (
+            row.phase == "status"
+            and row.line.role == "recipient"
+            and CONFIRMED_WINDOW.search(row.line.text)
+            and re.search(r"\bworks for you\b", row.line.text, re.IGNORECASE)
+        )
+    ]
+
+
+def covers_detail(row, copy):
+    text = row.line.text
+    if text.casefold() in " ".join(sentence.strip().casefold() for sentence in copy):
+        return True
+    terms = _terms(text)
+    required_numbers = critical_values(text)
+    windows = set(CONFIRMED_WINDOW.findall(text.casefold()))
+    if row.phase == "status" and windows:
+        return any(
+            required_numbers <= critical_values(sentence)
+            and windows <= set(CONFIRMED_WINDOW.findall(sentence.casefold()))
+            and TIMING_CONFIRMATION.search(sentence)
+            for sentence in copy
+        )
+    if row.phase == "scope" and EXPLICIT_LIMIT.search(text):
+        terms -= _terms(
+            "you said we only discussed agreed scope limited single the first"
+        )
+        return bool(terms) and any(
+            terms <= _terms(sentence)
+            and required_numbers <= critical_values(sentence)
+            and EXPLICIT_LIMIT.search(sentence)
+            for sentence in copy
+        )
+    return not terms or any(
+        len(terms & _terms(sentence)) >= min(len(terms), 3)
+        and required_numbers <= critical_values(sentence)
+        and windows <= set(CONFIRMED_WINDOW.findall(sentence.casefold()))
+        and (
+            row.phase != "gate"
+            or GATE.search(sentence)
+            or re.search(
+                r"\b(?:before|after|unless|except|only)\b", sentence, re.IGNORECASE
+            )
+        )
+        and (
+            row.phase != "ask"
+            or ASK.search(sentence)
+            and (
+                sentence.strip().endswith("?")
+                or re.match(r"^Please\b", sentence, re.IGNORECASE)
+            )
+        )
+        for sentence in copy
+    )
+
+
 def missing_details(candidates, body, request, *, concise=False):
     """Compare decision and action coverage independently of factual verification."""
     copy = _copy_sentences(body)
-    whole = INLINE_EVIDENCE.sub("", body).casefold()
-    findings = []
-    for row in _pick(candidates, concise, REQUEST_NO_ASK.search(request)):
-        if row.phase not in (
-            "gate",
-            "scope",
-            "commitment",
-            "sender_check",
-            "deliverable",
-            "ask",
-        ):
-            continue
-        if row.line.text.casefold() in whole:
-            continue
-        terms = _terms(row.line.text)
-        required_numbers = critical_values(row.line.text)
-        if not terms or any(
-            len(terms & _terms(sentence)) >= min(len(terms), 3)
-            and required_numbers <= critical_values(sentence)
-            and (row.phase != "gate" or GATE.search(sentence))
-            and (row.phase != "ask" or ASK.search(sentence))
-            for sentence in copy
-        ):
-            continue
-        findings.append((row.phase, row.line.text))
-    return findings
+    return [
+        (row.phase, row.line.text)
+        for row in coverage_rows(candidates, request, concise=concise)
+        if not covers_detail(row, copy)
+    ]
