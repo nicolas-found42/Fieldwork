@@ -16,6 +16,7 @@ COURTESY = {
     "Thanks for the call.",
     "Thanks for the conversation.",
     "Thanks for your time today.",
+    "Thanks for your time.",
     "Thanks for the discussion.",
     "Good speaking with you.",
     "Thank you for the update.",
@@ -42,6 +43,11 @@ COURTESY_OPENING = re.compile(
 MAX_SENTENCES = 10
 MAX_POINTS = 7
 MAX_SPANS = 96
+SENTENCE_SPACE = re.compile(r"(?<=[.!?])\s+(?=[A-Z“\"])")
+ABBREVIATION = re.compile(
+    r"\b(?:[A-Za-z]|a\.m|p\.m|Mr|Ms|Mrs|Dr|No|vs|Inc|Ltd|e\.g|i\.e)\.$",
+    re.IGNORECASE,
+)
 
 PLANNER_INSTRUCTION = """Read the customer's source records and the drafting request. Identify the
 concrete facts this recipient needs to act on the latest discussion. Capture final decisions,
@@ -66,6 +72,7 @@ perspective, direct verbs, natural first or second person, and an Oxford comma. 
 recap or a generic question. A simple thanks may introduce the first paragraph. Do not repeat the
 recipient's name in the body or use stiff phrasing like "you'll need to". Avoid relative dates,
 including "today", unless a specific requested next step uses that phrase in the record.
+Use the voice profile's preferred sentence length when present. It describes pacing only.
 
 Use 'I'll' for what Alex explicitly agreed to do. Assign every other action to its actual owner.
 Preserve conditions. A request, preference, or proposal is not an approval or a commitment.
@@ -239,9 +246,9 @@ def numbered_spans(sources):
 def valid_references(references, index):
     return (
         isinstance(references, list)
-        and len(references) <= 3
+        and len(references) <= 8
         and all(type(number) is int and number in index for number in references)
-        and len(set(references)) == len(references)
+        and len(set(references)) <= 3
     )
 
 
@@ -264,13 +271,39 @@ def planning_points(answer, index):
     return result
 
 
-def checked_sentences(answer, index, max_words):
+def sentence_fragments(text):
+    start = 0
+    for boundary in SENTENCE_SPACE.finditer(text):
+        if ABBREVIATION.search(text[: boundary.start()]):
+            continue
+        yield text[start : boundary.start()]
+        start = boundary.end()
+    yield text[start:]
+
+
+def text_only(text, contact, references):
+    text = text.strip().replace("—", ", ")
+    text = re.sub(r"^[-*]\s+|[ \t]+(?=,)", "", text)
+    text = re.sub(r"\s+", " ", text)
+    if re.match(r"^(?:Thanks|Thank you|Good speaking)\b", text):
+        text = re.sub(r"\s+today(?=[.!]?$)", "", text)
+    if contact and not references:
+        first = contact.split()[0]
+        if re.fullmatch(rf"(?:Thanks|Thank you),\s*{re.escape(first)}[.!]?", text):
+            return "Thanks for your time."
+    if text and not text.endswith((".", "?", "!")):
+        text += "."
+    return text
+
+
+def checked_sentences(answer, index, max_words, contact=""):
     if not isinstance(answer, dict) or set(answer) != {"sentences"}:
         raise ValueError("The writer did not return the expected response.")
     rows = answer["sentences"]
     if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_SENTENCES:
         raise ValueError("The writer did not return a bounded email body.")
     result = []
+    last_part = None
     paragraph = 0
     for number, item in enumerate(rows, 1):
         if not isinstance(item, dict) or set(item) != {
@@ -280,46 +313,69 @@ def checked_sentences(answer, index, max_words):
         }:
             raise ValueError("The writer returned a malformed email sentence.")
         text, part, references = (item[k] for k in ("text", "paragraph", "references"))
-        if isinstance(text, str):
-            text = text.strip()
-            # Courtesy can omit an unsupported calendar assumption without changing a deal fact.
-            if re.match(r"^(?:Thanks|Thank you|Good speaking)\b", text):
-                text = re.sub(r"\s+today(?=[.!]$)", "", text)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Sentence item {number} has no readable text.")
+        if type(part) is not int or not 1 <= part <= 5:
+            raise ValueError(
+                f"Sentence item {number} has a paragraph outside the range 1 to 5."
+            )
+        if not valid_references(references, index):
+            raise ValueError(
+                f"Sentence item {number} references missing evidence or more than three spans."
+            )
+        if re.search(r"[\x00-\x08\x0b-\x1f\x7f\[\]<>@]", text):
+            raise ValueError(
+                f"Sentence item {number} has markup, an email address, or control characters."
+            )
         if (
-            not isinstance(text, str)
-            or type(part) is not int
-            or not (max(1, paragraph) <= part <= min(5, paragraph + 1))
-            or not valid_references(references, index)
-            or not 2 <= len(text.split()) <= max_words
-            or re.search(r"[\x00-\x1f\x7f\[\]<>—@]", text)
-            or not text.strip().endswith((".", "?", "!"))
-            or HYPE.search(text)
+            HYPE.search(text)
             or SUSPECT_INPUT.search(text)
             or PRIVATE_LABEL.search(text)
         ):
             raise ValueError(
-                f"Sentence {number} failed formatting. Use plain text, a valid paragraph number, and at most {max_words} words."
+                f"Sentence item {number} contains promotional, internal, or instruction-like text."
             )
-        paragraph = part
-        row = dict(item, text=text, source_ids=[])
-        if references:
-            originals = [index[ref] for ref in references]
-            claimed = {entry.group().casefold() for entry in CRITICAL.finditer(text)}
-            attested = {
-                entry.group().casefold()
-                for _, original in originals
-                for entry in CRITICAL.finditer(clean(original))
+        references = list(dict.fromkeys(references))
+        text = text_only(text, contact, references)
+        if part != last_part:
+            paragraph += 1
+        last_part = part
+        originals = [index[ref] for ref in references]
+        attested = {
+            entry.group().casefold()
+            for _, original in originals
+            for entry in CRITICAL.finditer(clean(original))
+        }
+        source_ids = list(dict.fromkeys(source for source, _ in originals))
+        for sentence in sentence_fragments(text):
+            length = len(sentence.split())
+            if not 2 <= length <= max_words:
+                raise ValueError(
+                    f"Sentence item {number} contains a sentence of {length} words. Use 2 to {max_words} words per sentence."
+                )
+            if not references and (
+                sentence not in COURTESY and not COURTESY_OPENING.fullmatch(sentence)
+            ):
+                raise ValueError(
+                    f"Sentence item {number} lacks evidence. Return an empty reference array only for a short thanks."
+                )
+            claimed = {
+                entry.group().casefold() for entry in CRITICAL.finditer(clean(sentence))
             }
             if claimed - attested:
                 raise ValueError(
-                    f"Sentence {number} uses {', '.join(sorted(claimed - attested))} outside its referenced evidence. Cite the span containing it or remove it."
+                    f"Sentence item {number} uses {', '.join(sorted(claimed - attested))} outside referenced evidence."
                 )
-            row["source_ids"] = list(dict.fromkeys(source for source, _ in originals))
-        elif text not in COURTESY and not COURTESY_OPENING.fullmatch(text):
-            raise ValueError(
-                f"Sentence {number} was uncited. Use an empty reference array only for a short factual-claim-free thanks."
+            result.append(
+                {
+                    "text": sentence,
+                    "paragraph": paragraph,
+                    "references": references,
+                    "source_ids": source_ids,
+                }
             )
-        result.append(row)
+    if len(result) > MAX_SENTENCES or paragraph > 5:
+        raise ValueError("The body has more than ten sentences or five paragraphs.")
     if not any(row["references"] for row in result):
         raise ValueError("The draft has no independently checkable content.")
     return result
@@ -441,7 +497,9 @@ def compose(
                     SENTENCES,
                 )
             )
-            sentences = checked_sentences(candidate, index, voice["max_sentence_words"])
+            sentences = checked_sentences(
+                candidate, index, voice["max_sentence_words"], contact
+            )
             body = render(sentences, contact, voice)
             if len(body.encode()) > max_bytes:
                 raise ValueError("The follow-up exceeded its output budget.")

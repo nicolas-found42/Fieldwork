@@ -31,7 +31,7 @@ if [ -x "$voice_cli" ]; then
     plutil -insert FieldworkVoiceCLI -string "$voice_cli" "$staged/Contents/Info.plist"
 fi
 
-for module in app desk evaluation followup_writer harness judgments local_writer managed_devices outputs renders scenarios vault vault_index vault_sources voice workspace_keychain workspace_storage; do
+for module in app desk evaluation followup_edit followup_writer harness judgments local_writer managed_devices outputs renders scenarios vault vault_index vault_sources voice workspace_keychain workspace_storage; do
     cp "$source_root/$module.py" "$resources/"
 done
 for asset in app.js favicon.svg index.html style.css voice-processor.js voice-session.js; do

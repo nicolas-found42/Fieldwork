@@ -20,13 +20,14 @@ from uuid import uuid4
 
 from desk import ACTIVE, Desk
 from evaluation import email_body, word_edits
-from local_writer import local_json
+from local_writer import installed_local_model, local_json
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME_MODULES = (
     "desk.py",
     "evaluation.py",
     "followup_eval.py",
+    "followup_edit.py",
     "followup_writer.py",
     "harness.py",
     "judgments.py",
@@ -213,12 +214,9 @@ def model_inventory(allow_loopback):
     return {
         row["name"]: row["digest"]
         for row in response.get("models", [])
-        if isinstance(row, dict)
+        if installed_local_model(row)
         and nonempty(row.get("name"))
         and nonempty(row.get("digest"))
-        and not row.get("remote_host")
-        and not row.get("remote_model")
-        and row.get("details", {}).get("format") == "gguf"
     }
 
 

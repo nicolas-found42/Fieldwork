@@ -581,6 +581,23 @@ class Harness:
             or not 12 <= style["max_sentence_words"] <= 30
         ):
             raise ValueError("Invalid harness voice profile.")
+        if examples:
+            prose = (
+                re.sub(r"\s*\[\[[^\]\n]+\]\]", "", line)
+                for example in examples[:5]
+                for line in example.splitlines()[1:]
+                if line.strip()
+            )
+            lengths = sorted(
+                length
+                for line in prose
+                for sentence in followup_writer.sentence_fragments(line)
+                if 6 <= (length := len(sentence.split())) <= 60
+            )
+            if lengths:
+                style["preferred_sentence_words"] = min(
+                    style["max_sentence_words"], lengths[len(lengths) // 2]
+                )
         return style
 
     def requires_local_model(self, role):

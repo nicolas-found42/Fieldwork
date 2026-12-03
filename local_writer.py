@@ -62,6 +62,28 @@ def local_json(req, deadline):
     raise ValueError("Local inference returned too much data.")
 
 
+def installed_local_model(item):
+    if (
+        not isinstance(item, dict)
+        or item.get("remote_host")
+        or item.get("remote_model")
+    ):
+        return False
+    details = item.get("details") or {}
+    return (
+        isinstance(item.get("size"), int)
+        and item["size"] > 0
+        and isinstance(details, dict)
+        and (
+            details.get("format") == "gguf"
+            or (
+                details.get("format") == "safetensors"
+                and details.get("runner") == "mlx"
+            )
+        )
+    )
+
+
 def generate(body, *, timeout=45, expected_digest=WRITER_DIGEST):
     deadline = time.monotonic() + timeout
     model = body["model"]
@@ -70,11 +92,8 @@ def generate(body, *, timeout=45, expected_digest=WRITER_DIGEST):
         "models", []
     )
     if not any(
-        item.get("name") == model
-        and item.get("size", 0) > 0
-        and not item.get("remote_host")
-        and not item.get("remote_model")
-        and item.get("details", {}).get("format") == "gguf"
+        installed_local_model(item)
+        and item.get("name") == model
         and (expected_digest is None or item.get("digest") == expected_digest)
         for item in models
     ):

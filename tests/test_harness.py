@@ -368,6 +368,40 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaises(NeedsJudgment):
             self.harness.verify("case", "email", data)
 
+    def test_followup_repairs_formatting_without_discarding_evidence(self):
+        from followup_writer import checked_sentences
+
+        index = {
+            2: ("call", "Alex: Thursday at 10 a.m. works. We can start at Elm Street.")
+        }
+        answer = {
+            "sentences": [
+                {"text": "Thanks, Jules", "paragraph": 2, "references": []},
+                {
+                    "text": "Thursday at 10 a.m. works. We can start at Elm Street",
+                    "paragraph": 4,
+                    "references": [2, 2],
+                },
+            ]
+        }
+        ready = checked_sentences(answer, index, 12, "Jules Park")
+        self.assertEqual(
+            [
+                (entry["text"], entry["paragraph"], entry["references"])
+                for entry in ready
+            ],
+            [
+                ("Thanks for your time.", 1, []),
+                ("Thursday at 10 a.m. works.", 2, [2]),
+                ("We can start at Elm Street.", 2, [2]),
+            ],
+        )
+        answer["sentences"][1]["text"] = answer["sentences"][1]["text"].replace(
+            "Thursday", "Friday"
+        )
+        with self.assertRaisesRegex(ValueError, "friday"):
+            checked_sentences(answer, index, 12, "Jules Park")
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")

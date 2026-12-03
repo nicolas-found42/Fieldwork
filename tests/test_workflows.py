@@ -2,13 +2,16 @@
 
 import json
 import socket
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from desk import Desk
+from evaluation import email_edit_count
 from vault import frontmatter
 
 
@@ -346,6 +349,281 @@ class Workflows(unittest.TestCase):
         self.assertTrue(filename.endswith(".pptx"))
         self.assertTrue(body.startswith(b"PK"))
         self.assertFalse(self.desk.state()["outbox"])
+
+    def quality_email(self):
+        self.desk = Desk(self.root, writer_mode="auto")
+        self.quality_source = {
+            "source": "Meeting transcripts",
+            "source_id": "warehouse-checklist",
+            "org": "Maple Finish",
+            "person": "Nadia Parks",
+            "email": "nadia@maple.example",
+            "title": "Warehouse checklist call",
+            "body": "Nadia: Thanks for explaining the checklist.\n"
+            "Alex: I'll send the warehouse checklist on Thursday.\n"
+            "Nadia: I'll return the signed order on Friday.",
+        }
+        staged = self.desk.action("add_source", self.quality_source)
+        account = staged["response"]["account"]
+        self.desk.action("connection", {"online": True})
+        self.desk.action("connection", {"online": False})
+        self.request(
+            "Draft a follow-up email to Nadia Parks about the checklist.",
+            account=account,
+        )
+        with patch("harness.generate", side_effect=self.quality_response):
+            job = self.drain()[0]
+        self.assertEqual(job["stage"], "ready", job.get("issue"))
+        self.assertIn("I'll send the warehouse checklist on Thursday.", job["body"])
+        self.assertTrue(
+            any(step["stage"] == "follow-up evidence review" for step in job["trace"])
+        )
+        with self.desk.tx() as db:
+            self.assertIn(
+                "followup_review", json.loads(self.desk.job(db, job["id"])["data"])
+            )
+        return job
+
+    def quality_response(self, payload, **options):
+        state = json.loads(payload["prompt"])
+        instruction = payload["system"]
+        span = next(
+            item["span"]
+            for record in state["source_records"]
+            for item in record["spans"]
+            if item["text"].startswith("Alex: I'll send the warehouse checklist")
+        )
+        if instruction.startswith("Read the customer's source records"):
+            return json.dumps(
+                {
+                    "points": [
+                        {
+                            "point": "Alex sends the checklist on Thursday.",
+                            "references": [span],
+                        }
+                    ]
+                }
+            )
+        if instruction.startswith("Write Alex's short customer"):
+            return json.dumps(
+                {
+                    "sentences": [
+                        {
+                            "text": "Thanks for the call.",
+                            "paragraph": 1,
+                            "references": [],
+                        },
+                        {
+                            "text": "I'll send the warehouse checklist on Thursday.",
+                            "paragraph": 2,
+                            "references": [span],
+                        },
+                    ]
+                }
+            )
+        if instruction.startswith("Find supporting evidence for fixed"):
+            # A separate writer can still acquire a database lock while the worker calls Ollama.
+            with closing(sqlite3.connect(self.desk.path, timeout=0.1)) as db:
+                db.execute("begin immediate")
+                self.assertEqual(
+                    db.execute("select count(*) from outbox").fetchone()[0], 0
+                )
+                db.rollback()
+            return json.dumps(
+                {
+                    "citations": [
+                        {
+                            "sentence": row["sentence"],
+                            "references": [
+                                next(
+                                    item["span"]
+                                    for record in state["source_records"]
+                                    for item in record["spans"]
+                                    if item["text"].startswith("Nadia: I'll return")
+                                )
+                                if "return the signed order" in row["text"]
+                                else span
+                            ],
+                        }
+                        for row in state["sentences"]
+                    ]
+                }
+            )
+        if instruction.startswith("Check each numbered email sentence"):
+            return json.dumps(
+                {
+                    **{
+                        key: []
+                        for key in payload["format"]["required"]
+                        if key != "verdicts"
+                    },
+                    "verdicts": [
+                        {
+                            "sentence": row["sentence"],
+                            "status": "contradicted"
+                            if "purchase order" in row["text"]
+                            else "supported",
+                        }
+                        for row in state["sentences"]
+                    ],
+                }
+            )
+        self.fail(f"Unexpected model instruction {instruction[:70]!r}")
+
+    def test_reviewed_followup_preserves_safe_edit_and_approves_without_inference(self):
+        original = self.quality_email()
+        with patch(
+            "harness.generate", side_effect=AssertionError("Unexpected model call")
+        ):
+            same = self.review("edit", original, body=original["body"])["jobs"][0]
+            self.assertEqual(same["stage"], "ready")
+
+        copy = "Hello Nadia,\n\nI'll email the warehouse checklist on Thursday.\n\nBest,\nAlex"
+        queued = self.review("edit", same, body=copy)["jobs"][0]
+        self.assertEqual((queued["stage"], queued["body"]), ("verifying", copy))
+        self.assertEqual(
+            self.desk.state()["metrics"]["time_to_ready"]["email"]["count"], 1
+        )
+        self.desk.action("connection", {"online": True})
+        with self.assertRaisesRegex(ValueError, "available for review"):
+            self.review("approve", queued, acknowledged=True)
+        self.assertFalse(self.desk.state()["outbox"])
+
+        # Simulate a restart between saving and verification.
+        self.desk = Desk(self.root, writer_mode="auto")
+        with patch("harness.generate", side_effect=self.quality_response) as inference:
+            checked = self.drain()[0]
+        self.assertEqual(inference.call_count, 2)
+        self.assertEqual((checked["stage"], checked["body"]), ("ready", copy))
+        self.assertEqual(
+            checked["output"]["source_ids"], original["output"]["source_ids"]
+        )
+        with patch(
+            "harness.generate",
+            side_effect=AssertionError("Approval must use its receipt"),
+        ):
+            approved = self.review("approve", checked, acknowledged=True)
+        gmail = next(
+            row for row in approved["outbox"] if row["destination"] == "Gmail drafts"
+        )
+        payload = json.loads(gmail["payload"])
+        self.assertEqual(payload["body"], copy)
+        self.assertEqual(payload["source_ids"], checked["output"]["source_ids"])
+        changed, total = email_edit_count(original["body"], copy)
+        self.assertEqual(
+            approved["metrics"]["edit_size"],
+            {"numerator": changed, "denominator": total, "rate": changed / total},
+        )
+        self.assertEqual(approved["edits"][0]["before"], original["body"])
+        self.assertEqual(approved["edits"][0]["after"], copy)
+
+    def test_reviewed_followup_with_unknown_claims_stays_blocked(self):
+        job = self.quality_email()
+        self.desk.action("connection", {"online": True})
+        for copy, issue, calls in (
+            (
+                "I'll send the warehouse checklist on Friday.",
+                "outside its supporting evidence",
+                1,
+            ),
+            (
+                "Harper Kim will send the warehouse checklist.",
+                "without supporting evidence",
+                1,
+            ),
+            ("I'll send the purchase order on Thursday.", "is contradicted", 2),
+            (
+                "I'll return the signed order on Friday.",
+                "unsupported commitment to the sender",
+                1,
+            ),
+            (
+                "I'll send 2,400 checklists on Thursday.",
+                "outside its supporting evidence",
+                1,
+            ),
+        ):
+            with self.subTest(copy=copy):
+                queued = self.review(
+                    "edit", job, body=f"Hi Nadia,\n\n{copy}\n\nThanks,\nAlex"
+                )
+                self.assertEqual(queued["jobs"][0]["stage"], "verifying")
+                with patch(
+                    "harness.generate", side_effect=self.quality_response
+                ) as inference:
+                    job = self.drain()[0]
+                self.assertEqual(inference.call_count, calls)
+                self.assertEqual(job["stage"], "blocked")
+                self.assertIn(issue, job["issue"])
+                self.assertIn(copy, job["body"])
+                with self.assertRaisesRegex(ValueError, "clear verification"):
+                    self.review("approve", job, acknowledged=True)
+                self.assertEqual(self.desk.state()["outbox"], [])
+
+    def test_reviewed_followup_uses_pinned_verifier_and_preserves_copy_when_unavailable(
+        self,
+    ):
+        job = self.quality_email()
+        config = {
+            "roles": {"verifier": "ollama:qwen3:0.6b"},
+            "model_digests": {"qwen3:0.6b": "local-pinned-digest"},
+        }
+        (self.root / "harness.json").write_text(json.dumps(config), encoding="utf-8")
+        self.desk = Desk(self.root, writer_mode="auto")
+        copy = "Hi Nadia,\n\nI'll email the warehouse checklist on Thursday.\n\nThanks,\nAlex"
+        self.review("edit", job, body=copy)
+        with patch(
+            "harness.generate", side_effect=OSError("Local model did not respond")
+        ) as inference:
+            held = self.drain()[0]
+        self.assertEqual(inference.call_args.args[0]["model"], "qwen3:0.6b")
+        self.assertEqual(
+            inference.call_args.kwargs["expected_digest"], "local-pinned-digest"
+        )
+        self.assertIn("Edit saved. Verification requires review.", held["issue"])
+        self.assertIn("Local model did not respond", held["issue"])
+        self.assertEqual((held["stage"], held["body"]), ("blocked", copy))
+        self.assertEqual(self.desk.state()["outbox"], [])
+
+        # Saving the held copy again retries after the local model is back.
+        queued = self.review("edit", held, body=copy)["jobs"][0]
+        self.assertEqual(queued["stage"], "verifying")
+        with patch("harness.generate", side_effect=self.quality_response) as inference:
+            checked = self.drain()[0]
+        self.assertEqual(inference.call_count, 2)
+        for call in inference.call_args_list:
+            self.assertEqual(call.args[0]["model"], "qwen3:0.6b")
+            self.assertEqual(call.kwargs["expected_digest"], "local-pinned-digest")
+        self.assertNotIn("issue", checked)
+        self.assertEqual((checked["stage"], checked["body"]), ("ready", copy))
+
+    def test_reviewed_followup_rechecks_source_changes_before_approval(self):
+        job = self.quality_email()
+        copy = "Hi Nadia,\n\nI'll email the warehouse checklist on Thursday.\n\nThanks,\nAlex"
+        self.review("edit", job, body=copy)
+        self.desk.action("connection", {"online": True})
+
+        def changed_source(payload, **options):
+            response = self.quality_response(payload, **options)
+            if payload["system"].startswith("Find supporting evidence for fixed"):
+                self.desk.action(
+                    "add_source",
+                    {
+                        **self.quality_source,
+                        "body": "Alex: The warehouse checklist is now due Monday.",
+                    },
+                )
+            return response
+
+        with patch("harness.generate", side_effect=changed_source):
+            checked = self.drain()[0]
+        self.assertEqual(checked["stage"], "ready")
+        self.assertEqual(checked["body"], copy)
+        self.assertEqual(self.desk.state()["edits"][0]["after"], copy)
+        self.assertTrue(checked["changes"])
+        with self.assertRaisesRegex(ValueError, "refresh changed sources"):
+            self.review("approve", checked, acknowledged=True)
+        self.assertEqual(self.desk.state()["outbox"], [])
 
 
 if __name__ == "__main__":

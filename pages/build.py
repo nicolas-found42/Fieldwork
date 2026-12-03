@@ -30,6 +30,7 @@ ENGINE = [
     "scenarios.py",
     "judgments.py",
     "local_writer.py",
+    "followup_edit.py",
     "followup_writer.py",
     "harness.py",
     "outputs.py",

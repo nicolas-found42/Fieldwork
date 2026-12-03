@@ -243,7 +243,15 @@ def normalize_email_headers(account, title, overrides=None):
 
 
 def output_metadata(
-    kind, account, title, draft, pack, *, send_email=False, headers=None
+    kind,
+    account,
+    title,
+    draft,
+    pack,
+    *,
+    send_email=False,
+    headers=None,
+    verified_source_ids=None,
 ):
     spec = OUTPUTS[kind]
     evidence = source_ids(pack)
@@ -252,6 +260,8 @@ def output_metadata(
             identity for identity in WIKILINK.findall(draft) if identity in evidence
         )
     )
+    if verified_source_ids:
+        cited = [identity for identity in verified_source_ids if identity in evidence]
     formats = list(spec.formats)
     unavailable = {}
     if "pdf" in formats:
@@ -287,7 +297,7 @@ def output_metadata(
     return metadata
 
 
-def approval_payloads(job, account, *, send_email=False):
+def approval_payloads(job, account, *, send_email=False, verified_source_ids=None):
     """Describe provider operations. The caller records them only after approval."""
     kind, title, body = (job[key] for key in ("kind", "title", "body"))
     meta = output_metadata(
@@ -298,6 +308,7 @@ def approval_payloads(job, account, *, send_email=False):
         job["pack"],
         send_email=send_email,
         headers=job.get("email_headers"),
+        verified_source_ids=verified_source_ids,
     )
     if issue := meta.get("delivery_issue"):
         raise ValueError(issue)

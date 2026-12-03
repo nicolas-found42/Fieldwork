@@ -12,7 +12,9 @@ from textwrap import shorten
 from time import monotonic
 from uuid import uuid4
 
+import followup_edit
 from evaluation import readout
+from followup_writer import verified_sources
 from harness import Harness
 from judgments import (
     NO,
@@ -392,6 +394,13 @@ class Desk:
         contacts = profiles.get(row["account"], {}).get("contacts", [])
         return {**profile, "contacts": contacts}
 
+    def followup_sources(self, row, data):
+        if row["kind"] != "email" or not data.get("followup_review"):
+            return None
+        return verified_sources(
+            data, self.profile(row, data)["person"], data.get("body", "")
+        )
+
     def delivery_metadata(self, db, row, data, profiles=None):
         return output_metadata(
             row["kind"],
@@ -401,6 +410,7 @@ class Desk:
             data.get("pack", []),
             send_email=bool(get(db, "send_on_approve")),
             headers=data.get("email_headers"),
+            verified_source_ids=self.followup_sources(row, data),
         )
 
     def visible_job(self, db, row, *, records=None, fixtures=None, profiles=None):
@@ -413,6 +423,7 @@ class Desk:
             "approved_output",
             "profile",
             "followup_review",
+            "reviewer_verification",
         }
         job.update({key: value for key, value in data.items() if key not in internal})
         job["revision"] = self.revision(db, row)
@@ -1040,10 +1051,18 @@ class Desk:
         data = json.loads(row["data"])
         stage = row["stage"]
         legacy = data.get("legacy", True)
+        manual_verification = (
+            not legacy
+            and stage == "verifying"
+            and data.pop("reviewer_verification", False)
+        )
         began = monotonic()
         # Model inference and criticism do not hold the workflow database write lock.
         try:
-            if legacy and stage == "drafting" and self.writer_mode == "local":
+            if manual_verification:
+                self.verify_followup_edit(row, data)
+                stage = "ready"
+            elif legacy and stage == "drafting" and self.writer_mode == "local":
                 data["body"] = generate(
                     writer_payload(row["account"], row["kind"], data["pack"])
                 )
@@ -1076,7 +1095,7 @@ class Desk:
                         stage = self.prepare_job(db, row, data)
                 except NeedsJudgment as exc:
                     data["issue"], stage = str(exc), "blocked"
-                if not legacy:
+                if not legacy and not manual_verification:
                     data["elapsed"] = data.get("elapsed", 0) + (monotonic() - began)
                 if stage == "ready":
                     data.setdefault(
@@ -1365,6 +1384,51 @@ class Desk:
         )
         return "queued", fresh
 
+    def verify_followup_edit(self, row, data):
+        account, kind = row["account"], row["kind"]
+        model = self.harness.followup_model("verifier") or self.harness.followup_model(
+            "writer"
+        )
+        if not model:
+            raise NeedsJudgment(
+                "Edit saved. Open the local model to verify the revised email."
+            )
+
+        def local_call(instruction, content, timeout, tokens, schema):
+            return self.harness.local_call(
+                "verifier",
+                instruction,
+                content,
+                timeout,
+                tokens,
+                schema,
+                name=model,
+                num_ctx=12288,
+            )
+
+        budget = self.harness.budget(kind, data)
+        data["trace"].append(
+            {"stage": "edited follow-up verification", "model": f"ollama:{model}"}
+        )
+        try:
+            followup_edit.verify(
+                local_call,
+                self.profile(row, data)["person"],
+                data,
+                self.harness.prompt(data),
+                min(budget.seconds, 60),
+                budget.tokens,
+                self.harness.voice(data)["max_sentence_words"],
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            raise NeedsJudgment(
+                f"Edit saved. Verification requires review. {exc}"
+            ) from exc
+        data["critics"] = self.harness.rubrics(account, kind, data)
+        data["warnings"] = self.critic_warnings(data["critics"])
+        self.harness.verify(account, kind, data)
+        data.pop("issue", None)
+
     def approve(self, db, row, data, args):
         name = self.title(row, data)
         if data.get("warnings") and args.get("acknowledged") is not True:
@@ -1392,7 +1456,10 @@ class Desk:
         job = {**data, "id": row["id"], "kind": kind, "title": name, "output": output}
         stamp = now()
         for target, payload in approval_payloads(
-            job, self.delivery_profile(db, row, data), send_email=send
+            job,
+            self.delivery_profile(db, row, data),
+            send_email=send,
+            verified_source_ids=self.followup_sources(row, data),
         ).items():
             db.execute(
                 "insert into outbox values (?,?,?,?)",
@@ -1458,6 +1525,21 @@ class Desk:
         data["body"] = body
         data.pop("previous_stage", None)
         data.pop("snoozed_until", None)
+        if (
+            kind == "email"
+            and not data.get("legacy", True)
+            and data.get("followup_review")
+        ):
+            data.pop("issue", None)
+            if not self.followup_sources(row, data):
+                data["reviewer_verification"] = True
+                data["critics"] = []
+                data["warnings"] = []
+                return "verifying"
+            self.harness.verify(account, kind, data, trace=False)
+            data["critics"] = self.harness.rubrics(account, kind, data)
+            data["warnings"] = self.critic_warnings(data["critics"])
+            return "ready"
         try:
             if data.get("legacy", True):
                 req = critique_request(account, kind, data.get("pack", []), body)

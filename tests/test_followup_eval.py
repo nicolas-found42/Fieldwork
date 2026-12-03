@@ -49,6 +49,20 @@ CASE = {
 
 
 class WordEdits(unittest.TestCase):
+    def test_mlx_and_gguf_must_be_installed_without_a_remote_model(self):
+        from local_writer import installed_local_model
+
+        local = {"size": 200, "details": {"format": "safetensors", "runner": "mlx"}}
+        self.assertTrue(installed_local_model(local))
+        self.assertTrue(installed_local_model({**local, "details": {"format": "gguf"}}))
+        for update in (
+            {"remote_model": "hosted"},
+            {"remote_host": "example.org"},
+            {"size": 0},
+            {"details": {"format": "safetensors"}},
+        ):
+            self.assertFalse(installed_local_model({**local, **update}))
+
     def test_counts_exact_operations_on_visible_body(self):
         self.assertEqual(
             word_edits("One blue orange sample", "One pink sample later"),
