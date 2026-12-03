@@ -219,3 +219,75 @@ A separate Codex reviewer evaluated the installed repeat’s shuffled packet. Th
 | Cases with material unsupported claims | 0/8 |
 
 The reviewer accepted all eight drafts after editing. The task list was the sole context-complete draft and still needed edits above the light-edit threshold. The installed white paper carried the two facts verified in the targeted replay. The broader review identified two different omissions, covering the staff on each side of the current handoff and continuation of existing appointments and desk service. Other gaps included the follow-up’s exact timing and recipient order, the partner outline’s privacy condition, and Legal’s next action before the CRM reply. The independent reviewers grouped required facts differently across runs. The installed repeat failed its synthetic quality gate, and seller acceptance remains unmeasured. [Offline evaluation archive](offline-evaluation.zip)
+
+## Sixth sealed cohort
+
+The frozen cohort reused eight different fictional requests, one per output kind, across two normal local workspace runs. The private authors froze evidence, references, and checks before the baseline. Both product executions received the same evidence-and-request projection with references withheld. Separate independent editors received shuffled packets for the baseline and candidate. Their packets included failed requests and omitted author criteria, reference edits, and previous reviews.
+
+| Measure | Baseline | Candidate |
+| --- | ---: | ---: |
+| Reached offline review | 5/8 | 6/8 |
+| Development light-edit acceptance | 0/8 | 0/8 |
+| Words changed across development edits | 425/388 (109.5%) | 582/467 (124.6%) |
+| Development context hits | 0/8 | 0/8 |
+| Required fact groups missing | 30/41 | 24/48 |
+| Cases with material unsupported claims | 1/8 | 1/8 |
+
+Both runs missed the synthetic quality gate. The candidate reached review for the partner brief and messaging requests that had failed intake in the baseline. Its internal brief instead produced two queued jobs, and its task request produced none. The material claim flagged in the candidate misattributed who owned an action in the partner brief. Independent reviewers grouped required facts differently. Edit size can exceed 100 percent when users add more words than the original draft contained. [Offline evaluation archive](offline-evaluation.zip)
+
+The baseline application fingerprint was `165aa83d0b607c5ea38da3701e6385811cb8e88fb9b780b5f2b78ea52a9e8539`. The candidate was `e55e7b8710d1de8042edd6fec3edc2583173009bc15b0ab7bf262c03b675d721`. Ready jobs took 8.1–42.5 seconds in the baseline and 26.5–59.5 seconds in the candidate. Median ready-job times were 37.1 and 42.2 seconds across different job sets and pipeline versions. The candidate recorded 64 of 84 structured critic responses across 21 critique batches. Nine batches completed all four axes. Twenty axes reached a local timeout or deadline. Voice completed in 21 of 21 batches, audience in 18, facts in 13, and request coverage in 12. These counts measure receipt delivery; independent review found material omissions in the finished drafts. [Offline evaluation archive](offline-evaluation.zip)
+
+### Post-exposure intake replay
+
+On frozen application fingerprint `64c554dfaab2d5fb063e6de02fed69247bb553fd94b7b3143b926fff5e6d3e48`, both previously failed requests routed once under the local rules and reached review offline. Two fresh fictional routing controls reached review after Gemma correctly classified an ambiguous partner brief and a plain-language actions list. The four requests generated all eight expected exports with empty outboxes in 6.7–25.3 seconds.
+
+The repaired internal brief kept the allowed 40-holder order and the donor-reply gate, while critics still flagged how it presented the decision and pause condition. The repaired task used the older room-schedule date that a follow-up email had superseded. Its factual and structure critics flagged the stale date, and the draft reached review after final Gemma verification was unavailable and deterministic checks passed. Routing is verified on these examples. Correct disposition of facts revised across source records remains open. This targeted run has no independent editorial score. [Offline evaluation archive](offline-evaluation.zip)
+
+## Additional targeted prose and section replays
+
+The reader-copy repair replayed six known Phase 0 emails with the pinned local Gemma on application fingerprint `6bca0fde7b63f7056c9fc78561167ba97516011898c4035a49830e732670e345`. All six reached offline review in 31.0–57.0 seconds. The drafts carried one explicit quotation across the six and all retained review warnings. The writer and editor chose fuller source-based copy. H02 required a separate attribution check. H09 and H13 still missed source details. On the same runtime the recorded workflow reached review for all 15 historical cases, with four quote frames compared with twenty in the earlier recorded control. These are development results from known cases. [Offline evaluation archive](offline-evaluation.zip)
+
+A separate narrative checkpoint on application fingerprint `860633425409b95b96a41bdcf4c374e73b4349c82ec5216f020f333099ab61a7` brought four exposed documents to review offline after a separate local model call verified each accepted prose revision. A fifth newly authored fictional case was blocked when the last model check read an inline source reference as a human attribution. The receipt preserves that failure alongside the four ready drafts. [Offline evaluation archive](offline-evaluation.zip)
+
+A recorded comparison on application fingerprint `f4a48a591c8287c363aa71e08525d1fe02b2347ca5b925ec11b5a8eb6057eb0e` used two exposed draft requests. Both reached review and passed deterministic verification. The revised deck opens with the handoff problem and preserves the closing reviewer choice and approval gate. The receipt found three duplicated speaker notes in the earlier installed deck and none in the recorded candidate. The white paper still omitted the proposed trial from its summary in both versions, while its approach and evaluation kept the targeted register, exclusions, cadence, and privacy details. This comparison pairs a recorded candidate with an installed Gemma draft. The inspection covered those targeted properties. [Offline evaluation archive](offline-evaluation.zip)
+
+## Exposed clinical Gemma replays
+
+The sixth candidate runtime also ran a separate exposed deck and ferry brief through local Gemma. Both reached offline review. The ferry's final factual call accepted seven detached citations against 14 evidence entries, but the draft still omitted the Harbor Authority approval condition. The deck's final check accepted ten detached citations against 12 evidence entries. It retained the handoff problem, the test bounds, and the reviewer and approval decision. Most presenter notes remained generic and the walkthrough lacked a distinct create-link step. Twenty of 24 deck critic calls completed; four section calls timed out and all four whole-deck calls completed. Five section editor responses completed in the 47.2-second job. One moved material into a better section, two kept the text as written, and two were rejected for duplication or lost evidence. [Offline evaluation archive](offline-evaluation.zip)
+
+## Packaged process recovery
+
+A disposable local-folder workspace resumed an in-progress deck after its packaged backend received SIGKILL. The recovered job kept its ID, its saved current-workflow section, and all nine earlier trace events. Three pending sections finished and the integrated browser showed the ready export. This check used the recorded writer to isolate persisted job state from model timing. [Offline evaluation archive](offline-evaluation.zip)
+
+## Later targeted checks before the packaged replay
+
+On application fingerprint `9b04218fd0a97f128cafbe5c103073d2fa06e68dd0cdb133ab72600e9497827c`, the two previously exposed long-form requests reached review offline with the same pinned Gemma revision. The first returned outline passed the structured check in both cases. The ferry brief preserved the Harbor Authority's approval and the separate inspection proof. Its eight model critic calls completed. The deck finished in 49.8 seconds, with 23 of 28 critic calls completing. Five section editor calls produced one accepted edit, one edit later reverted after critique, two rejected edits, and one unchanged section. Both drafts passed the final model factual checks with detached citations. The deck still carried style and presenter-note findings. [Offline evaluation archive](offline-evaluation.zip)
+
+An intermediate repair produced the revised Friday, November 20 room-schedule date from the later Gmail record and kept a separate undated obligation. On application fingerprint `a940628c61ca3602c40a8060488d51f0cf93c26ba1f698ff25390b13334af627`, final model verification wrongly treated the missing due date on that confirmed obligation as unsupported. The workspace blocked export in this run. [Offline evaluation archive](offline-evaluation.zip)
+
+A later model-disabled check of the same input ran the normal workspace on fingerprint `718bdae2873ed8dd9cc814388d61a02755b6b768cfd65ca5976f1b6d11ceb8ee`. It exported three current action rows in Markdown and JSON, including the confirmed action without a deadline. Deterministic checks passed with no warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+A separate deterministic attribution replay checked the earlier partner brief's incorrect attribution of a preparation item to Eva. The verifier now rejects that line and accepts the correctly attributed Alexis line against its original source. The fixed-kind check reused the exact request and evidence. The recorded normal-workspace check clarified the requested kind by adding the word “partner” to the request. This check was limited to attribution and used no model or provider connection. [Offline evaluation archive](offline-evaluation.zip)
+
+## Final packaged repeat of the sixth cohort
+
+The installed Fieldwork build finished the local replay at 12:11 UTC on December 3, 2026. It ran all eight previously exposed requests with the exact frozen evidence projection and the default local model configuration. The bundled Python fingerprint was `602824778ece3175b43ec95a10f7895de90153cd9bc4435fa67fbf017c7cde65`; the corresponding checkout fingerprint was `718bdae2873ed8dd9cc814388d61a02755b6b768cfd65ca5976f1b6d11ceb8ee`. All 50 bundled source files matched the checkout. The shipped Python runtime omits the two development utilities for capturing writer fixtures and preparing fixture data. The staged evaluator bundle and installed app shared the same native binary and signature resources. [Offline evaluation archive](offline-evaluation.zip)
+
+All eight requests reached offline review with 15 exports and empty outboxes. Ready jobs took 11.1–47.2 seconds, with a median of 29.7 seconds. Seven drafts used Gemma for writing and final model-assisted verification. The email kept source-based copy after writer and editor fallback and used deterministic verification after the final model was unavailable. The model returned 84 of 92 structured critic responses. Sixteen of 23 critique batches completed all four axes and eight calls timed out or hit the deadline. The eight jobs carried 49 warnings. [Offline evaluation archive](offline-evaluation.zip)
+
+The packaged task export uses the later Gmail record's Friday, November 20 date and retains the confirmed action without a stated deadline. The partner brief attributes the preparation item to Alexis. These checks target defects from the earlier exposed receipts. For the full comparison, a separate development reader received only the shuffled requests, evidence, and drafts. This was the reader’s first exposure to the sixth cohort. They previously reviewed a separate fifth-cohort run.
+
+| Measure | Packaged repeat |
+| --- | ---: |
+| Reached offline review | 8/8 |
+| Accepted after independent editing | 8/8 |
+| Development light-edit acceptance | 1/8 |
+| Words changed across development edits | 590/667 (88.5%) |
+| Development context hits | 4/8 |
+| Required fact groups missing | 10/48 |
+| Cases with missing required information | 4/8 |
+| Cases with material unsupported claims | 0/8 |
+
+The task list was the sole draft below 20% word edits, with 2 edits across 38 original words. The reviewer found complete context in the email, partner brief, task list, and CRM note. The other four drafts omitted material details. The internal brief missed the caption-print hold and the rule for partial rights clearance. The white paper missed the same-vegetable condition and two simulation limits. The deck missed the mixed-crate context, the demonstration sequence, and the specific reviewer decision. The messaging missed the staffed prepaid pickup point and who chooses shelf hours.
+
+This was a repeat on previously exposed requests. It passed offline completion and missed the synthetic editorial and context targets. Customer acceptance remains unmeasured. [Offline evaluation archive](offline-evaluation.zip)
