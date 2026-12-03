@@ -393,18 +393,20 @@ class Workflows(unittest.TestCase):
             for item in record["spans"]
             if item["text"].startswith("Alex: I'll send the warehouse checklist")
         )
-        if instruction.startswith("Read the customer's source records"):
+        fields = payload["format"]["required"]
+        if "points" in fields:
             return json.dumps(
                 {
                     "points": [
                         {
                             "point": "Alex sends the checklist on Thursday.",
                             "references": [span],
+                            "importance": "essential",
                         }
                     ]
                 }
             )
-        if instruction.startswith("Write Alex's short customer"):
+        if "sentences" in fields:
             return json.dumps(
                 {
                     "sentences": [
@@ -421,7 +423,7 @@ class Workflows(unittest.TestCase):
                     ]
                 }
             )
-        if instruction.startswith("Find supporting evidence for fixed"):
+        if "citations" in fields:
             # A separate writer can still acquire a database lock while the worker calls Ollama.
             with closing(sqlite3.connect(self.desk.path, timeout=0.1)) as db:
                 db.execute("begin immediate")
@@ -449,14 +451,21 @@ class Workflows(unittest.TestCase):
                     ]
                 }
             )
-        if instruction.startswith("Check each numbered email sentence"):
+        if "verdicts" in fields:
             return json.dumps(
                 {
-                    **{
-                        key: []
-                        for key in payload["format"]["required"]
-                        if key != "verdicts"
-                    },
+                    **{key: [] for key in fields if key != "verdicts"},
+                    **(
+                        {
+                            "coverage": [
+                                {"point": point["point_id"], "sentences": [2]}
+                                for point in state.get("evidence_points", [])
+                                if point["importance"] == "essential"
+                            ]
+                        }
+                        if "coverage" in fields
+                        else {}
+                    ),
                     "verdicts": [
                         {
                             "sentence": row["sentence"],

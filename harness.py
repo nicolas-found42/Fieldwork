@@ -15,10 +15,10 @@ import followup_writer
 from judgments import (
     COMMITMENT,
     NeedsJudgment,
-    supported_forms,
     evidence_from,
     normalize_claim,
     style_issues,
+    supported_forms,
     verify_lines,
 )
 from local_writer import WRITER_DIGEST, WRITER_MODEL, generate
@@ -110,6 +110,11 @@ CONTEXT_TAIL = re.compile(
 TASK_REQUEST = re.compile(
     r"^\s*(?:create|add|queue|make|draft|set)\s+(?:a\s+)?task\s+(?:for me\s+)?to\s+"
     r"((?:follow up|review|prepare|draft|schedule|confirm|check|send|organize)\b[^\n;!?]{0,155})[.!]?\s*$",
+    re.IGNORECASE,
+)
+NO_ASK = re.compile(
+    r"\b(?:no (?:new )?(?:ask|questions?)|no (?:calendar|meeting) nudge|"
+    r"without (?:an ask|asking for anything)|do not ask for (?:anything|a reply))\b",
     re.IGNORECASE,
 )
 SENSITIVE = re.compile(
@@ -998,11 +1003,7 @@ class Harness:
             lines.extend(cite(fact) for fact in select("meetings", 1 if concise else 2))
             if not concise:
                 lines.extend(cite(fact) for fact in select("action"))
-            if not re.search(
-                r"\b(?:no (?:new )?ask|no (?:calendar|meeting) nudge|without an ask)\b",
-                self.prompt(data),
-                re.IGNORECASE,
-            ):
+            if not NO_ASK.search(self.prompt(data)):
                 lines.append("Could you confirm the next step?")
             lines.append(f"{voice['closing']}\nAlex")
             return self.fit("\n\n".join(lines), limits.tokens)
@@ -1277,7 +1278,12 @@ class Harness:
         issue = []
         if template.sections and actual_sections != template.sections:
             issue.append("Restore the template sections and their order.")
-        if kind == "email" and not attested and "?" not in body:
+        if (
+            kind == "email"
+            and not attested
+            and "?" not in body
+            and not NO_ASK.search(self.prompt(data))
+        ):
             issue.append("Finish with a clear question for the recipient.")
         supports = re.findall(r"(?m)^(.+?)\s+\[\[[\w./-]+\]\]\s*$", body)
         if len(supports) != len(set(supports)):

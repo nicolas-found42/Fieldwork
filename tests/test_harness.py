@@ -288,6 +288,20 @@ class HarnessTests(unittest.TestCase):
             ),
         )
 
+    def test_no_ask_followup_does_not_trigger_a_question_in_review(self):
+        harness = Harness()
+        data = self.data("Write a closing email. No ask or calendar nudge.")
+        data["body"] = harness.draft("fenwick", "email", data)
+        self.assertNotIn("Could you confirm the next step?", data["body"])
+        review = harness.rubrics("fenwick", "email", data)
+        self.assertFalse(
+            any(
+                "Finish with a clear question" in issue
+                for finding in review
+                for issue in finding["issues"]
+            )
+        )
+
     def test_natural_followup_requests_do_not_include_context_artifacts(self):
         for request in (
             "Draft a note I can send to Kira about the pilot.",
@@ -335,6 +349,7 @@ class HarnessTests(unittest.TestCase):
         verdict = {
             "verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)],
             "evidence_choices": [],
+            "coverage": [],
             "corrections": [],
             "omissions": [],
         }
@@ -342,6 +357,7 @@ class HarnessTests(unittest.TestCase):
             "points": [
                 {
                     "point": "Alex sends the checklist Thursday.",
+                    "importance": "context",
                     "references": [call_span],
                 }
             ]
@@ -470,6 +486,7 @@ class HarnessTests(unittest.TestCase):
                     {"sentence": 2, "status": status},
                 ],
                 "evidence_choices": [],
+                "coverage": [],
                 "corrections": corrections,
                 "omissions": [],
             }
@@ -538,6 +555,7 @@ class HarnessTests(unittest.TestCase):
                 {"sentence": number, "status": "supported"} for number in (1, 2)
             ],
             "evidence_choices": [],
+            "coverage": [],
             "corrections": [],
             "omissions": [
                 {"issue": "Ask Jordan to confirm the shift leads.", "references": [1]}
@@ -623,6 +641,7 @@ class HarnessTests(unittest.TestCase):
                 {"sentence": 2, "status": "contradicted"},
             ],
             "evidence_choices": [],
+            "coverage": [],
             "corrections": [
                 {
                     "sentence": 2,
@@ -681,6 +700,7 @@ class HarnessTests(unittest.TestCase):
         ready = {
             "verdicts": [{"sentence": i, "status": "supported"} for i in (1, 2)],
             "evidence_choices": [{"sentence": 2, "references": [1]}],
+            "coverage": [],
             "corrections": [],
             "omissions": [],
         }
@@ -780,6 +800,7 @@ class HarnessTests(unittest.TestCase):
                     {
                         "verdicts": verdicts,
                         "evidence_choices": [],
+                        "coverage": [],
                         "corrections": [],
                         "omissions": [],
                     }
@@ -816,6 +837,94 @@ class HarnessTests(unittest.TestCase):
         for remaining_supported in (True, False):
             with self.subTest(remaining_supported):
                 run(remaining_supported)
+
+    def test_essential_points_require_mapped_scope_duration_and_all_redactions(self):
+        from followup_writer import coverage_omissions
+
+        points = [
+            {
+                "point_id": 1,
+                "point": "Run a two-week trial at the West Dock.",
+                "importance": "essential",
+                "references": [1],
+            },
+            {
+                "point_id": 2,
+                "point": "Remove supplier names, part numbers, and signatures.",
+                "importance": "essential",
+                "references": [2],
+            },
+            {
+                "point_id": 3,
+                "point": "The work is intended to replace old spreadsheets.",
+                "importance": "context",
+                "references": [1],
+            },
+        ]
+        index = {
+            1: (
+                "call",
+                "We can try it for two weeks at the West Dock and compare with the existing spreadsheet.",
+            ),
+            2: (
+                "call",
+                "Blank supplier names, part numbers, and signatures before uploading.",
+            ),
+        }
+        mapping = [{"point": 1, "sentences": [1]}, {"point": 2, "sentences": [2]}]
+        partial = [
+            {"text": "We'll trial the process at the West Dock."},
+            {"text": "Please remove supplier names and signatures."},
+        ]
+        self.assertEqual(len(coverage_omissions([], points, partial, index)), 2)
+        self.assertEqual(len(coverage_omissions(mapping, points, partial, index)), 2)
+        complete = [
+            {"text": "We'll trial the process at the West Dock for 14 days."},
+            {"text": "Please remove supplier names, part numbers, and signatures."},
+        ]
+        self.assertEqual(coverage_omissions(mapping, points, complete, index), [])
+        self.assertEqual(
+            coverage_omissions(
+                [mapping[0], {"point": 2, "sentences": []}], points, complete, index
+            ),
+            [{"issue": points[1]["point"], "references": [2]}],
+        )
+
+    def test_unrelated_prerequisite_cannot_release_an_action_the_source_withheld(self):
+        from followup_writer import authority_conflict
+
+        spans = {
+            1: (
+                "call",
+                "I can’t sign off on enabling the live payment integration, and security hasn’t reviewed it.",
+            ),
+            2: (
+                "call",
+                "Use the sample export link and share the example with the team.",
+            ),
+        }
+        self.assertEqual(
+            authority_conflict(
+                "We'll attempt to enable the live payment integration after you send the sample.",
+                spans,
+            ),
+            1,
+        )
+        self.assertEqual(
+            authority_conflict(
+                "We must not enable the live payment integration until you share the link.",
+                spans,
+            ),
+            1,
+        )
+        self.assertIsNone(
+            authority_conflict("We won't enable the live payment integration.", spans)
+        )
+        self.assertIsNone(
+            authority_conflict(
+                "We'll share the sample with your team after the upload.", spans
+            )
+        )
 
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
