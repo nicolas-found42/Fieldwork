@@ -506,7 +506,7 @@ class Desk:
                 None
             }:
                 grouped.setdefault(account, set()).add(identity)
-        return current, grouped, position, {}
+        return current, grouped, position, {}, {}
 
     def changed(
         self, db, row, data, *, records=None, fixtures=None, review_sources=None
@@ -519,11 +519,12 @@ class Desk:
             previous = {r["id"]: r for r in data.get("pack", [])}
             ids = list(previous)
             digests = {}
+            inactive = {}
         else:
             if review_sources is None:
                 records = self.vault.evidence(db) if records is None else records
                 review_sources = self.review_sources(records)
-            current, grouped, position, digests = review_sources
+            current, grouped, position, digests, inactive = review_sources
             relevant = grouped.get(row["account"], set()) | grouped.get("all", set())
             snapshot = data.get("source_snapshot", {})
             previous = {r["id"]: r for r in data.get("pack", [])}
@@ -544,6 +545,25 @@ class Desk:
             same_body = False
             before = old["body"][:4000] if old else ""
             after = new["body"][:4000] if new else "Deleted"
+            reason = "added" if old is None else "changed"
+            if new is None:
+                reason = "deleted"
+                if old and old.get("authority") == "derived":
+                    reason = "unavailable"
+                    after = "This local summary is no longer in the current vault."
+                elif not data.get("legacy", True):
+                    # A disabled source or a changed account hides its cached records.
+                    # Only check existence; the current account cannot read that copy.
+                    if identity not in inactive:
+                        inactive[identity] = (
+                            db.execute(
+                                "select 1 from records where id=?", (identity,)
+                            ).fetchone()
+                            is not None
+                        )
+                    if inactive[identity]:
+                        reason = "unavailable"
+                        after = "Unavailable with the current source connections and sync settings."
             if old is not None and new is not None:
                 # Older snapshots contain only fields known during drafting.
                 metadata = [
@@ -571,11 +591,7 @@ class Desk:
                     "id": identity,
                     "title": (new or old)["title"],
                     "source": (new or old)["source"],
-                    "reason": "added"
-                    if old is None
-                    else "deleted"
-                    if new is None
-                    else "changed",
+                    "reason": reason,
                     "before": before,
                     "after": after,
                     "body_changed": not same_body,

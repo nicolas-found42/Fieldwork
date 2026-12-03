@@ -19,6 +19,44 @@ class PersonalWorkspaceTest(unittest.TestCase):
         self.root = Path(directory.name)
         self.desk = Desk(self.root, mode="workspace")
 
+    def test_review_distinguishes_hidden_connection_from_local_record_deletion(self):
+        from golden_eval import import_snapshot
+
+        account = import_snapshot(
+            self.desk,
+            [
+                {
+                    "source": "Gmail",
+                    "title": "Print order",
+                    "body": "The revised order covers two signs.",
+                }
+            ],
+            "Pier Group",
+            "Lena Day",
+            "lena@pier.example",
+        )
+        with self.desk.tx() as db:
+            old = next(
+                record
+                for record in self.desk.vault.evidence(db)
+                if record["source"] == "Gmail"
+            )
+        desk = Desk(self.root, mode="workspace")
+        data = {"legacy": False, "pack": [old]}
+        with desk.tx(write=True) as db:
+            [hidden] = desk.changed(db, {"account": account}, data)
+            self.assertEqual(hidden["reason"], "unavailable")
+            self.assertIn("current source connections", hidden["after"])
+            self.assertNotIn("two signs", hidden["after"])
+            db.execute("delete from records where id=?", (old["id"],))
+            [removed] = desk.changed(db, {"account": account}, data)
+            self.assertEqual(
+                (removed["reason"], removed["after"]), ("deleted", "Deleted")
+            )
+            data["pack"] = [{**old, "authority": "derived", "id": "org-pier"}]
+            [summary] = desk.changed(db, {"account": account}, data)
+            self.assertIn("local summary", summary["after"])
+
     def test_fresh_workspace_has_real_sources_and_unscoped_notes(self):
         state = self.desk.state()
         self.assertEqual(state["accounts"], {})
