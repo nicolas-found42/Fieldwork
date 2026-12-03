@@ -196,6 +196,15 @@ Skip generic thank-yous, greetings, sign-offs, and headers. No em dash. Use exac
 from essential_points, one per sentence. Use that point's source spans. Keep points separate if
 they refer to different people or claims. When revising, preserve supported wording where possible."""
 
+OMISSION_PATCH_INSTRUCTION = """Repair only the specific missing content in this already verified
+follow-up. Return at most three single-sentence changes. For an insertion, give the number of
+the sentence it follows (0 inserts before the first). For a replacement, give the number of the
+single sentence it replaces. Use the numbered omission and its actual supporting spans. Preserve
+the rest of the copy, source relationships, conditions, and ownership exactly.
+Skip a suggestion if it is irrelevant, duplicates the draft, or lacks source support. Prefer
+filling a missing clause inside its existing sentence when this reads naturally. Never promote
+an old amount, implied approval, or extra request. A zero-change response is acceptable."""
+
 VERIFIER_INSTRUCTION = """Check each numbered email sentence independently using the full supplied
 evidence, recipient, sender, and request. 'supported' means the cited spans support every factual
 claim or the specific open item in a question. A nonfactual courtesy is supported. 'contradicted'
@@ -288,6 +297,19 @@ POINT_COPY = schema(
         ),
     }
 )
+OMISSION_PATCH = schema(
+    operations={
+        "type": "array",
+        "maxItems": 3,
+        "items": schema(
+            action={"type": "string", "enum": ["insert_after", "replace"]},
+            anchor={"type": "integer", "minimum": 0, "maximum": MAX_SENTENCES},
+            omission={"type": "integer", "minimum": 1, "maximum": 3},
+            text={"type": "string"},
+            references={**REFERENCES, "minItems": 1},
+        ),
+    }
+)
 VERDICTS = schema(
     verdicts={
         "type": "array",
@@ -339,6 +361,25 @@ FOLLOWUP_REVIEW = schema(
         "items": schema(
             issue={"type": "string", "maxLength": 200},
             references={**REFERENCES, "minItems": 1},
+        ),
+    },
+)
+LOCALIZED_REVIEW = schema(
+    **FOLLOWUP_REVIEW["properties"],
+    edit_effect={
+        "type": "string",
+        "enum": ["preserved", "lost_content", "duplicated_content", "unclear"],
+    },
+    addressed={
+        "type": "array",
+        "maxItems": 3,
+        "items": schema(
+            omission={"type": "integer", "minimum": 1, "maximum": 3},
+            sentences={
+                "type": "array",
+                "maxItems": 3,
+                "items": {"type": "integer", "minimum": 1, "maximum": MAX_SENTENCES},
+            },
         ),
     },
 )
@@ -908,7 +949,7 @@ def checked_sentences(
                         **({"needs_evidence": True} if missing_evidence else {}),
                         **(
                             {"point_id": point_bindings[number - 1]}
-                            if point_bindings
+                            if point_bindings and point_bindings[number - 1] is not None
                             else {}
                         ),
                     }
@@ -1061,8 +1102,8 @@ def grounded_sentences(
         contact,
         repair_references=False,
         recipient_address=recipient_address,
-        point_bindings=[sentence["point_id"] for sentence in sentences]
-        if sentences and all("point_id" in sentence for sentence in sentences)
+        point_bindings=[sentence.get("point_id") for sentence in sentences]
+        if any("point_id" in sentence for sentence in sentences)
         else None,
     )
 
@@ -1115,6 +1156,135 @@ def render(sentences, contact, voice):
     )
 
 
+def merge_omission_patch(
+    candidate,
+    sentences,
+    omissions,
+    points,
+    index,
+    contact,
+    max_words,
+    recipient_address,
+):
+    if not isinstance(candidate, dict) or set(candidate) != {"operations"}:
+        raise ValueError("The omission editor returned an invalid response.")
+    operations = candidate["operations"]
+    if not isinstance(operations, list) or len(operations) > 3:
+        raise ValueError("The omission editor exceeded its three-sentence limit.")
+    if not operations:
+        return []
+    insertions, replacements = {}, {}
+    essential_ids = {
+        point["point"]: point["point_id"]
+        for point in points
+        if point["importance"] == "essential"
+    }
+    known = {clean(row["text"]).casefold().rstrip(".!?") for row in sentences}
+    fields = {"action", "anchor", "omission", "text", "references"}
+    for operation in operations:
+        if not isinstance(operation, dict) or set(operation) != fields:
+            raise ValueError(
+                "The omission editor returned a malformed sentence change."
+            )
+        action, anchor, target, text, references = (
+            operation[key]
+            for key in ("action", "anchor", "omission", "text", "references")
+        )
+        if (
+            action not in ("insert_after", "replace")
+            or type(anchor) is not int
+            or not int(action == "replace") <= anchor <= len(sentences)
+            or anchor in insertions
+            or anchor in replacements
+            or type(target) is not int
+            or not 1 <= target <= len(omissions)
+            or not isinstance(text, str)
+            or not text.strip()
+            or len(list(sentence_fragments(text_only(text, contact, references)))) != 1
+            or not references
+            or not valid_references(references, index)
+        ):
+            raise ValueError(
+                "The omission editor selected an invalid sentence position or evidence span."
+            )
+        missing = omissions[target - 1]
+        target_ref = set(missing["references"])
+        anchored = sentences[max(anchor - 1, 0)]
+        overlap = target_ref.intersection(anchored["references"])
+        allowed = target_ref | (
+            set(anchored["references"]) if action == "replace" else set()
+        )
+        if (
+            not target_ref.intersection(references)
+            or set(references) - allowed
+            or (action == "replace" and not overlap)
+        ):
+            raise ValueError(
+                "The omission editor used evidence outside the requested change."
+            )
+        normalized = plain_evidence_markup(text, index, references=references)
+        fingerprint = clean(normalized).casefold().rstrip(".!?")
+        if fingerprint in known:
+            raise ValueError(
+                "The omission editor repeated a sentence from the verified draft."
+            )
+        known.add(fingerprint)
+        point = essential_ids.get(missing["issue"])
+        if action == "replace" and point is None:
+            point = anchored.get("point_id")
+        change = {
+            "text": text,
+            "paragraph": anchored["paragraph"],
+            "references": references,
+        }
+        (replacements if action == "replace" else insertions)[anchor] = (change, point)
+    merged = [insertions[0]] if 0 in insertions else []
+    for number, original in enumerate(sentences, 1):
+        raw = {key: original[key] for key in ("text", "paragraph", "references")}
+        merged.append(replacements.get(number, (raw, original.get("point_id"))))
+        if number in insertions:
+            merged.append(insertions[number])
+    return checked_sentences(
+        {"sentences": [row for row, _ in merged]},
+        index,
+        max_words,
+        contact,
+        point_bindings=[point for _, point in merged],
+        recipient_address=recipient_address,
+        repair_references=False,
+    )
+
+
+def unresolved_targets(mapping, omissions, before, after):
+    old_text = {row["text"] for row in before}
+    if not isinstance(mapping, list) or len(mapping) > len(omissions):
+        return omissions
+    cover = {}
+    for row in mapping:
+        if not isinstance(row, dict) or set(row) != {"omission", "sentences"}:
+            continue
+        target, numbers = row["omission"], row["sentences"]
+        if type(target) is not int or not 1 <= target <= len(omissions):
+            continue
+        if target in cover:
+            cover[target] = []
+        elif isinstance(numbers, list) and all(
+            type(number) is int and 1 <= number <= len(after) for number in numbers
+        ):
+            cover[target] = [after[number - 1] for number in numbers]
+    return [
+        omission
+        for number, omission in enumerate(omissions, 1)
+        if not any(
+            row["text"] not in old_text
+            and set(row["references"]).intersection(omission["references"])
+            for row in cover.get(number, [])
+        )
+        or not critical_values(omission["issue"])
+        <= critical_values(" ".join(row["text"] for row in cover.get(number, [])))
+    ]
+
+
 def compose(
     call,
     contact,
@@ -1155,10 +1325,20 @@ def compose(
     trace = data.setdefault("trace", [])
     verification_call = verification_call or call
 
-    def assess(sentences):
+    def assess(sentences, *, repair_context=None):
         verdict = json.loads(
             verification_call(
-                REVIEW_INSTRUCTION,
+                REVIEW_INSTRUCTION
+                + (
+                    " For each targeted omission, fill addressed with the numbers of sentences that "
+                    "now resolve it. Use an empty array for a target still missing. Do not add new "
+                    "optional context requests. Still check all factual claims and essential points."
+                    " Compare with the previous verified body. Report edit_effect='preserved' only "
+                    "if the change preserves every previously stated fact, constraint, and action "
+                    "without restating a detail already present elsewhere, even if worded differently."
+                    if repair_context
+                    else ""
+                ),
                 {
                     "recipient": contact,
                     "recipient_address": recipient_address,
@@ -1167,18 +1347,110 @@ def compose(
                     "revision_instruction": state["revision_instruction"],
                     "source_records": state["source_records"],
                     "evidence_points": state.get("evidence_points", []),
+                    **(repair_context or {}),
                     "sentences": [
                         {"sentence": i, **entry} for i, entry in enumerate(sentences, 1)
                     ],
                 },
                 budget(),
                 700,
-                FOLLOWUP_REVIEW,
+                LOCALIZED_REVIEW if repair_context else FOLLOWUP_REVIEW,
             )
         )
         trace.append({"stage": "follow-up evidence review", "decisions": verdict})
-        corrections, omissions = review_feedback(verdict, index, sentences)
+        regular = (
+            {
+                key: value
+                for key, value in verdict.items()
+                if key not in ("addressed", "edit_effect")
+            }
+            if repair_context and isinstance(verdict, dict)
+            else verdict
+        )
+        corrections, omissions = review_feedback(regular, index, sentences)
         return verdict, corrections, omissions
+
+    def repair_omissions(sentences, omissions, style):
+        points = state.get("evidence_points", [])
+        edit_state = {
+            "recipient": contact,
+            "request": request,
+            "revision_instruction": state["revision_instruction"],
+            "sentences": [
+                {"sentence": number, **sentence}
+                for number, sentence in enumerate(sentences, 1)
+            ],
+            "omissions": [
+                {
+                    "omission": number,
+                    "issue": omission["issue"],
+                    "evidence": [
+                        {"span": ref, "text": index[ref][1]}
+                        for ref in omission["references"]
+                    ],
+                }
+                for number, omission in enumerate(omissions, 1)
+            ],
+        }
+        candidate = json.loads(
+            call(OMISSION_PATCH_INSTRUCTION, edit_state, budget(), 430, OMISSION_PATCH)
+        )
+        merged = merge_omission_patch(
+            candidate,
+            sentences,
+            omissions,
+            points,
+            index,
+            contact,
+            voice["max_sentence_words"],
+            recipient_address,
+        )
+        if not merged:
+            return None
+        review, corrections, _ = assess(
+            merged,
+            repair_context={
+                "targeted_omissions": edit_state["omissions"],
+                "previous_verified_body": edit_state["sentences"],
+            },
+        )
+        if corrections:
+            raise ValueError("The localized change did not pass factual verification.")
+        if review.get("edit_effect") != "preserved":
+            raise ValueError(
+                "The localized change did not preserve the verified content."
+            )
+        merged = grounded_sentences(
+            merged,
+            review["evidence_choices"],
+            index,
+            contact,
+            voice["max_sentence_words"],
+            recipient_address=recipient_address,
+        )
+        coverage = coverage_omissions(review["coverage"], points, merged, index)
+        previous = {omission["issue"] for omission in omissions}
+        remaining = coverage + unresolved_targets(
+            review.get("addressed"), omissions, sentences, merged
+        )
+        warnings = [row["style_issue"] for row in merged if "style_issue" in row]
+        draft = render(merged, contact, voice)
+        if (
+            len({row["issue"] for row in remaining}) >= len(previous)
+            or any(row["issue"] not in previous for row in coverage)
+            or len(warnings) > len(style)
+            or len(draft.encode()) > max_bytes
+        ):
+            raise ValueError(
+                "The localized change did not improve the verified draft's coverage."
+            )
+        trace.append(
+            {
+                "stage": "follow-up localized omission repair",
+                "changes": len(candidate["operations"]),
+            }
+        )
+        return draft, merged, remaining, warnings
 
     if plan_evidence and budget() > 6:
         try:
@@ -1306,6 +1578,28 @@ def compose(
                 ):
                     best = (body, sentences, omissions, style)
                 if not omissions and not style:
+                    break
+                if (
+                    1 <= len(omissions) <= 3
+                    and all(omission["references"] for omission in omissions)
+                    and sum(bool(sentence["references"]) for sentence in sentences) >= 2
+                    and budget() > 8
+                ):
+                    try:
+                        patched = repair_omissions(sentences, omissions, style)
+                    except (OSError, TypeError, ValueError) as exc:
+                        trace.append(
+                            {
+                                "stage": "follow-up localized omission repair declined",
+                                "detail": str(exc)[:180],
+                            }
+                        )
+                    else:
+                        if patched and (len(patched[2]), len(patched[3])) < (
+                            len(best[2]),
+                            len(best[3]),
+                        ):
+                            best = patched
                     break
                 supported = sentences
             else:

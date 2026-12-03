@@ -1229,6 +1229,161 @@ class HarnessTests(unittest.TestCase):
             any(t["stage"] == "follow-up rejected sentences" for t in data["trace"])
         )
 
+    def test_followup_patches_only_the_verified_draft_omission(self):
+        from followup_writer import OMISSION_PATCH, compose
+
+        original = [
+            "We'll prepare a scope for one workshop.",
+            "I'll check the revised pricing before sending it.",
+        ]
+        inserted = "The earlier $3,600 estimate covered three workshops."
+        draft = {
+            "sentences": [
+                {"text": line, "paragraph": 1, "references": [number]}
+                for number, line in enumerate(original, 1)
+            ]
+        }
+        omission = {
+            "issue": "Clarify the earlier $3,600 estimate.",
+            "references": [1, 3],
+        }
+
+        def run(mode):
+            data = {
+                "pack": [
+                    {
+                        "id": "meeting",
+                        "body": "Alex: We'll prepare a scope for one workshop.\nAlex: I'll check the revised pricing before sending it.",
+                    },
+                    {
+                        "id": "old-estimate",
+                        "body": "The old $3,600 estimate covered three workshops.",
+                    },
+                    {"id": "other", "body": "Purple was approved for signage."},
+                ]
+            }
+            calls, checked = [], []
+
+            def writer(_instruction, state, _time, _tokens, shape):
+                calls.append(shape)
+                if shape != OMISSION_PATCH:
+                    return json.dumps(draft)
+                self.assertEqual(
+                    [sentence["text"] for sentence in state["sentences"]], original
+                )
+                self.assertEqual(
+                    [row["span"] for row in state["omissions"][0]["evidence"]], [1, 3]
+                )
+                text = {
+                    "works": inserted,
+                    "contradicted": "The confirmed price for the one workshop is $3,600.",
+                    "duplicate": f"**{original[0]}**",
+                    "duplicate_meaning": "The previous $3,600 covered three workshops, and we’ll scope a single workshop now.",
+                    "lost_content": inserted,
+                    "still_missing": inserted,
+                }[mode]
+                return json.dumps(
+                    {
+                        "operations": [
+                            {
+                                "action": "replace"
+                                if mode == "lost_content"
+                                else "insert_after",
+                                "anchor": 1,
+                                "omission": 1,
+                                "text": text,
+                                "references": [1, 3],
+                            }
+                        ]
+                    }
+                )
+
+            def verifier(_instruction, context, *_args):
+                lines = [row["text"] for row in context["sentences"]]
+                checked.append(lines)
+                localized = bool(context.get("targeted_omissions"))
+                response = {
+                    "verdicts": [
+                        {
+                            "sentence": number,
+                            "status": "contradicted"
+                            if localized and mode == "contradicted" and number == 2
+                            else "supported",
+                        }
+                        for number in range(1, len(lines) + 1)
+                    ],
+                    "coverage": [],
+                    "evidence_choices": [],
+                    "corrections": [],
+                    "omissions": [
+                        {
+                            "issue": "Mention the optional signage color.",
+                            "references": [4],
+                        }
+                    ]
+                    if localized
+                    else [omission],
+                }
+                if localized:
+                    self.assertEqual(
+                        [row["text"] for row in context["previous_verified_body"]],
+                        original,
+                    )
+                    if mode == "lost_content":
+                        self.assertEqual(lines, [inserted, original[1]])
+                    else:
+                        self.assertEqual(lines[::2], original)
+                    response["edit_effect"] = {
+                        "lost_content": "lost_content",
+                        "duplicate_meaning": "duplicated_content",
+                    }.get(mode, "preserved")
+                    response["addressed"] = (
+                        []
+                        if mode == "still_missing"
+                        else [
+                            {
+                                "omission": 1,
+                                "sentences": [1 if mode == "lost_content" else 2],
+                            }
+                        ]
+                    )
+                return json.dumps(response)
+
+            result = compose(
+                writer,
+                "Jordan Pike",
+                self.harness.voice(data),
+                data,
+                "Clarify the old price.",
+                20,
+                1800,
+                verification_call=verifier,
+                plan_evidence=False,
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[-1], OMISSION_PATCH)
+            self.assertIn(original[0], result)
+            self.assertIn(original[1], result)
+            if mode == "works":
+                self.assertIn(inserted, result)
+                self.assertEqual(data["followup_review"]["omissions"], [])
+                self.assertEqual(checked[-1], [original[0], inserted, original[1]])
+            else:
+                self.assertNotIn(inserted, result)
+                self.assertNotIn("The confirmed price", result)
+                self.assertEqual(data["followup_review"]["omissions"], [omission])
+
+        for mode in (
+            "works",
+            "contradicted",
+            "duplicate",
+            "duplicate_meaning",
+            "lost_content",
+            "still_missing",
+        ):
+            with self.subTest(mode):
+                run(mode)
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")
