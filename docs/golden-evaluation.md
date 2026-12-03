@@ -2,9 +2,11 @@
 
 Fieldwork can replay past sales requests against historical source snapshots or the evidence saved with an approved job. Use the seller's final emails, briefs, decks, and other approved work as references. Keep those examples, source snapshots, and evaluation files on the encrypted workspace. Run a new cohort when a model, prompt, or drafting loop changes.
 
+See the [command reference](reference.md#golden-eval) for CLI options and the [offline acceptance report](workspace-review/offline-acceptance.md) for measured development results. Use the [offline follow-up protocol](followup-quality.md) for the separate email benchmark.
+
 ## Capture approved workspace jobs
 
-Open the encrypted workspace and use **Save review set** from the evaluation panel. For a command-line capture, pass the mounted workspace directory that contains `desk.sqlite3` and `vault/`.
+Open the encrypted workspace and choose **Activity → Save private review set**. For a command-line capture, pass the mounted workspace directory that contains `desk.sqlite3` and `vault/` as `gtm_workspace`.
 
 ```sh
 python3 -m golden_eval capture --workspace "$gtm_workspace"
@@ -44,11 +46,11 @@ To evaluate source retrieval as part of the run, create `cohort.json` from histo
 }
 ```
 
-Supported `kind` values are `email`, `brief`, `partner_brief`, `white_paper`, `deck`, `messaging`, `task`, and `crm_note`. Each source record accepts an optional `deal`, `source_id`, or vault `folder`, ISO date or timestamp fields `meeting_date`, `event_date`, and `modified_at`, and `visibility` or `audience`. Keep speaker names and the original timing on transcripts. Include only evidence the seller had at the time, and keep the final copy and rubric out of the source notes. The fixture above illustrates the format.
+Supported `kind` values are `email`, `brief`, `partner_brief`, `white_paper`, `deck`, `messaging`, `task`, and `crm_note`. Each case requires a unique ID, kind, request, organization, nonempty `reference`, and arrays for `must_cover` and `must_avoid`. Email cases also require a contact name and mailbox. Each source record accepts an optional `deal`, `source_id`, or vault `folder`, ISO date or timestamp fields `meeting_date`, `event_date`, and `modified_at`, and `visibility` or `audience`. Keep speaker names and the original timing on transcripts. Include only evidence the seller had at the time, and keep the final copy and rubric out of the source notes.
 
 ## Draft and review locally
 
-Create a private working directory on the encrypted volume, then set `gtm_eval_directory` to its path. From the repository root, run the normal local model configuration or pass the exact tested `harness.json` as `--config`.
+Create a private working directory on the encrypted volume, then set `gtm_eval_directory` to its path. Run from the repository root. The evaluator uses the workspace defaults unless you pass a config. To reproduce an installation's settings, add `--config` with a copy of its exact `harness.json`. To run without an Ollama server, add `--writer recorded`.
 
 ```sh
 python3 -m golden_eval generate "$gtm_eval_directory/cohort.json" \
@@ -57,9 +59,9 @@ python3 -m golden_eval packet "$gtm_eval_directory/cohort.json" \
   --run "$gtm_eval_directory/run.json" --out "$gtm_eval_directory/reviewer.json"
 ```
 
-Each case starts in a fresh workspace and uses the same queue, verifier, and export path as the laptop app. Network access from the evaluator process permits only the loopback Ollama connection. The checksums bind the cohort, each first draft, and the recorded application and model configuration. The review packet shuffles case IDs and includes the evidence, task, and first copy. The reference and author rubric stay in the cohort. Check any configured model against the recorded inventory and generation traces.
+Each case starts in a fresh workspace and uses the same queue, verifier, and export path as the laptop app. The automatic writer can connect only to loopback Ollama. The checksums bind the cohort, each first draft, and the recorded application and model configuration. The evaluator passes only the request, account metadata, and source evidence to drafting. The packet shuffles the cases and pairs opaque IDs with the task, evidence, first copy, and any structured output preview. Give editors the packet on its own. Keep the cohort unchanged for `packet` and `score`, since both check its fingerprint against the run.
 
-Have the seller make the smallest changes needed to approve each draft. Record one result per case ID from the review packet. `context_complete` records whether they needed to restore context that was already in the vault. A rejected draft still needs a context assessment. The `reviewer_role` value `customer` means the actual seller edited or rejected the drafts. Use `development` for proxy reviews. Use the `run_id` and `cohort_sha256` from `run.json` to label each receipt.
+Have the seller make the smallest changes needed to approve each draft. Record one result per opaque case ID, including failed requests. Set `context_complete` to `true` if the initial draft included the source information needed for use. Use `reject` when the draft is absent or needs replacement, and include `context_complete` on that row too. The `reviewer_role` value `customer` means the actual seller edited or rejected the drafts. Use `development` for proxy reviews. Use the `run_id` and `cohort_sha256` from `run.json` to label each receipt.
 
 ```json
 {

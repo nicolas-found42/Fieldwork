@@ -1,6 +1,8 @@
 # Fieldwork browser review
 
-The installed personal workspace kept its nine saved account setups across a clean restart. Its Settings screen shows the encrypted workspace, the selected Gemma revision, the embedding model, and email approval preferences. The development workspaces used fictional records for drafting, editing, import, and delivery checks. All captures were taken in the Codex in-app browser.
+These historical captures show the hosted demo and the installed laptop workspace during development. The installed personal workspace kept its nine saved account setups across a clean restart. Its **Settings** screen shows the encrypted workspace, the selected Gemma revision, the embedding model, and email approval preferences. The development workspaces used fictional records for drafting, editing, import, and simulated delivery checks. All captures were taken in the Codex in-app browser.
+
+[Start using Fieldwork](../quick-starts.md) · [Learn the review queue](../learn.md#review-queue) · [Check measured draft quality](offline-acceptance.md)
 
 ![Installed model revisions and email preferences](23-installed-local-models.jpg)
 

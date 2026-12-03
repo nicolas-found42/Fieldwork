@@ -1,5 +1,9 @@
 # Offline drafting acceptance
 
+This report preserves measured development runs against frozen fictional sources. See [Review a draft after reconnecting](../guides.md#review-a-draft-after-reconnecting) for the app workflow and [Private golden evaluation](../golden-evaluation.md) to replay a cohort.
+
+The checkout advanced after the last signed-build measurement below. Commit `4698359` updates style checks for email copy and fallback to preserve a verified sentence when an inclusion or exclusion introduces a two-item list. Focused regression tests cover sentence adoption, genuine Oxford-comma issues, and unsupported commitments. The change remains unqualified in live drafting, signed-package replay, and independent editorial review. [Source change](https://github.com/nicolas-found42/gtm-agent/commit/4698359cf36188ec7d872f7d23fb2271b422f626) · [Regression tests](../../tests/test_followup_venue_grounding.py)
+
 ## Final signed build qualification
 
 The last Fieldwork 0.1.0 build tested across both cohorts had packaged runtime `bd6958707706cf975b9e6d22d09ce27a02696fea7fff9433033586910ef2473f`. The signed staging build matched the installed app at verification, and both passed strict signature checks. All 50 shipped source files matched the checkout. The build completed both exposed replays offline with all 21 expected exports. [Package and evaluation receipts](offline-evaluation.zip)

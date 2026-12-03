@@ -1,15 +1,17 @@
 # Connect account sources
 
+These steps apply to the [laptop workspace](learn.md#workspace). To try the workflow with fictional records, use the [browser demo](quick-starts.md#browser-demo).
+
 Open **Connections** in the laptop workspace. Select a provider and save its configuration. Saved providers without a credential stay ready for setup. Add credentials when you have access to the provider. Fieldwork stores connector credentials in macOS Keychain, scoped to this workspace. An account replacement gives new data a new identity and temporarily hides the previous account’s cached records.
 
-Keep approved writes disabled unless you want to publish to that provider. The review queue controls every approved delivery. Choose the read-only provider permissions when possible. Network sync runs when the laptop is online and enabled. The vault, drafting, review, and local folders remain available offline.
+To import sources only, leave **Create approved items in …** unchecked and grant read access at the provider. Network sync runs when the laptop is online and enabled. You can work from your [vault](learn.md#vault) and sync local folders offline. Use the [review queue](learn.md#review-queue) to check drafts before [delivery](learn.md#delivery).
 
 ## Google accounts
 
 1. In Google Cloud, enable the Gmail, Calendar, and Drive APIs you want to use. Configure the OAuth consent screen. For a project in testing, add the account as a test user.
 2. Create an OAuth client of type **Desktop app**. In each Google source in Fieldwork, enter that client’s ID and secret, then save.
 3. Select **Authorize** and finish Google consent. Each Google source has an independent grant, so a calendar-only account can stay read-only.
-4. For Gmail drafts or Drive exports, enable approved writes before authorizing. Gmail uses Google’s compose scope for drafts. Google bundles draft creation and sending in this scope. Fieldwork’s **Send approved email** setting is off by default and its sending call also requires a Gmail send grant. To narrow scopes after changing write preferences, disconnect and authorize again.
+4. For Gmail drafts or Drive exports, enable **Create approved items in Gmail** or **Create approved items in Google Drive** before authorizing. Fieldwork requests Gmail’s compose scope for drafts. Google bundles draft creation and sending in this scope. Fieldwork creates drafts by default. To send on approval, enable **Grant permission to send approved email** in the Gmail connection, authorize the send grant, and turn on **Send email on approval** in **Settings**. To narrow scopes after changing write preferences, disconnect and authorize again.
 
 [Google desktop OAuth, loopback and PKCE](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) · [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
 
@@ -23,7 +25,7 @@ Keep approved writes disabled unless you want to publish to that provider. The r
 | Slack | Install a Slack app with the read and history scopes of the conversation types you want to sync. Use a user token for public or private channel thread replies. | Enter channel IDs to limit sync. Leaving the field blank discovers conversations visible to the token. |
 | Meeting transcripts | Copy a Fireflies API token from its integrations settings. Its plan and account sharing determine which meeting transcripts it can read. | For exported transcript files such as VTT and SRT, add their directory in **Local folders**. |
 | Taming the Dragon | Create a token under **Account > Connections**. Choose read only for sync or read and write for approved task delivery. | Set a destination category, a custom HTTPS MCP endpoint, or a Dragon export file for older records. |
-| Local folders | Choose absolute directory paths. Include plans, exported transcripts, and other local business records. | Watched files remain in place and sync offline. PDFs retain page numbers. Poppler reads text and Tesseract performs English OCR locally. Files over 32 MB and extraction failures appear in the source status. The active workspace directory is excluded. |
+| Local folders | Choose absolute directory paths. Include plans, exported transcripts, and other local business records. | Watched files remain in place and sync offline. PDFs retain page numbers. Poppler reads text and Tesseract performs English OCR locally. Files over 32 MiB and extraction failures appear in the source status. The active workspace directory is excluded. |
 
 [HubSpot private apps](https://developers.hubspot.com/docs/apps/legacy-apps/private-apps/overview) · [Notion authorization and sharing](https://developers.notion.com/docs/authorization) · [Asana personal access tokens](https://developers.asana.com/docs/personal-access-token) · [Slack history](https://docs.slack.dev/reference/methods/conversations.history/) · [Slack thread access](https://docs.slack.dev/reference/methods/conversations.replies/) · [Fireflies API authentication](https://docs.fireflies.ai/fundamentals/authorization) · [Taming the Dragon](https://taming-the-dragon.web.app/)
 
@@ -42,7 +44,7 @@ When a supported provider has another page available, **Connections** shows its 
 ## Download older Dragon records
 
 1. In your signed-in Dragon workspace, open **Account > Data** and select **Export** beside **Download tasks and projects**. Save the JSON file.
-2. In Fieldwork, open the saved Taming the Dragon connection. Enter the absolute path under **Dragon export file** and confirm that you exported it from the same Dragon workspace. The export contains task and project IDs and omits the workspace identity. Your confirmation binds it to this connection. Fieldwork accepts files up to 32 MB.
+2. In Fieldwork, open the saved Taming the Dragon connection. Enter the absolute path under **Dragon export file** and confirm that you exported it from the same Dragon workspace. The export contains task and project IDs and omits the workspace identity. Your confirmation binds it to this connection. Fieldwork accepts files up to 32 MiB.
 3. Save setup. Fieldwork loads tasks and projects locally, including while offline. Reconfirm the file when you replace its contents or change the Dragon connection.
 
 Fieldwork keeps a single vault record per Dragon task or project in the connection. Current MCP reads supersede overlapping historical records. An explicit record-level deletion from Dragon takes precedence over an older export. Omission from a snapshot or bounded list leaves an existing vault record in place. On reconnect, Fieldwork checks newly imported IDs in batches through the scoped connection. Checks that confirm a record is absent remove its cached copy. Clear the file path to stop using that export for future imports.

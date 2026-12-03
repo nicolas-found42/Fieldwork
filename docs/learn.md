@@ -1,0 +1,39 @@
+# Learn Fieldwork
+
+A customer asks for a recap after your laptop loses its connection. You still need the latest account facts, the wording you agreed on, and a place to check the draft before sending it. Fieldwork brings that work together. You can prepare and review drafts with local evidence, then decide what leaves the device when you reconnect.
+
+## Workspace
+
+Your workspace is the collection of records and settings that Fieldwork uses. The [browser demo](quick-starts.md#browser-demo) and your [laptop workspace](quick-starts.md#laptop) have separate data. The demo starts with fictional accounts. The laptop opens your selected workspace and can work with sources you have saved or synced. Administrators can enroll a separate [managed workspace](managed-pilot.md).
+
+For example, use the demo to practice reviewing a draft while keeping your laptop workspace for customer work. See where each mode stores data before choosing how to launch it. [Workspace launch and storage](reference.md#app)
+
+## Vault
+
+When you need to confirm what a buyer said, open **Vault**. The vault holds your source records and the notes you save during work. On the laptop it is a folder of linked Markdown notes that you can also open in a Markdown editor such as Obsidian. Imported notes retain their source IDs, which identify the original record.
+
+For example, search for the name of an evaluation to find a meeting transcript and the email that updated its date. The locally available notes remain searchable during a connection loss. [Add records to the vault](guides.md#connect-your-sources)
+
+## Session
+
+When you are working on one account, a session keeps its requests, answers, and notes together. Select the account in **Flight desk** and choose **Start session**. A session can include several requests. You can continue using the notebook while Fieldwork works on earlier requests.
+
+For example, record a decision with [**Save as note**](reference.md#session-note), then use **Run request** to ask what the team committed to or request a customer follow-up. The account’s [vault](#vault) supplies the available evidence. [Work on an account offline](guides.md#work-on-an-account-offline)
+
+## Draft
+
+When you request an email, brief, deck, or another deliverable, Fieldwork creates a draft for review. A draft is editable copy with source citations and an output type. It may have a download format and a delivery destination. A single request can produce more than one draft.
+
+For example, ask for a [partner brief](reference.md#output-partner-brief) and a [list of confirmed follow-ups](reference.md#output-task) in the same [session](#session). Each output gets its own draft. See the supported formats and destinations. [Downloads](reference.md#downloads) · [Destinations](reference.md#destinations)
+
+## Review queue
+
+The **Review queue** gives you a place to check drafts before approval. **Ready** means a draft is available for you to review. Open a numbered citation to check the source. Compare the draft’s names, dates, scope, and commitments with the evidence. You can edit the copy, request a revision, or reject it.
+
+For example, if a draft says someone agreed to a date, check the conversation before approving. **Rate the first draft** records your assessment of the context the app found and the claims it supported. Independent reviews also record omissions in ready drafts. [Review a draft after reconnecting](guides.md#review-a-draft-after-reconnecting) · [Offline acceptance evidence](workspace-review/offline-acceptance.md)
+
+## Delivery
+
+Once you approve a draft, Fieldwork records the decision and prepares the selected delivery. **Activity** shows its status and the provider receipt when one is available. Delivery through a real provider depends on its connection and permissions. The browser demo records approvals and simulated delivery locally.
+
+For example, approving a follow-up uses [Gmail drafts](reference.md#output-email) by default. Check **Activity** to see when [Gmail](reference.md#connector-gmail) reports that the draft was created. [Review and resume delivery](guides.md#review-a-draft-after-reconnecting) · [Delivery destinations](reference.md#destinations)

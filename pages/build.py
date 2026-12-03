@@ -174,6 +174,7 @@ def main():
     html = html.replace("Local workspace</span>", "Browser demo</span>").replace(
         "Opening your local workspace…", "Loading the sample workspace for offline use…"
     )
+    html = html.replace("</nav>", '<a href="./docs/">Docs</a></nav>', 1)
     (OUT / "index.html").write_text(html)
     for name in ("browser-client.js", "desk-worker.js"):
         shutil.copyfile(ROOT / "pages" / name, OUT / name)

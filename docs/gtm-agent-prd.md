@@ -86,7 +86,7 @@ My stack comes first: Gmail, Google Calendar, Google Drive (Docs, Sheets, and Sl
 
 ### Vault layout
 
-```
+```text
 vault/
   people/      one note per person, across every source
   orgs/        customers, partners, prospects

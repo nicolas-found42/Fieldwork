@@ -2,6 +2,8 @@
 
 The PRD asks how many words the seller changes before approving an email and whether at least 80% of follow-ups need only light edits. This evaluation uses independent editors on fictional accounts as a proxy for that seller. An actual field readout requires the seller's approvals and revisions. [Product requirements](gtm-agent-prd.md)
 
+This page preserves the original follow-up protocol and its historical results. See the [offline acceptance report](workspace-review/offline-acceptance.md) for the latest measured package and the status of subsequent source changes.
+
 ## Protocol fixed before held-out generation
 
 Ten development cases cover different customers, owners, decisions, deadlines, confidentiality constraints and next steps. A separate author created 15 held-out cases with 44 source records without seeing the writer, development cases or generated drafts. The original held-out file has SHA-256 `1d9ed8d4307f5e0c8400ee86d50187564a6665c52f4ec746f6e4dc03befc41d7`. The author supplied an editorial reference and factual rubric for every case. Only the request, recipient and simulated source records enter the product. Hold the final cohort back until the product settings and source snapshot are frozen. Keep every failed case in the results.
@@ -10,7 +12,7 @@ Use normal Desk actions to stage and sync each account, disconnect, submit the s
 
 Two independent editors see shuffled, opaque draft identifiers, the request, sources and the actual message. Each edits the smallest amount they would require to send the email and flags any material unsupported statement or important omission. Equivalent wording can stand. Each submits the full edited message or rejects it. Editors receive no model identity, target percentage, reference or author rubric. Separately audit coverage and unsupported claims against the author rubric.
 
-Count the minimum word insertions, deletions and substitutions between the delivered draft and the editor's copy. Divide by the original draft's word count. Ignore capitalization and punctuation in this word measure. A number or changed owner can carry material risk regardless of edit distance. For each editor independently, require pooled and mean per-email edit rates strictly below 20%, at least 80% of all requests individually below 20%, and a reviewable email for every request. Treat unresolved material unsupported claims as failures even if a reviewer leaves the text untouched. Report rejected and blocked requests. Report the standalone-reference word distance and the earlier raw SequenceMatcher comparison separately. A seller can approve two differently worded emails.
+Count the minimum word insertions, deletions and substitutions between the delivered draft and the editor's copy. Divide by the original draft's word count. The scorer folds case and excludes punctuation outside words. A number or changed owner can carry material risk regardless of edit distance. For each editor independently, require pooled and mean per-email edit rates strictly below 20%, at least 80% of all requests individually below 20%, and a reviewable email for every request. Treat unresolved material unsupported claims as failures even if a reviewer leaves the text untouched. Report rejected and blocked requests. Report the standalone-reference word distance and the earlier raw SequenceMatcher comparison separately. A seller can approve two differently worded emails.
 
 The post-edit design follows targeted editing in Snover et al. Our word distance uses the original candidate length and excludes phrase moves. Liu et al. and Xu et al. describe limitations of single-reference metrics for open-ended text, while Maynez et al. assess factual faithfulness separately. [Snover et al.](https://aclanthology.org/2006.amta-papers.25/) · [Liu et al.](https://aclanthology.org/D16-1230/) · [Xu et al.](https://aclanthology.org/2020.acl-main.455/) · [Maynez et al.](https://aclanthology.org/2020.acl-main.173/)
 
@@ -32,7 +34,7 @@ In a development comparison, a locally installed Gemma 4 26B drafted the receivi
 
 ## Run an independent review
 
-Run from the root of the checkout with Python 3.11 or later. Use new artifact names for a new candidate. The generator imports each fictional account into a fresh Desk, switches the simulated connection off, and disallows external sockets. For an installed model it permits only Ollama on loopback. The run records the source fingerprint, model digests, initial copy and trace.
+Run from the root of the checkout with Python 3.11 or later. Use new artifact names for a new candidate. The generator imports each fictional account into a fresh Desk, switches the simulated connection off, and disallows external sockets. For an installed model it permits only Ollama on loopback. The run records the source fingerprint, model digests, initial copy and trace. [Command reference](reference.md#followup-eval)
 
 ```sh
 cases=fixtures/followup-quality/development.json
@@ -52,7 +54,7 @@ To benchmark the no-server writer, use `--writer recorded` and omit the model an
 
 ## First held-out candidate
 
-The frozen laptop setting uses Gemma 4 26B with evidence-point drafting and independently checked sentence repairs. It was selected on development data. A larger Gemma 4 31B returned one verified model email and one extractive fallback on two development accounts. A separate plain-prose writer with two illustrative emails returned no verified emails on those same two accounts. The preceding 26B point-based writer returned emails on all ten development accounts, but one blinded editor still made 610 edits to 567 words (107.6%). The held-out trial tests whether the localized repair improves the customer-facing result. The Pages deployment exercises the model-free path.
+The frozen laptop setting for this trial used Gemma 4 26B with evidence-point drafting and independently checked sentence repairs. It was selected on development data. A larger Gemma 4 31B returned one verified model email and one extractive fallback on two development accounts. A separate plain-prose writer with two illustrative emails returned no verified emails on those same two accounts. The preceding 26B point-based writer returned emails on all ten development accounts, but one blinded editor still made 610 edits to 567 words (107.6%). The held-out trial tested whether the localized repair improved the customer-facing result. The Pages deployment exercised the model-free path.
 
 On the receiving-pilot development case, the revised download explicitly conditions selecting the start date on confirming the two shift leads. The scoped stores, pilot duration and sample-log deadline remained in the email. The screenshot uses the exact exported text from the evaluated workspace. [Before and after the repair](followup-evidence/verified-omission-repair.jpg)
 
