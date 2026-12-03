@@ -20,6 +20,7 @@ INLINE_CODE = re.compile(r"`([^`]+)`")
 BOLD = re.compile(r"\*\*([^*]+)\*\*")
 HEADING = re.compile(r"^(#{1,6})\s+(\S.*)")
 UNORDERED = re.compile(r"^\s*[-*+]\s+")
+ORDERED = re.compile(r"^\s*\d{1,9}[.)]\s+")
 WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 WORD_INLINE = re.compile(r"\*\*([^*]+)\*\*|`([^`]+)`")
 CUSTOM_PROPERTIES = "docProps/custom.xml"
@@ -63,11 +64,29 @@ def _relationships(*entries):
 
 
 def _markdown_paragraphs(markdown):
+    parts = []
+    separator = ""
     for line in markdown.splitlines():
         heading = HEADING.match(line)
         level, value = (len(heading[1]), heading[2]) if heading else (0, line)
         marker = UNORDERED.match(value) if not level else None
-        yield level, bool(marker), value[marker.end() :] if marker else value
+        if level or marker or ORDERED.match(value) or not value.strip():
+            if parts:
+                yield 0, False, "".join(parts)
+                parts.clear()
+            yield (
+                level,
+                bool(marker),
+                value[marker.end() :] if marker else value.strip(),
+            )
+            separator = ""
+            continue
+        hard_break = value.endswith(("  ", "\\"))
+        value = value.removesuffix("\\")
+        parts.extend((separator, value.strip()))
+        separator = "\n" if hard_break else " "
+    if parts:
+        yield 0, False, "".join(parts)
 
 
 def _document_lines(markdown):
@@ -145,7 +164,8 @@ def render_document(markdown, *, source_ids=()):
             if bullet
             else ""
         )
-        paragraphs.append(f"<w:p><w:pPr>{style}</w:pPr>{_word_runs(value)}</w:p>")
+        runs = "<w:r><w:br/></w:r>".join(_word_runs(line) for line in value.split("\n"))
+        paragraphs.append(f"<w:p><w:pPr>{style}</w:pPr>{runs}</w:p>")
     parts = {
         "_rels/.rels": _relationships(("officeDocument", "word/document.xml")),
         "word/_rels/document.xml.rels": _relationships(
@@ -209,7 +229,8 @@ def render_pdf(markdown, *, source_ids=()):
     lines = [
         (level, segment)
         for level, line in _document_lines(markdown)
-        for segment in wrap(line, 52 if level == 1 else 66 if level else 80) or [""]
+        for physical in line.split("\n")
+        for segment in wrap(physical, 52 if level == 1 else 66 if level else 80) or [""]
     ]
     pages = [lines[i : i + 44] for i in range(0, len(lines), 44)] or [[]]
     kids = " ".join(f"{5 + 2 * i} 0 R" for i in range(len(pages)))

@@ -5,7 +5,9 @@ import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from math import isfinite
+from threading import Lock
 from time import monotonic
 
 
@@ -25,6 +27,8 @@ class StageCheckpoint:
         self.reused_seconds = 0
         self.records = {}
         self.reused = set()
+        self.lock = Lock()
+        self.parallel_reused = None
         if self.path.exists():
             try:
                 state = json.loads(self.path.read_text(encoding="utf-8"))
@@ -46,29 +50,48 @@ class StageCheckpoint:
 
     def call(self, generate, payload, timeout, expected_digest, *, observation=None):
         identity = fingerprint([payload, expected_digest])
-        if record := self.records.get(identity):
-            if observation is not None:
-                observation.update(
-                    cached=True,
-                    seconds=record["seconds"],
-                    revision=record.get("revision"),
-                )
-            if identity in self.previous_calls and identity not in self.reused:
-                self.reused_seconds += record["seconds"]
-                self.reused.add(identity)
-            return record["response"]
-        available = min(timeout, self.deadline - monotonic() - self.reused_seconds)
+        with self.lock:
+            if record := self.records.get(identity):
+                if observation is not None:
+                    observation.update(
+                        cached=True,
+                        seconds=record["seconds"],
+                        revision=record.get("revision"),
+                    )
+                if identity in self.previous_calls and identity not in self.reused:
+                    if self.parallel_reused is None:
+                        self.reused_seconds += record["seconds"]
+                    else:
+                        self.parallel_reused = max(
+                            self.parallel_reused, record["seconds"]
+                        )
+                    self.reused.add(identity)
+                return record["response"]
+            available = min(timeout, self.deadline - monotonic() - self.reused_seconds)
         if available <= 0:
             raise TimeoutError("Local inference exceeded its saved job budget.")
         began = monotonic()
         result = generate(payload, timeout=available, expected_digest=expected_digest)
-        self.records[identity] = {"response": result, "seconds": monotonic() - began}
+        record = {"response": result, "seconds": monotonic() - began}
         if observation is not None:
-            observation["seconds"] = self.records[identity]["seconds"]
+            observation["seconds"] = record["seconds"]
             if observation.get("revision"):
-                self.records[identity]["revision"] = observation["revision"]
-        self.save()
+                record["revision"] = observation["revision"]
+        with self.lock:
+            self.records[identity] = record
+            self.save()
         return result
+
+    @contextmanager
+    def parallel_calls(self):
+        """Count cached calls once for time their current replay did not spend."""
+        began = monotonic()
+        self.parallel_reused = 0
+        try:
+            yield
+        finally:
+            self.reused_seconds += max(0, self.parallel_reused - (monotonic() - began))
+            self.parallel_reused = None
 
     def save(self):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

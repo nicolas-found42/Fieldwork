@@ -3,6 +3,18 @@
 import re
 
 PLANNED_KINDS = {"deck", "white_paper", "messaging", "crm_note"}
+THREE_SLIDES = re.compile(r"\b(?:three|3)[\s-]+slides?\b", re.IGNORECASE)
+PROBLEM_FIRST = re.compile(
+    r"\b(?:open|start|begin|lead)\s+with\b[^.!?]{0,70}\b"
+    r"(?:problem|pain point|current workflow|current challenge)\b|"
+    r"\b(?:problem|pain point|current challenge)[\s-]+first\b",
+    re.IGNORECASE,
+)
+NON_ACTIONABLE_CRITIC = re.compile(
+    r"^(?:the )?local (?:model|(?:section )?critic(?:s|ique)?)\b[^.]*"
+    r"\b(?:unavailable|invalid rubric|deadline|failed to respond|reserve time)\b",
+    re.IGNORECASE,
+)
 DECISION_BRIEF = re.compile(
     r"\bdecision (?:brief|memo|one.pager)\b|"
     r"\b(?:what (?:we|the team) (?:would )?need|what (?:is )?required|what (?:must|would) happen)"
@@ -108,6 +120,46 @@ def planned(kind, request):
     )
 
 
+def deck_headings(request, *, collect_evidence):
+    headings = ("Current workflow", "Proposed approach", "Next steps")
+    if THREE_SLIDES.search(request):
+        return headings
+    if collect_evidence:
+        headings = (*headings[:-1], "Evidence to collect", headings[-1])
+    if PROBLEM_FIRST.search(request):
+        return (headings[0], "Opportunity", *headings[1:])
+    return ("Opportunity", *headings)
+
+
+def revision_score(critics):
+    """Compare concrete rubric defects without editing to fix a model outage."""
+    failures = {
+        row.get("criterion", ""): sum(
+            not NON_ACTIONABLE_CRITIC.search(issue) for issue in row.get("issues", ())
+        )
+        for row in critics
+        if not row.get("passed")
+    }
+    return (
+        failures.get("Factual accuracy", 0) + failures.get("Audience fit", 0),
+        sum(failures.values()),
+    )
+
+
+def verified_revision(previous, current):
+    prior_criteria = {
+        row.get("criterion") for row in previous if revision_score([row])[1]
+    }
+    checked = {
+        row.get("criterion")
+        for row in current
+        if row.get("passed") or revision_score([row])[1]
+    }
+    return prior_criteria <= checked and revision_score(current) <= revision_score(
+        previous
+    )
+
+
 def roles(statement):
     return {name for name, pattern in ROLE_SIGNALS.items() if pattern.search(statement)}
 
@@ -155,6 +207,7 @@ def rank(heading, row):
     if heading in ("Current workflow", "Problem") and (
         EDITORIAL_LEAD.match(row["text"])
         or PROCEDURE_LEAD.match(row["text"])
+        or "evidence collection" in matches
         or "approach" in matches
         and not ({"workflow", "problem"} & matches)
     ):
@@ -165,6 +218,10 @@ def rank(heading, row):
         heading in ("Approach", "Proposed approach")
         and PRESENTER_CUE.match(row["text"])
         and not PROCEDURE_LEAD.match(row["text"])
+    ):
+        return 0
+    if heading == "Opportunity" and (
+        EDITORIAL_LEAD.match(row["text"]) or PRESENTER_CUE.match(row["text"])
     ):
         return 0
     if (
@@ -180,6 +237,15 @@ def rank(heading, row):
     ):
         return 0
     if heading == "Current workflow" and "problem" in matches:
+        return 12
+    if (
+        heading == "Next steps"
+        and {
+            "decision ask",
+            "decision gate",
+        }
+        & matches
+    ):
         return 12
     if heading == "Evaluation":
         if "comparison design" in matches:
@@ -267,6 +333,11 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
             identity: 0
             if heading == "Next steps"
             and "Evidence to collect" in headings
+            and "evidence collection" in row["roles"]
+            else max(10, rank(heading, row))
+            if kind == "deck"
+            and heading == "Proposed approach"
+            and "Evidence to collect" not in headings
             and "evidence collection" in row["roles"]
             else rank(heading, row)
             for identity, row in table.items()
@@ -405,6 +476,10 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
             result[heading]["statements"].sort(
                 key=lambda identity: "decision ask" not in table[identity]["roles"]
             )
+        if kind == "deck" and heading == "Current workflow":
+            result[heading]["statements"].sort(
+                key=lambda identity: "problem" not in table[identity]["roles"]
+            )
     if kind == "deck":
         for heading in headings:
             lead = result[heading]["statements"]
@@ -430,8 +505,15 @@ def allocations(kind, headings, statements, selected, requirements, proof_count)
                 if lead
                 else 0
             )
-            if not note and lead:
-                note = lead[0]
+            if not note:
+                extra = [
+                    identity
+                    for identity in lead[1:]
+                    if identity not in required[heading]
+                ]
+                note = max(extra, key=lambda identity: scores[identity], default=0)
+                if note:
+                    lead.remove(note)
             if note:
                 used.add(note)
             result[heading]["speaker_note"] = note

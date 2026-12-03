@@ -5,6 +5,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from datetime import date, datetime
 from functools import lru_cache
 
 from scenarios import CASES, ROOT, heading
@@ -221,6 +222,25 @@ ATTRIBUTION_RISK = re.compile(r"\b(?:i|we|me|my|our|you|your)\b", re.IGNORECASE)
 COMMITMENT = re.compile(
     r"^(?:i|we)(?:\s+(?:will|plan to)|['’]ll)\s+(.+?)[.!]?$", re.IGNORECASE
 )
+PERSONAL_COMMITMENT = re.compile(r"^I(?: will|['’]ll)\s+(.+?)[.!]?$", re.IGNORECASE)
+UNCONFIRMED_TASK = re.compile(
+    r"^(?:not|never|try|hope|consider|probably|maybe|be able to)\b|"
+    r"\b(?:if|unless|depending on|subject to|provided that|assuming|as long as)\b",
+    re.IGNORECASE,
+)
+TASK_DEADLINE = re.compile(
+    r"\s+(?:by|on)\s+((?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|"
+    r"Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)(?:,?\s+(?:January|February|March|April|May|"
+    r"June|July|August|September|October|November|December)\s+\d{1,2}(?:,?\s+\d{4})?)?"
+    r"|tomorrow|tonight|noon|end of day|\d{4}-\d{2}-\d{2})$",
+    re.IGNORECASE,
+)
+RETRACTED_COMMITMENT = re.compile(
+    r"\b(?:no longer (?:need(?:s)? to|plan(?:s)? to|will)|(?:do|does) not need to|"
+    r"don['’]t need to|doesn['’]t need to|won['’]t|will not|will no longer|"
+    r"no (?:longer any )?need (?:for .{1,42} )?to)\s+(?P<action>[^.;!?]+)",
+    re.IGNORECASE,
+)
 HYPE = re.compile(
     r"\b(?:game.chang(?:er|ing)|best.in.class|world.class|revolutionary|unparalleled)\b",
     re.IGNORECASE,
@@ -400,6 +420,91 @@ def evidence_from(pack):
     return extracted
 
 
+def confirmed_task(fact):
+    """Render a named speaker's own unconditional promise as an actionable row."""
+    match = PERSONAL_COMMITMENT.fullmatch(fact.text)
+    if not fact.owner or not match:
+        return None
+    action = match[1]
+    if UNCONFIRMED_TASK.search(action) or "|" in action:
+        return None
+    due = TASK_DEADLINE.search(action)
+    if due:
+        action = action[: due.start()]
+    title = (
+        f"{fact.owner} said: “{fact.text}”"
+        if ATTRIBUTION_RISK.search(action)
+        else action[0].upper() + action[1:]
+    )
+    row = f"Task: {title} | Owner: {fact.owner}"
+    return f"{row} | Due: {due[1]}" if due else row
+
+
+def task_evidence(pack):
+    """Skip an older, explicitly retracted task while keeping unrelated actors' work."""
+    primary = [
+        row for row in pack if row.get("authority") not in ("generated", "derived")
+    ]
+    facts = evidence_from(primary)
+    times = {
+        row["id"]: row.get("modified_at") or row.get("meeting_date") or ""
+        for row in primary
+    }
+    cancellations = []
+    for index, fact in enumerate(facts):
+        if match := RETRACTED_COMMITMENT.search(fact.text):
+            cancellations.append((index, fact, match))
+    allowed = []
+    for index, fact in enumerate(facts):
+        commitment = PERSONAL_COMMITMENT.fullmatch(fact.text)
+        if commitment and any(
+            _retracts_task(index, fact, commitment[1], later_index, other, match, times)
+            for later_index, other, match in cancellations
+        ):
+            continue
+        allowed.append(fact)
+    return allowed
+
+
+def _retracts_task(index, fact, action, later_index, other, match, times):
+    if fact.source_id == other.source_id:
+        if later_index <= index:
+            return False
+    elif not _later_record(times[other.source_id], times[fact.source_id]):
+        return False
+    actor = fact.owner.casefold()
+    if not actor:
+        return False
+    preceding = other.text[: match.start("action")].casefold()
+    named = re.search(rf"\b{re.escape(actor)}\b", preceding)
+    own = other.owner.casefold() == actor and re.match(
+        r"^I\b", preceding, re.IGNORECASE
+    )
+    if not (named or own):
+        return False
+    base = TASK_DEADLINE.sub("", action).casefold().strip()
+    return bool(
+        re.match(
+            re.escape(base) + r"(?:$|\s+(?:by|on|this time|anymore|for this round)\b)",
+            match["action"].strip().casefold(),
+        )
+    )
+
+
+def _later_record(new, old):
+    if not new or not old:
+        return False
+    try:
+        if len(new) == 10 or len(old) == 10:
+            return date.fromisoformat(new[:10]) > date.fromisoformat(old[:10])
+        later, earlier = (datetime.fromisoformat(value) for value in (new, old))
+        if later.tzinfo is None or earlier.tzinfo is None:
+            return False
+        return later > earlier
+    except (TypeError, ValueError):
+        return False
+
+
 def evidence_forms(fact, kind):
     """Constrain rephrasing to transformations that preserve the factual text and actor."""
     forms = [fact.claim()]
@@ -440,13 +545,13 @@ def evidence_forms(fact, kind):
             and not ATTRIBUTION_RISK.search(fact.text)
         ):
             forms.append(fact.text)
-    if (
-        kind == "task"
-        and fact.owner
-        and fact.text.casefold().startswith("i will ")
-        and (commitment := COMMITMENT.match(fact.text))
-    ):
-        forms.append(f"Task: {commitment[1]} | Owner: {fact.owner}")
+    if kind == "task" and (task := confirmed_task(fact)):
+        # Retain verification of previously saved task rows in their original wording.
+        if fact.text.casefold().startswith("i will "):
+            forms.append(
+                f"Task: {PERSONAL_COMMITMENT.fullmatch(fact.text)[1]} | Owner: {fact.owner}"
+            )
+        forms.append(task)
     if kind == "crm_note" and fact.owner and fact.owner_role:
         forms.append(f"{fact.owner} ({fact.owner_role}) reported: “{fact.text}”")
     return forms
@@ -776,7 +881,7 @@ def verify_lines(
 ):
     facts = {}
     if meeting is None:
-        for fact in evidence_from(pack):
+        for fact in task_evidence(pack) if kind == "task" else evidence_from(pack):
             for form in supported_forms(fact, kind, contact, sender=sender):
                 facts.setdefault(normalize_claim(form), set()).add(fact.source_id)
     else:

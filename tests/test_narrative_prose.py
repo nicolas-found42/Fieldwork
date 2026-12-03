@@ -12,6 +12,7 @@ from narrative_prose import (
     attested,
     attested_lines,
     compose,
+    coverage_aliases,
     verify_existing,
 )
 
@@ -53,7 +54,7 @@ REVISION = (
 
 
 class NarrativeProseTest(unittest.TestCase):
-    def run_model(self, writer, audit=None, **overrides):
+    def run_model(self, writer, audit=None, layout=None, order=(), **overrides):
         calls = []
 
         def call(role, instruction, content, timeout, tokens, schema):
@@ -71,12 +72,20 @@ class NarrativeProseTest(unittest.TestCase):
                     for row in content["rows"]
                 ]
             else:
+                proposed = {row["id"]: row for row in content["rows"]}
                 rows = [
                     {
-                        "id": row["id"],
-                        "sentence": writer.get(row["id"], row["sentence"]),
+                        "id": identity,
+                        "sentence": writer.get(
+                            identity, proposed[identity]["sentence"]
+                        ),
+                        **(
+                            {"join_previous": layout.get(identity, False)}
+                            if layout is not None
+                            else {}
+                        ),
                     }
-                    for row in content["rows"]
+                    for identity in order or proposed
                 ]
             return json.dumps({"rows": rows})
 
@@ -107,7 +116,13 @@ class NarrativeProseTest(unittest.TestCase):
         self.assertEqual([call[0] for call in calls], ["writer", "verifier"])
         self.assertEqual([row["id"] for row in calls[1][2]["rows"]], [1, 3])
         self.assertNotIn("critic_findings", calls[1][2])
-        self.assertNotIn(PROTECTED["text"], json.dumps(calls[0][2]))
+        self.assertTrue(
+            next(
+                row
+                for row in calls[0][2]["rows"]
+                if row["sentence"] == PROTECTED["text"]
+            )["protected"]
+        )
         self.assertIn(f"{REVISION} [[yard-note]]", body)
         self.assertIn(f"{PROTECTED['text']} [[yard-note]]", body)
         self.assertIn("three facilities on Friday.", body)
@@ -122,6 +137,76 @@ class NarrativeProseTest(unittest.TestCase):
         self.assertEqual(
             attested(receipt, body, EVIDENCE, "internal", MODEL),
             ("yard-note", "yard-plan"),
+        )
+
+    def test_layout_only_groups_prose_and_keeps_each_source_line(self):
+        body, receipt, calls = self.run_model({}, layout={1: True}, order=(2, 1, 3, 4))
+        self.assertEqual([call[0] for call in calls], ["writer"])
+        self.assertIn("[[yard-plan]]\nThe warehouse team", body)
+        self.assertTrue(receipt["layout"])
+        self.assertFalse(coverage_aliases(receipt, body, EVIDENCE, "internal", MODEL))
+        self.assertTrue(attested(receipt, body, EVIDENCE, "internal", MODEL))
+        self.assertIsNone(
+            attested(
+                receipt, body.replace("warehouse", "depot"), EVIDENCE, "internal", MODEL
+            )
+        )
+
+    def test_protected_rewrite_keeps_named_actor_and_exact_bound_coverage_alias(self):
+        evidence = [
+            {
+                "id": "tide-note",
+                "source": "Meeting transcripts",
+                "folder": "meetings",
+                "body": (
+                    "Tess Bell: I own the boat schedule check. "
+                    "I will send the manifest on Monday. "
+                    "We might open the east pier if tides permit."
+                ),
+            }
+        ]
+        source = "Tess Bell reported: “I own the boat schedule check.”"
+        seed = (
+            "# Internal brief\n\n## Context\n\n"
+            f"{source} [[tide-note]]\n\n"
+            "Tess Bell said they would send the manifest on Monday. [[tide-note]]\n\n"
+            "## Discussion\n\nTess Bell reported: “We might open the east pier if tides permit.” [[tide-note]]"
+        )
+        body, receipt, calls = self.run_model(
+            {
+                1: "Tess Bell owns the boat schedule check.",
+                2: "Tess Bell will send the manifest on Monday.",
+                3: "Tess Bell will open the east pier on Monday.",
+            },
+            layout={2: True},
+            current=seed,
+            evidence=evidence,
+            protected=[
+                {"text": source, "source_id": "tide-note", "heading": "Context"}
+            ],
+        )
+        self.assertIn(
+            "owns the boat schedule check. [[tide-note]]\nTess Bell will", body
+        )
+        self.assertIn("might open the east pier if tides permit", body)
+        self.assertEqual([row["id"] for row in calls[1][2]["rows"]], [1, 2])
+        self.assertEqual(
+            coverage_aliases(receipt, body, evidence, "internal", MODEL),
+            (("Context", source, "tide-note"),),
+        )
+        self.assertFalse(coverage_aliases(receipt, body, evidence, "customer", MODEL))
+        self.assertFalse(
+            coverage_aliases(
+                receipt,
+                body.replace("owns", "runs"),
+                evidence,
+                "internal",
+                MODEL,
+            )
+        )
+        self.assertEqual(
+            tuple(attested_lines(receipt, body, evidence, "internal", MODEL).values()),
+            ("tide-note", "tide-note"),
         )
 
     def test_receipt_rejects_edited_or_changed_body_pack_audience_model_or_verdict(

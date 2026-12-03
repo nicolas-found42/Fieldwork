@@ -13,6 +13,7 @@ from unittest.mock import patch
 from desk import Desk
 from evaluation import email_edit_count
 from followup_edit import edit_sources, grounded_sentences
+from harness import Harness, score
 from vault import frontmatter
 
 
@@ -397,6 +398,84 @@ class Workflows(unittest.TestCase):
         self.assertTrue(filename.endswith(".pptx"))
         self.assertTrue(body.startswith(b"PK"))
         self.assertFalse(self.desk.state()["outbox"])
+
+    def test_section_editor_checkpoint_survives_restart_without_reediting_good_slides(
+        self,
+    ):
+        self.desk = Desk(self.root, writer_mode="auto")
+        queued = self.request(
+            "Create a sales deck for the dock workflow. Show what goes wrong."
+        )["jobs"][0]
+        heading = "Current workflow"
+        revised = []
+
+        def local_draft(harness, account, kind, data, limits, role, **options):
+            if "selected_sections" not in data:
+                return options["seed"]
+            self.assertEqual(role, "editor")
+            self.assertEqual(data["selected_sections"], [heading])
+            used = [data["body"], *data["completed_section_copy"]]
+            for statement in harness.statement_options(account, kind, data):
+                line = f"{statement['text']} [[{statement['source_id']}]]"
+                if all(line not in body for body in used):
+                    revised.append(line)
+                    draft = data["body"].replace(
+                        "Speaker notes:", f"- {line}\n\nSpeaker notes:", 1
+                    )
+                    return f"## {heading}\n\n{draft}"
+            self.fail("The release fixture has no unused grounded evidence.")
+
+        def critique(_harness, _account, _kind, data, *, section=None):
+            if section != heading:
+                return []
+            return [
+                score(
+                    "Structure and request coverage",
+                    []
+                    if revised and revised[-1] in data["body"]
+                    else ["Explain the observed problem."],
+                    heading,
+                )
+            ]
+
+        with (
+            patch.object(
+                Harness, "local_model", autospec=True, side_effect=local_draft
+            ),
+            patch.object(Harness, "critique", autospec=True, side_effect=critique),
+        ):
+            for _ in range(30):
+                self.desk.tick()
+                job = next(
+                    row
+                    for row in self.desk.state()["jobs"]
+                    if row["id"] == queued["id"]
+                )
+                if any(
+                    part.get("previous_revision")
+                    for part in job.get("section_work", [])
+                ):
+                    break
+            else:
+                self.fail(
+                    "The substantive editor candidate did not reach a durable checkpoint."
+                )
+            self.assertEqual(len(revised), 1)
+            before = job["section_work"][0]
+            self.assertEqual(before["stage"], "ready")
+            self.desk = Desk(self.root, writer_mode="auto")
+            reopened = next(
+                row for row in self.desk.state()["jobs"] if row["id"] == queued["id"]
+            )
+            self.assertEqual(reopened["section_work"], job["section_work"])
+            finished = next(row for row in self.drain() if row["id"] == queued["id"])
+        self.assertEqual(finished["stage"], "ready")
+        self.assertEqual(len(revised), 1)
+        self.assertEqual(finished["section_work"][0], before)
+        self.assertIn(revised[0], finished["body"])
+        self.assertFalse(
+            any("previous_revision" in part for part in finished["section_work"])
+        )
 
     def quality_email(self, *, transcript=None):
         self.desk = Desk(self.root, writer_mode="auto")

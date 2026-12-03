@@ -1781,6 +1781,17 @@ class Desk:
             failed = [result for result in data["critics"] if not result["passed"]]
             data["warnings"] = self.critic_warnings(failed)
             rounds = data.get("round", 0)
+            if self.harness.sectioned(kind) and data.get("section_work"):
+                # Sections already received their own critique and revisions.
+                # Only a defect in the assembled document warrants rewriting it.
+                failed = [
+                    result
+                    for result in failed
+                    if result["criterion"] == "Whole-document coherence"
+                ]
+                return (
+                    "revising" if failed and rounds + 1 < budget.rounds else "verifying"
+                )
             if rounds + 1 < budget.rounds and (
                 failed
                 or (not rounds and (data.get("instruction") or data.get("concise")))

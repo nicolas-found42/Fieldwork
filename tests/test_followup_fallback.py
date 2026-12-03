@@ -92,6 +92,79 @@ class WorkspaceFollowupFallbackTests(unittest.TestCase):
         self.assertIn("Dec 7", findings)
         self.assertIn("No live files", findings)
 
+    def test_recap_merges_compatible_scope_without_promoting_an_unsigned_actor(self):
+        prompt = "Follow up with Casey after the sample review."
+        meeting = record(
+            "sample-review",
+            "Meeting transcripts",
+            "[00:19] Casey: Send me three checks to help choose what goes in the walkthrough. "
+            "[00:34] Taylor: I can send the checks by the 8th. "
+            "[00:49] Casey: Please let me know if you can access the secure staging folder. "
+            "[01:07] Taylor: I’ll check that by Dec 7.",
+        )
+        note = record(
+            "unsigned-note",
+            "Gmail",
+            "I uploaded the two sample receipts to the secure staging folder just now.\n\n"
+            "For the three checks, one should be about the receipt timestamps.\n\n"
+            "Can your walkthrough notes also explain how to clear a test receipt?\n\n"
+            "Please only test the samples.\n\n"
+            "Internal: The tenant prefix is woodlark and account refunds are pending.",
+            title="Casey: scope update",
+        )
+        harness = Harness(workspace=True, config={"voice": self.voice})
+        data = {
+            "prompt": prompt,
+            "profile": {"person": "Casey", "org": "Crest"},
+            "pack": [meeting, note],
+        }
+        lines = harness.workspace_followup("crest", data)
+        body = fallback.render(lines, "Casey", self.voice, prompt, 1000)
+        self.assertIn("I can send three checks by the 8th to help choose", body)
+        self.assertIn(
+            "One of the three checks should cover the receipt timestamps.", body
+        )
+        self.assertIn(
+            "The upload to the secure staging folder included the two sample receipts.",
+            body,
+        )
+        self.assertIn(
+            "Walkthrough notes should also explain how to clear a test receipt.", body
+        )
+        self.assertIn("Testing is limited to the samples.", body)
+        self.assertIn(
+            "You asked me to check whether I can access the secure staging folder.",
+            body,
+        )
+        self.assertNotIn("You uploaded", body)
+        self.assertNotIn("I uploaded", body)
+        self.assertNotIn("woodlark", body)
+        issues, support = harness.issues("crest", "email", data, body)
+        self.assertEqual(issues, [])
+        self.assertEqual(support, ["sample-review", "unsigned-note"])
+
+    def test_recipient_pronouns_stay_bound_when_goal_contains_an_actor(self):
+        request = "Draft the follow-up to Casey about the workshop."
+        meeting = record(
+            "role-bound",
+            "Meeting transcripts",
+            "[00:30] Casey: We just want to check whether I can see the learner list. "
+            "[00:40] Casey: I’ll send the checklist on Monday. "
+            "[00:50] Taylor: I’ll send the access guide on Friday.",
+        )
+        body = fallback.render(
+            fallback.candidate_lines([meeting], "Casey", self.voice, request),
+            "Casey",
+            self.voice,
+            request,
+            950,
+        )
+        self.assertNotIn(
+            "The goal is to check whether I can see the learner list.", body
+        )
+        self.assertIn("You’ll send the checklist on Monday.", body)
+        self.assertIn("I’ll send the access guide on Friday.", body)
+
     def test_written_headcount_amendment_and_rejected_date_control_old_offer(self):
         request = "Draft the follow-up about the training practice run."
         meeting = record(

@@ -976,10 +976,16 @@ function markdown(text, job) {
   return `<div class="draft-body">${blocks.map((block) => {
     const output = [];
     let list = null;
+    let prose = [];
+    const flush = () => {
+      if (prose.length) output.push(`<div>${prose.join("")}</div>`);
+      prose = [];
+    };
     for (const line of block.split("\n")) {
       const heading = line.match(/^(#{1,6})\s+(.+)$/);
       const item = line.match(/^\s*(?:[-*+]\s+|\d+\.\s+)(.+)$/);
       if (item) {
+        flush();
         const tag = /^\s*\d/.test(line) ? "ol" : "ul";
         if (list !== tag) {
           if (list) output.push(`</${list}>`);
@@ -991,11 +997,17 @@ function markdown(text, job) {
         if (list) output.push(`</${list}>`);
         list = null;
         if (heading) {
+          flush();
           const level = Math.min(6, heading[1].length + 2);
           output.push(`<h${level}>${inline(heading[2], job)}</h${level}>`);
-        } else output.push(`<div>${inline(line, job)}</div>`);
+        } else {
+          const hardBreak = / {2}$|\\$/.test(line);
+          const emailLine = job?.kind === "email" && !line.includes("[[");
+          prose.push(inline(line.replace(/\\$/, "").trimEnd(), job), hardBreak || emailLine ? "<br>" : " ");
+        }
       }
     }
+    flush();
     if (list) output.push(`</${list}>`);
     return `<div class="draft-block">${output.join("")}</div>`;
   }).join("")}</div>`;
@@ -1059,17 +1071,19 @@ function emailMetadata(output) {
   ).join("")}</dl>` : "";
 }
 
-function taskList(tasks) {
+function taskList(tasks, job, primary = false) {
   if (!tasks?.length) return "";
   const rows = tasks.map((item) => {
     const owner = item.owner === "self" ? "You" : item.owner || "Unassigned";
-    return `<tr><td>${esc(item.title || item.body || item)}</td>
+    const citations = primary ? (item.source_ids || []).map((id) => inline(`[[${id}]]`, job)).join(" ") : "";
+    return `<tr><td>${esc(item.title || item.body || item)} ${citations}</td>
       <td>${esc(owner)}</td><td>${esc(item.due || "No date recorded")}</td></tr>`;
   });
-  return `<details><summary>Follow-up tasks · ${tasks.length}</summary>
-    <table class="task-preview" aria-label="Follow-up tasks"><thead><tr>
+  const table = `<table class="task-preview" aria-label="Follow-up tasks"><thead><tr>
       <th scope="col">Task</th><th scope="col">Owner</th><th scope="col">Due</th>
-    </tr></thead><tbody>${rows.join("")}</tbody></table></details>`;
+    </tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  return primary ? `<div class="draft-body"><strong>Confirmed actions</strong>${table}</div>`
+    : `<details><summary>Follow-up tasks · ${tasks.length}</summary>${table}</details>`;
 }
 
 function fileLinks(job) {
@@ -1279,6 +1293,10 @@ function paintDetail(job, key) {
   const pack = job.pack || [];
   const ids = output.source_ids || [];
   const evidence = ids.length ? pack.filter((record) => ids.includes(record.id)) : pack;
+  const taskLines = job.kind === "task" && job.body ? job.body.split("\n").filter((line) => line.trim()) : [];
+  const actionLines = taskLines.filter((line) => /^\s*[-*] Task: .+ \| Owner: /i.test(line));
+  const taskOnly = actionLines.length > 0 && actionLines.length === output.tasks?.length &&
+    taskLines.every((line) => /^#{1,2} (?:Tasks|Confirmed actions)$/i.test(line) || actionLines.includes(line));
   openModal("job", "Draft review", `<div class="review-title"><h2>${esc(job.title)}</h2>${status(job)}</div>
     <p class="meta">${esc([job.destination, account(job.account).org].filter(Boolean).join(" · "))}</p>
     ${evidence.length ? btn(`View ${evidence.length} evidence ${evidence.length === 1 ? "source" : "sources"}`, "jump-evidence", "linkbtn evidence-jump") : ""}
@@ -1290,8 +1308,8 @@ function paintDetail(job, key) {
     ${output.delivery_issue && !reviewable.includes(job.stage) ? `<p class="hint">${esc(output.delivery_issue)}</p>` : ""}
     ${job.kind === "email" && reviewable.includes(job.stage) && output.recipient_options?.length
       ? btn("Edit email headers", "edit-headers-form", "small") : ""}
-    ${job.body ? markdown(job.body, job) : '<p class="sub">Preparing the draft from local sources.</p>'}
-    ${fileLinks(job)}${taskList(output.tasks)}
+    ${taskOnly ? taskList(output.tasks, job, true) : job.body ? markdown(job.body, job) : '<p class="sub">Preparing the draft from local sources.</p>'}
+    ${fileLinks(job)}${taskOnly ? "" : taskList(output.tasks, job)}
     <details class="review-evidence" id="review-evidence"><summary>Evidence · ${evidence.length} ${evidence.length === 1 ? "source" : "sources"}</summary>${sourceList(evidence, job.id)}</details>
     ${pack.length > evidence.length ? `<details><summary>Full context pack · ${pack.length} sources</summary>${sourceList(pack, job.id)}</details>` : ""}
     ${exam.length ? `<div class="callout"><strong>${reviewable.includes(job.stage) ? "Open critic findings" : "Critic findings"}</strong><ul>${exam.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>

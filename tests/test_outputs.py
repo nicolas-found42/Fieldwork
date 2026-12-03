@@ -15,6 +15,7 @@ from outputs import (
     normalize_email_headers,
     output_metadata,
 )
+from renders import render_document, render_pdf
 
 ACCOUNT = {
     "email": "jules@fenwick.example",
@@ -66,6 +67,33 @@ def draft(kind, body=None, title=None):
 
 
 class Outputs(unittest.TestCase):
+    def test_narrative_docx_and_pdf_join_soft_lines_and_keep_explicit_breaks(self):
+        markdown = (
+            "# Review\n\nFirst grounded fact. [1]\nSecond grounded fact. [2]  \n"
+            "An explicit break.\\\nAnother explicit break.\n\n"
+            "- First list item\n- Second list item\n\n"
+            "1. First ordered entry\n2. Second ordered entry"
+        )
+        package = self.open_package(render_document(markdown, source_ids=("a", "b")))
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        tree = ET.fromstring(package.read("word/document.xml"))
+        paragraphs = tree.findall(".//w:p", ns)
+        self.assertEqual(len(paragraphs), 6)
+        self.assertEqual(
+            paragraphs[1].find("w:r/w:t", ns).text,
+            "First grounded fact. [1] Second grounded fact. [2]",
+        )
+        self.assertEqual(len(paragraphs[1].findall("w:r/w:br", ns)), 2)
+        self.assertTrue(package.read("docProps/custom.xml"))
+        pdf = render_pdf(markdown, source_ids=("a", "b"))
+        for rendered in (
+            "First grounded fact. [1] Second grounded fact. [2]",
+            "An explicit break.",
+            "Another explicit break.",
+        ):
+            self.assertIn(rendered.encode().hex().encode(), pdf)
+        self.assertIn(b"/Subject <", pdf)
+
     def open_package(self, content):
         package = ZipFile(BytesIO(content))
         self.addCleanup(package.close)
@@ -464,7 +492,7 @@ class Outputs(unittest.TestCase):
         )
 
     def test_pdf_cross_reference_points_to_valid_objects_across_pages(self):
-        body = "# White paper\n\n" + "\n".join(
+        body = "# White paper\n\n" + "  \n".join(
             f"Finding {index}: café" for index in range(92)
         )
         _, mime, content = export_artifact(draft("white_paper", body=body), "pdf")

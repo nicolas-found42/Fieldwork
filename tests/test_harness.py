@@ -5,9 +5,10 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
-from harness import Harness, meeting_scope, plan
+from harness import Harness, meeting_scope, plan, score
 from judgments import NeedsJudgment
 from scenarios import ROOT, source_records
 
@@ -470,7 +471,7 @@ class HarnessTests(unittest.TestCase):
                     }
                 )
             if "Critique the draft" in payload["system"]:
-                return '{"evidence":[],"audience":[],"voice":[],"structure":[]}'
+                return '{"findings":[]}'
             return '{"issues":[]}'
 
         with patch("harness.generate", side_effect=answer):
@@ -634,39 +635,120 @@ class HarnessTests(unittest.TestCase):
                     self.assertEqual(result["command"], command)
             generate.assert_not_called()
 
-    def test_local_planner_requires_full_requested_clause_and_matching_target(self):
+    def test_local_planner_routes_unfamiliar_requests_by_candidate_id(self):
         harness = Harness(writer_mode="auto", workspace=True)
-        unusual = "Would you mind tightening the customer handout for Tess Ng?"
-        prompt = "Build a sales deck about the upgrade; " + unusual
+        deck = "Build a sales deck about the upgrade"
+        partner = (
+            "Draft a brief that Vela Transit and our dispatch coordinators "
+            "can both use as meeting prep."
+        )
+        messaging = (
+            "Could you shape the objections into lines the counter staff can use "
+            "verbatim, using the note titled ‘Create a CRM note’?"
+        )
+        task = "Would you set out what each steward still owes before doors open?"
+        prompt = f"{deck}; {partner}; {messaging}; {task}; {task}"
 
         def respond(payload, *, timeout, **_kwargs):
             self.assertEqual(payload["model"], "gemma4:26b")
-            self.assertEqual(json.loads(payload["prompt"])["candidates"], [unusual])
+            candidates = json.loads(payload["prompt"])["candidates"]
+            self.assertEqual([row["id"] for row in candidates], [1, 2, 3])
+            self.assertEqual(candidates[0]["request"], partner)
+            self.assertEqual(candidates[0]["allowed_kinds"], ["brief", "partner_brief"])
+            self.assertIn("[quoted text]", candidates[1]["request"])
+            self.assertNotIn("Create a CRM note", candidates[1]["request"])
+            self.assertIn("messaging", candidates[1]["allowed_kinds"])
+            self.assertIn("task", candidates[2]["allowed_kinds"])
             self.assertGreater(timeout, 3)
             return json.dumps(
                 {
-                    "command": "none",
-                    "tasks": [{"kind": "white_paper", "prompt": unusual}],
+                    "decisions": [
+                        {"candidate_id": 3, "kind": "task"},
+                        {"candidate_id": 1, "kind": "partner_brief"},
+                        {"candidate_id": 2, "kind": "messaging"},
+                    ]
                 }
             )
 
         with patch("harness.generate", side_effect=respond) as generate:
-            tasks = harness.plan(prompt)["tasks"]
-            self.assertEqual([task["kind"] for task in tasks], ["deck", "white_paper"])
-            self.assertEqual(tasks[1]["prompt"], unusual)
+            planned = harness.plan(prompt)
+            self.assertEqual(
+                [(row["kind"], row["prompt"]) for row in planned["tasks"]],
+                [
+                    ("deck", deck),
+                    ("partner_brief", partner),
+                    ("messaging", messaging),
+                    ("task", task),
+                ],
+            )
+            self.assertEqual(planned["trace"]["prompt"], prompt)
             generate.assert_called_once()
-        for choice in (
-            {"kind": "white_paper", "prompt": "customer handout for Tess Ng"},
-            {"kind": "email", "prompt": unusual},
+
+    def test_local_planner_does_not_accept_new_text_duplicate_ids_or_wrong_kind(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        brief = "Draft a brief to orient the coordinators."
+        task = "Would you set out what each steward still owes before doors open?"
+        prompt = brief + "; " + task
+        with patch(
+            "harness.generate",
+            return_value=json.dumps(
+                {
+                    "decisions": [
+                        {"candidate_id": True, "kind": "partner_brief"},
+                        {"candidate_id": 1, "kind": "email"},
+                        {
+                            "candidate_id": 2,
+                            "kind": "deck",
+                            "prompt": "Invent a request.",
+                        },
+                        {"candidate_id": 8, "kind": "white_paper"},
+                        {"candidate_id": 2, "kind": "task"},
+                        {"candidate_id": 2, "kind": "email"},
+                    ]
+                }
+            ),
         ):
-            with (
-                self.subTest(choice),
-                patch(
-                    "harness.generate",
-                    return_value=json.dumps({"command": "none", "tasks": [choice]}),
+            self.assertEqual(
+                harness.plan(prompt)["tasks"], [{"kind": "brief", "prompt": brief}]
+            )
+
+    def test_routing_stays_useful_with_no_model_and_keeps_non_requests_job_free(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        with patch(
+            "harness.generate",
+            side_effect=TimeoutError("offline inference unavailable"),
+        ):
+            for prompt, kind in (
+                (
+                    "Put together a shared briefing for our railway engineers and the distributor.",
+                    "partner_brief",
                 ),
+                (
+                    "Give our intake team usable phrases for callers asking about the late bus.",
+                    "messaging",
+                ),
+                ("Round up who owes what before the Tuesday handoff.", "task"),
+                ("Draft a brief to orient the coordinators.", "brief"),
             ):
-                self.assertEqual(harness.plan(prompt)["kinds"], ["deck"])
+                with self.subTest(prompt=prompt):
+                    self.assertEqual(harness.plan(prompt)["kinds"], [kind])
+        with patch("harness.generate") as generate:
+            for prompt in (
+                "If the sponsor agrees, then please create a deck and send a reply.",
+                "Could you help me think through whether a deck would help?",
+                "Would you mind finding the handout from last month?",
+                "The chair told us she might draft the invitation.",
+                "Our manager wrote: Draft a brief. Also draft an email.",
+                "Notebook: keep the venue paused. Draft a deck next week.",
+                "‘Draft a deck and send a reply.’",
+                "Do not create the buyer phrasing or round up the commitments.",
+            ):
+                with self.subTest(prompt=prompt):
+                    self.assertEqual(harness.plan(prompt)["tasks"], [])
+            self.assertEqual(
+                harness.plan("Please draft a buyer script.", note=True)["tasks"], []
+            )
+            generate.assert_not_called()
 
     def test_open_items_use_current_meeting_and_preserve_uncertain_dates(self):
         from followup_writer import (
@@ -1054,12 +1136,155 @@ class HarnessTests(unittest.TestCase):
         self.assertIn("north dispatch booth", approach)
         self.assertIn("excludes overnight routes", approach)
         self.assertIn(
-            "Speaker notes: Walk through the proposed approach: Explain where the training lane prints route labels.",
+            "Speaker notes: Explain where the training lane prints route labels.",
             approach,
         )
         self.assertIn("Amara Del will decide", decision)
         self.assertEqual(body.count("Speaker notes:"), 4)
         self.assertEqual(body.count("north dispatch booth"), 1)
+
+    def test_short_deck_opens_on_problem_and_closes_on_choice(self):
+        data = {
+            "prompt": (
+                "Build a three-slide deck. Open with the handoff problem, show the pilot "
+                "and evidence to collect, and close with the reviewer choice."
+            ),
+            "pack": [
+                {
+                    "id": "referral-pilot",
+                    "folder": "meetings",
+                    "body": (
+                        "Staff miss paperwork during the overnight handoff.\n"
+                        "Staff usually sort the paperwork by room.\n"
+                        "The trial uses one desk.\n"
+                        "This trial excludes emergency intake.\n"
+                        "Editors would open the worksheet, record the review, and send the same file to scheduling.\n"
+                        "Staff will count missing handoffs.\n"
+                        "Callie Venn: Please ask me who should act as the checklist reviewer.\n"
+                        "Approval is required before the trial can start."
+                    ),
+                }
+            ],
+        }
+        body = self.harness.draft("intake", "deck", data)
+        self.assertEqual(
+            [line for line in body.splitlines() if line.startswith("## ")],
+            ["## Current workflow", "## Proposed approach", "## Next steps"],
+        )
+        self.assertIn("## Current workflow\n\n- Staff miss paperwork", body)
+        self.assertEqual(body.count("Staff miss paperwork"), 1)
+        self.assertEqual(body.count("Editors would open"), 1)
+        self.assertIn("Speaker notes: Editors would open", body)
+        self.assertIn("count missing handoffs", body)
+        close = body.split("## Next steps")[1]
+        self.assertIn("who should act as the checklist reviewer", close)
+        self.assertIn("Approval is required before", close)
+        self.assertNotIn("recorded context", body)
+        self.harness.verify("intake", "deck", {**data, "body": body})
+
+    def test_section_editor_revises_completed_plan_but_cannot_remove_required_scope(
+        self,
+    ):
+        from copy import deepcopy
+
+        scope = "- The trial uses the east loading bay only. [[pilot]]"
+        current = (
+            f"{scope}\n\nSpeaker notes: The day shift would review the slips. [[pilot]]"
+        )
+        data = {
+            "prompt": "Build a three-slide deck on the slips pilot.",
+            "pack": [
+                {
+                    "id": "pilot",
+                    "folder": "docs",
+                    "body": (
+                        "Staff miss the return slip during the handoff.\n"
+                        "The trial uses the east loading bay only.\n"
+                        "The day shift would review the slips.\n"
+                        "Dispatchers would record the return number before closing the tray.\n"
+                        "Approval is required before the trial can begin."
+                    ),
+                }
+            ],
+            "trace": [],
+            "document_plan_attempted": True,
+            "section_work": [
+                {
+                    "heading": "Current workflow",
+                    "stage": "ready",
+                    "rounds": 0,
+                    "critics": [],
+                    "body": "- Staff miss the return slip during the handoff. [[pilot]]",
+                    "seed": "- Staff miss the return slip during the handoff. [[pilot]]",
+                },
+                {
+                    "heading": "Proposed approach",
+                    "stage": "revising",
+                    "rounds": 0,
+                    "body": current,
+                    "seed": current,
+                    "critics": [
+                        score(
+                            "Structure and request coverage",
+                            ["Give the dispatcher's action."],
+                            "Proposed approach",
+                        )
+                    ],
+                },
+                {
+                    "heading": "Next steps",
+                    "stage": "ready",
+                    "rounds": 0,
+                    "critics": [],
+                    "body": "- Approval is required before the trial can begin. [[pilot]]",
+                    "seed": "- Approval is required before the trial can begin. [[pilot]]",
+                },
+            ],
+        }
+        initial = deepcopy(data)
+        harness = Harness(writer_mode="auto")
+        fact = "Dispatchers would record the return number before closing the tray. [[pilot]]"
+        with (
+            patch.object(
+                harness,
+                "local_model",
+                return_value=(
+                    f"## Proposed approach\n\n{scope}\n\n- {fact}\n\n"
+                    "Speaker notes: The day shift would review the slips. [[pilot]]"
+                ),
+            ) as editor,
+            patch.object(
+                harness,
+                "critique",
+                return_value=[
+                    score("Structure and request coverage", [], "Proposed approach")
+                ],
+            ),
+        ):
+            self.assertFalse(harness.step_section("slips", "deck", data))
+            editor.assert_called_once()
+            self.assertEqual(editor.call_args.args[4], "editor")
+            self.assertEqual(
+                editor.call_args.args[2]["selected_sections"], ["Proposed approach"]
+            )
+            self.assertFalse(harness.step_section("slips", "deck", data))
+        self.assertEqual(data["section_work"][1]["stage"], "ready")
+        self.assertIn(fact, data["section_work"][1]["body"])
+        self.assertNotIn("previous_revision", data["section_work"][1])
+        self.assertEqual(data["section_work"][::2], initial["section_work"][::2])
+
+        with patch.object(
+            harness,
+            "local_model",
+            return_value=(
+                f"## Proposed approach\n\n- {fact}\n\n"
+                "Speaker notes: The day shift would review the slips. [[pilot]]"
+            ),
+        ):
+            harness.step_section("slips", "deck", initial)
+        self.assertEqual(initial["section_work"][1]["body"], current)
+        self.assertEqual(initial["section_work"][1]["stage"], "ready")
+        self.assertIn("removed required evidence", initial["trace"][-1]["fallback"])
 
     def test_deck_keeps_reported_business_impact_even_when_model_prefers_biography(
         self,
@@ -1236,11 +1461,10 @@ class HarnessTests(unittest.TestCase):
         def local_response(payload, **options):
             state = json.loads(payload["prompt"])
             self.assertEqual(state["section"], "Current workflow")
-            self.assertIn("workflow", state["request"])
-            self.assertNotIn("decision owner", state["request"])
-            return json.dumps(
-                {key: [] for key in ("audience", "evidence", "structure", "voice")}
-            )
+            if "request" in state:
+                self.assertIn("workflow", state["request"])
+                self.assertNotIn("decision owner", state["request"])
+            return '{"findings":[]}'
 
         with patch("harness.generate", side_effect=local_response):
             self.assertTrue(
@@ -1250,6 +1474,127 @@ class HarnessTests(unittest.TestCase):
                         "deck", data, "Current workflow", 15, {}
                     )
                 )
+            )
+
+    def test_workspace_critics_check_independent_state_and_keep_partial_findings(self):
+        harness = Harness(writer_mode="auto", workspace=True)
+        data = self.data("Prepare a partner brief for the pilot.")
+        data["body"] = "The trial already launched. [[fenwick-call]]"
+        common = {"draft", "output_type", "section"}
+        scheduled = Barrier(4, timeout=3)
+        reports = {}
+
+        def local_response(payload, *, timeout, expected_digest):
+            state = json.loads(payload["prompt"])
+            criterion = payload["system"].split(" for ", 1)[1].split(" only.")[0]
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 2)
+            self.assertEqual(state["draft"], "The trial already launched.")
+            expected = {
+                "factual accuracy": {"evidence"},
+                "audience fit": {"audience", "request"},
+                "voice and style": {"approved_voice"},
+                "structure and request coverage": {"evidence", "request"},
+            }
+            self.assertEqual(set(state) - common, expected[criterion])
+            self.assertEqual(set(payload["format"]["properties"]), {"findings"})
+            scheduled.wait()
+            if criterion == "audience fit":
+                raise TimeoutError("Synthetic local model timeout.")
+            if criterion == "voice and style":
+                return '{"findings":[{"issue":"Invalid return type","excerpt":42}]}'
+            findings = {
+                "factual accuracy": [
+                    {
+                        "issue": "Check the trial's status.",
+                        "excerpt": "trial already launched",
+                    },
+                    {
+                        "issue": "Reject inexact excerpts.",
+                        "excerpt": "Trial already launched",
+                    },
+                ],
+                "structure and request coverage": [
+                    {"issue": "Include the requested pilot decision.", "excerpt": ""},
+                ],
+            }
+            return json.dumps({"findings": findings[criterion]})
+
+        with patch("harness.generate", side_effect=local_response) as generate:
+            result = harness.workspace_critics("partner_brief", data, None, 8, reports)
+            self.assertEqual(generate.call_count, 4)
+        self.assertEqual(
+            [row["issues"][0] for row in result],
+            [
+                "Check the trial's status.",
+                "The local model critique was unavailable.",
+                "The local model returned an invalid rubric.",
+                "Include the requested pilot decision.",
+            ],
+        )
+        self.assertEqual(
+            [row["criterion"] for row in result],
+            [row["criterion"] for row in reports["axes"]],
+        )
+        self.assertIn("Synthetic local model timeout", reports["axes"][1]["fallback"])
+        self.assertEqual(reports["axes"][0]["ignored_excerpts"], 1)
+        with patch("harness.generate") as generate:
+            expired = harness.workspace_critics("partner_brief", data, None, 6, {})
+            generate.assert_not_called()
+        self.assertTrue(all(not row["passed"] for row in expired))
+
+    def test_parallel_critics_persist_and_resume_four_inference_receipts(self):
+        identity = "2" * 32
+        data = self.data("Prepare a partner brief for the pilot.")
+        data["body"] = "The trial is proposed."
+        with tempfile.TemporaryDirectory() as location:
+            directory = Path(location)
+            first = Harness(directory, writer_mode="auto", workspace=True)
+            scheduled = Barrier(4, timeout=3)
+
+            def local_response(*args, **kwargs):
+                scheduled.wait()
+                return '{"findings":[]}'
+
+            def run(harness, generate):
+                pending = []
+                token = harness.start_inference_trace(
+                    identity, "critiquing", "same stage", pending=pending
+                )
+                try:
+                    with (
+                        patch("harness.generate", side_effect=generate),
+                        harness.stage_checkpoint(identity, "same stage", 30) as journal,
+                    ):
+                        result = harness.workspace_critics(
+                            "partner_brief", data, None, 30, {}
+                        )
+                        self.assertTrue(all(row["passed"] for row in result))
+                    saved = json.loads(journal.path.read_text())
+                    self.assertEqual(len(saved["calls"]), 4)
+                    self.assertEqual(len(pending), 4)
+                    self.assertTrue(all(row["job"] == identity for row in pending))
+                    self.assertTrue(
+                        all(row["phase"] == "critiquing" for row in pending)
+                    )
+                    self.assertTrue(all(row["role"] == "critics" for row in pending))
+                    return journal, saved, pending
+                finally:
+                    harness.inference_context.reset(token)
+
+            journal, saved, original = run(first, local_response)
+            self.assertEqual([row["outcome"] for row in original], ["completed"] * 4)
+            for seconds, record in enumerate(saved["calls"].values(), 1):
+                record["seconds"] = seconds
+            journal.path.write_text(json.dumps(saved))
+            reopened = Harness(directory, writer_mode="auto", workspace=True)
+            with patch("harness_checkpoint.monotonic", return_value=100):
+                resumed, _, receipts = run(reopened, AssertionError("Repeated critic"))
+            self.assertEqual(resumed.reused_seconds, 4)
+            self.assertEqual([row["outcome"] for row in receipts], ["resumed"] * 4)
+            self.assertEqual(
+                [row["payload"] for row in receipts],
+                [row["payload"] for row in original],
             )
 
     def test_partner_brief_preserves_time_zone_both_preparations_and_joint_gate(self):
@@ -1451,14 +1796,19 @@ class HarnessTests(unittest.TestCase):
         with patch(
             "harness.generate",
             side_effect=[
-                '{"command":"none","tasks":[]}',
+                '{"decisions":[{"candidate_id":1,"kind":"email"}]}',
                 "The account authorized a refund.",
                 '{"issues":["Confirm the recipient before approval."]}',
                 '{"issues":[]}',
                 "The account authorized a refund.",
             ],
         ) as generate:
-            self.assertEqual(harness.plan(data["prompt"])["kinds"], ["email"])
+            self.assertEqual(
+                harness.plan(
+                    "Could you put something in Mira's inbox after the site visit?"
+                )["kinds"],
+                ["email"],
+            )
             data["body"] = harness.draft("fenwick", "email", data)
             self.assertNotIn("refund", data["body"])
             self.assertTrue(

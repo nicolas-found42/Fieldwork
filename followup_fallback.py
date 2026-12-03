@@ -50,11 +50,11 @@ CHATTER = re.compile(
     re.IGNORECASE,
 )
 SCOPE = re.compile(
-    r"\b(?:only|alone|limited to|first pass|pilot|tabletop|sample|in scope|excluded|scope|trial|dry run|practice run|exercise concept|fake .*rosters)\b",
+    r"\b(?:only|alone|limited to|first pass|pilot|tabletop|sample|in scope|excluded|scope|trial|dry run|practice run|exercise concept|practice (?:deciding|recognizing|identifying)|fake .*rosters)\b",
     re.IGNORECASE,
 )
 GATE = re.compile(
-    r"\b(?:until|once|unless|before any|after (?:the )?(?:advisor|committee|legal|clearance|review|clear|approv)|if (?:it goes ahead|you (?:send|share)|funds? free up|that happens)|no (?:live|sensor|(?:[\w-]+ )?contact lists)|need to stop|cannot|not permitted|not authorized)\b",
+    r"\b(?:until|once|unless|before any|after (?:the )?(?:advisor|committee|legal|clearance|review|clear|approv)|if (?:it goes ahead|you (?:send|share)|funds? free up|that happens)|no (?:live|sensor|(?:[\w-]+ )?contact lists)|need to stop|cannot|not permitted|not authorized)\b|^No .{4,90} for this[.!]?$",
     re.IGNORECASE,
 )
 STATUS = re.compile(
@@ -116,6 +116,10 @@ EMAIL_META = re.compile(
 )
 PRIVATE_NOTE = re.compile(
     r"\b(?:internal (?:grant |legal )?(?:memo|note|forecast)|no need to copy)\b",
+    re.IGNORECASE,
+)
+EMPTY_FOLLOWUP = re.compile(
+    r"^(?:I['’]ll need to confirm|I think the line dropped|we might do a (?:sample|trial) run)[.!]?$",
     re.IGNORECASE,
 )
 WITHDRAWN_START = re.compile(
@@ -244,12 +248,6 @@ def _email(record, contact, sender):
         return attributed(label["name"], body[label.end() :])
     if TURN_LABEL.match(body):
         return _dialogue(record, contact, sender)
-    labels = [contact, contact.split()[0]] if contact else []
-    if any(
-        re.match(rf"^{re.escape(name)}:\s", record.get("title", ""), re.IGNORECASE)
-        for name in labels
-    ):
-        return attributed(contact, body)
     return attributed("", body)
 
 
@@ -271,6 +269,26 @@ def _date_key(record):
 def _resolved_sender(sentence, recipient_turn):
     if not recipient_turn:
         return sentence
+    if follow := re.fullmatch(
+        rf"(I(?:['’]ll| will| can) send) the ([a-z]+) (by (?:the )?(?:{DATE.pattern}))[.!]?",
+        sentence,
+        re.IGNORECASE,
+    ):
+        details = [
+            match.groups()
+            for prior in recipient_turn
+            if (
+                match := re.fullmatch(
+                    rf"Send me (\d+|one|two|three|four|five|six|seven|eight|nine|ten) {re.escape(follow[2])} (to .{{6,96}}?)[.!]?",
+                    prior,
+                    re.IGNORECASE,
+                )
+            )
+            and not ACTOR_PRONOUN.search(match[2])
+        ]
+        if len(set(details)) == 1:
+            count, purpose = details[0]
+            return f"{follow[1]} {count} {follow[2]} {follow[3]} {purpose}."
     if re.search(r"\bby then\b", sentence, re.IGNORECASE):
         candidates = []
         for prior in recipient_turn:
@@ -322,6 +340,166 @@ def _resolved_sender(sentence, recipient_turn):
                 flags=re.IGNORECASE,
             )
     return sentence
+
+
+def _neutral_recap(raw, *, unsigned=False):
+    """Keep the material point without turning an unknown voice into the recipient."""
+    if (
+        uploaded := re.fullmatch(
+            r"I uploaded (.{6,100}?) to (.{6,80}?)(?: just now)?[.!]?", raw
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(uploaded.groups())):
+        item, place = uploaded.groups()
+        return f"The upload to {place} included {item}.", "status"
+    if (
+        caption := re.fullmatch(
+            r"Please make (the .{5,75}?) (?:a|an) ([A-Z][A-Za-z0-9-]{1,15})[.!]?", raw
+        )
+    ) and not ACTOR_PRONOUN.search(caption[1]):
+        item, format_name = caption.groups()
+        return f"{item[0].upper() + item[1:]} should be {format_name}.", "deliverable"
+    if (
+        detail := re.fullmatch(
+            r"(?:On|For) (the .+?), one should be about (.{6,110}?)[.!]?", raw
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(detail.groups())):
+        return f"One of {detail[1]} should cover {detail[2]}.", "deliverable"
+    if (
+        focus := re.fullmatch(
+            r".+?, but this was (the .{4,75}?) and I['’]d like (the .{4,55}?) for them only[.!]?",
+            raw,
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(focus.groups())):
+        team, item = focus.groups()
+        return f"{item[0].upper() + item[1:]} is for {team} only.", "scope"
+    if (
+        restriction := re.fullmatch(
+            r"Continue to leave (.{5,75}?) off until we confirm (.{6,100}?)[.!]?", raw
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(restriction.groups())):
+        return f"Keep {restriction[1]} off until {restriction[2]} is confirmed.", "gate"
+    if (
+        DATE.search(raw)
+        and (
+            extension := re.search(
+                r"\bcan you give me until (.{6,95}?) to [^?]+\?$", raw, re.IGNORECASE
+            )
+        )
+        and not ACTOR_PRONOUN.search(extension[1])
+    ):
+        return f"The requested hold runs until {extension[1]}.", "gate"
+    if unsigned and (
+        sent := re.fullmatch(
+            rf"I['’]ll send ([a-z -]{{3,35}}?) (?:on |by )?({DATE.pattern})[.!]?",
+            raw,
+            re.IGNORECASE,
+        )
+    ):
+        return f"The latest note gives {sent[2]} for sending {sent[1]}.", "deliverable"
+    if (
+        requested := re.fullmatch(
+            r"Can your (.{6,72}?) also (explain|include|cover|show|mention) (.{6,110})\?",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(requested[1] + " " + requested[3]):
+        item = requested[1]
+        return (
+            f"{item[0].upper() + item[1:]} should also {requested[2]} {requested[3]}.",
+            "deliverable",
+        )
+    if (
+        test := re.fullmatch(
+            r"Please only test (the .{5,76}?)[.!]?", raw, re.IGNORECASE
+        )
+    ) and not ACTOR_PRONOUN.search(test[1]):
+        return f"Testing is limited to {test[1]}.", "gate"
+    if re.match(r"^The file won['’]t include\b", raw) and not ACTOR_PRONOUN.search(raw):
+        return raw, "scope"
+    if (
+        exclusion := re.fullmatch(
+            r"A separate team still (?:sends|uses) (.{4,50}?), but that['’]s out of scope (for .{4,60}?)[.!]?",
+            raw,
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(exclusion.groups())):
+        return f"The note puts {exclusion[1]} out of scope {exclusion[2]}.", "scope"
+    return "", ""
+
+
+def _recipient_recap(raw):
+    if (
+        goal := re.match(
+            r"^(?:The issue we want to see is|We (?:just want to check|mainly want to see)) whether (.+)",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(goal[1]):
+        return f"The goal is to check whether {goal[1]}", "scope"
+    if (
+        scope := re.match(r"^I want (a .{8,130})", raw, re.IGNORECASE)
+    ) and SCOPE.search(scope[1]):
+        item = re.sub(r"\bour\b", "the", scope[1], flags=re.IGNORECASE)
+        if not ACTOR_PRONOUN.search(item):
+            return f"You’d like {item}", "scope"
+    if (
+        when := re.match(
+            r"^I['’]d still like (the .+?) discussion( .+?)( if .+)$",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(when.groups())):
+        return f"You’d still like to discuss {when[1]}{when[2]}{when[3]}", "gate"
+    if (
+        action := re.match(
+            r"^I['’]ll (send|reach out|reply|share)\b(.*)$", raw, re.IGNORECASE
+        )
+    ) and not ACTOR_PRONOUN.search(action[2]):
+        return f"You’ll {action[1]}{action[2]}", "gate" if GATE.search(
+            raw
+        ) else "deliverable"
+    if (
+        shared := re.match(
+            r"^We can share (the .+?) (after (?:.+?) signs off[.!]?)$",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(shared.groups())):
+        return (
+            f"{shared[1][0].upper() + shared[1][1:]} can be shared {shared[2]}",
+            "gate",
+        )
+    if scheduling := re.fullmatch(
+        r"Hold off scheduling (?:until|till) I hear from (the .{5,80}?)[.!]?",
+        raw,
+        re.IGNORECASE,
+    ):
+        return f"Scheduling stays on hold until you hear from {scheduling[1]}.", "gate"
+    if (
+        request := re.fullmatch(
+            r"We['’]ll ask ([a-z -]{5,45}?) to bring (.{8,90}?)[.!]?",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(" ".join(request.groups())):
+        return f"The plan is to ask {request[1]} to bring {request[2]}.", "deliverable"
+    if (
+        example := re.fullmatch(
+            r"We['’]ll bring (.{3,80}? example .{6,80}?)[.!]?", raw, re.IGNORECASE
+        )
+    ) and not ACTOR_PRONOUN.search(example[1]):
+        return f"The plan is to bring {example[1]}.", "deliverable"
+    if (
+        delivery := re.fullmatch(
+            rf"([a-z -]{{4,35}}?) by ({DATE.pattern}) please, and include (.{{6,80}}?)[.!]?",
+            raw,
+            re.IGNORECASE,
+        )
+    ) and not ACTOR_PRONOUN.search(delivery[3]):
+        return (
+            f"You asked for the {delivery[1].lower()} by {delivery[2]}, including {delivery[3]}.",
+            "deliverable",
+        )
+    return "", ""
 
 
 def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
@@ -412,6 +590,11 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
                 )
         return text, "ask" if ASK.search(text) else ""
     if direction == "recipient":
+        recap, phase = _neutral_recap(raw)
+        if recap:
+            return recap, phase
+        if message := re.match(r"^(?:Okay, )?we liked (the .+)", raw, re.IGNORECASE):
+            return f"You liked {message[1]}", "scope" if SCOPE.search(raw) else "status"
         if scope := re.match(
             r"^Just (.{5,75}?) at first(?:[,.;]|$)", raw, re.IGNORECASE
         ):
@@ -437,6 +620,14 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
         if exclusion := re.match(r"^Let['’]s do it; (no .+)", raw, re.IGNORECASE):
             return exclusion[1][0].upper() + exclusion[1][1:], "gate"
         if request := re.search(r"(?:^|, |but )please (.+)", raw, re.IGNORECASE):
+            if sample := re.fullmatch(
+                r"mention (?:that )?(this is a sample using .+)",
+                request[1],
+                re.IGNORECASE,
+            ):
+                return sample[1][0].upper() + sample[1][1:], "scope"
+            if recap := _neutral_recap(f"Please {request[1]}")[0]:
+                return recap, "deliverable"
             if access := re.match(
                 r"^let me know (?:if|whether) you (can\b.+)", request[1], re.IGNORECASE
             ):
@@ -452,17 +643,13 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
             if denied := re.match(r"^don['’]t (.+)", text, re.IGNORECASE):
                 return f"You asked me not to {denied[1]}", "gate"
             return f"You asked me to {text}", "deliverable"
-        if request := re.fullmatch(
-            r"Can your (.{6,72}?) also (explain|include|cover|show|mention) (.{6,110})\?",
-            raw,
-            re.IGNORECASE,
-        ):
-            return (
-                f"You asked me to make sure the {request[1]} {request[2]} {request[3]}.",
-                "deliverable",
-            )
         if raw.endswith("?"):
             return "", ""
+        if requested := re.match(r"^Send me (.{6,115})", raw, re.IGNORECASE):
+            return f"You asked for {requested[1]}", "deliverable"
+        recap, phase = _recipient_recap(raw)
+        if recap:
+            return recap, phase
         if re.match(r"^[A-Z][\w -]{1,38} confirmed\b", raw):
             return f"You said, “{raw}”", "status"
         if re.search(r"\b(?:out of|outside the) scope\b", raw, re.IGNORECASE):
@@ -476,19 +663,11 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
         ):
             return f"We discussed {raw[0].lower() + raw[1:]}", "scope"
         return raw, ""
+    if direction in ("neutral", "other"):
+        recap, phase = _neutral_recap(raw, unsigned=direction == "neutral")
+        if recap:
+            return recap, phase
     if raw.endswith("?"):
-        if (
-            direction == "neutral"
-            and DATE.search(raw)
-            and (
-                extension := re.search(
-                    r"\bcan you give me until (.{6,95}?) to [^?]+\?$",
-                    raw,
-                    re.IGNORECASE,
-                )
-            )
-        ):
-            return f"The latest note requests time until {extension[1]}.", "gate"
         return "", ""
     if (
         direction == "other"
@@ -519,8 +698,6 @@ def _outward(direction, speaker, raw, contact, recipient_turn, previous_line):
         return f"{calendar[1]} is {calendar[2]}.", "status"
     if ACTOR_PRONOUN.search(raw):
         if direction == "neutral":
-            if re.match(r"^I uploaded\b", raw):
-                return f"The latest note says: “{raw}”", "status"
             return "", ""
         return f"{speaker} said, “{raw}”", ""
     return raw, ""
@@ -639,6 +816,7 @@ def candidate_lines(pack, contact, voice, request, *, organization=""):
                 or SUSPECT_INPUT.search(raw)
                 or PRIVATE_NOTE.search(raw)
                 or EMAIL_META.search(raw)
+                or EMPTY_FOLLOWUP.fullmatch(raw)
             ):
                 continue
             if MONEY.search(raw) and direction != "sender":
@@ -667,11 +845,11 @@ def candidate_lines(pack, contact, voice, request, *, organization=""):
                 old_date = DATE.search(raw)
                 if (
                     old_date
-                    and not critical_values(old_date[0])
+                    and not re.search(r"\d", old_date[0])
                     and any(
                         new_date
                         and old_date[0].casefold() in new_date[0].casefold()
-                        and critical_values(new_date[0])
+                        and re.search(r"\d", new_date[0])
                         and len((_terms(raw) & terms) - _terms(old_date[0])) >= 1
                         for terms, new_date in written_deliveries
                     )
@@ -746,22 +924,29 @@ def _pick(candidates, concise, no_ask):
     def ranked(rows):
         return sorted(rows, key=lambda row: (row.score, row.order), reverse=True)
 
+    def already_covered(row):
+        if row.phase != "deliverable":
+            return False
+        requested = _terms(row.line.text) - _terms(
+            "you asked me your note requested please still send make mention as discussed"
+        )
+        return len(requested) >= 2 and any(
+            selected.line.role == "sender"
+            and selected.phase in ("commitment", "status")
+            and requested <= _terms(selected.line.text)
+            and critical_values(row.line.text) <= critical_values(selected.line.text)
+            for selected in picked
+        )
+
     def add(row):
         subject = frozenset(row.terms)
-        if len(picked) >= cap or row in picked or (subject and subject in tickets):
+        if (
+            len(picked) >= cap
+            or row in picked
+            or (subject and subject in tickets)
+            or already_covered(row)
+        ):
             return
-        if row.phase == "deliverable":
-            requested = _terms(row.line.text) - _terms(
-                "you asked me your note requested please send make mention"
-            )
-            if len(requested) >= 2 and any(
-                selected.phase in ("commitment", "status")
-                and requested <= _terms(selected.line.text)
-                and critical_values(row.line.text)
-                <= critical_values(selected.line.text)
-                for selected in picked
-            ):
-                return
         picked.append(row)
         if subject:
             tickets.add(subject)
@@ -769,6 +954,7 @@ def _pick(candidates, concise, no_ask):
     for family in families:
         if group := ranked(row for row in qualified if row.phase == family):
             add(group[0])
+    picked[:] = [row for row in picked if not already_covered(row)]
     for row in ranked(row for row in qualified if row.phase != "ask"):
         add(row)
     if not picked:
@@ -795,17 +981,36 @@ def _pick(candidates, concise, no_ask):
 def render(candidates, contact, voice, request, limit, *, concise=False):
     name = contact.split()[0] if contact else ""
     greeting = f"{voice['greeting']} {name}," if name else f"{voice['greeting']},"
-    lines = [
-        greeting,
-        *[
-            f"{row.line.text} [[{row.line.source_id}]]"
-            for row in _pick(candidates, concise, REQUEST_NO_ASK.search(request))
-        ],
-        signoff(voice),
-    ]
-    while len("\n\n".join(filter(None, lines)).encode()) > limit and len(lines) > 2:
-        lines.pop(-2)
-    return "\n\n".join(filter(None, lines))
+    groups = {
+        "scope": 0,
+        "status": 0,
+        "context": 0,
+        "commitment": 1,
+        "sender_check": 1,
+        "deliverable": 1,
+        "gate": 2,
+        "ask": 3,
+    }
+    selected = _pick(candidates, concise, REQUEST_NO_ASK.search(request))
+
+    def format_copy():
+        paragraphs = [greeting]
+        for group in range(4):
+            paragraphs.append(
+                "\n".join(
+                    f"{row.line.text} [[{row.line.source_id}]]"
+                    for row in selected
+                    if groups[row.phase] == group
+                )
+            )
+        paragraphs.append(signoff(voice))
+        return "\n\n".join(filter(None, paragraphs))
+
+    copy = format_copy()
+    while len(copy.encode()) > limit and selected:
+        selected.pop()
+        copy = format_copy()
+    return copy
 
 
 def attribution_evidence(candidates, body, *, allowed):
