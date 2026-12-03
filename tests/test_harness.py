@@ -322,6 +322,52 @@ class HarnessTests(unittest.TestCase):
             with self.subTest(update), self.assertRaises(NeedsJudgment):
                 harness.verify("fenwick", "email", {**persisted, **update}, trace=False)
 
+    def test_followup_context_keeps_sharing_constraints_and_excludes_internal_text(
+        self,
+    ):
+        from followup_writer import numbered_spans, source_records
+
+        data = {
+            "profile": {"person": "Jordan Pike"},
+            "prompt": "Write a follow-up to Jordan about the driver sample.",
+            "pack": [
+                {
+                    "id": "call",
+                    "source": "Meeting transcripts",
+                    "title": "Pilot scoping call",
+                    "folder": "meetings",
+                    "body": "Jordan: Please do not share individual driver names.\n"
+                    "Internal-only: The target margin is 41 percent.\n"
+                    "Alex: I will send an anonymized sample Friday.",
+                },
+                {
+                    "id": "plan",
+                    "source": "HubSpot",
+                    "title": "Internal-only: Pricing options",
+                    "folder": "deals",
+                    "body": "The approved internal rate is 50 dollars.",
+                },
+            ],
+        }
+        _, index = numbered_spans(source_records(data["pack"]))
+        self.assertEqual(
+            list(index.values()),
+            [
+                ("call", "Jordan: Please do not share individual driver names."),
+                ("call", "Alex: I will send an anonymized sample Friday."),
+            ],
+        )
+        data["body"] = self.harness.draft("case", "email", data)
+        self.assertIn("anonymized sample", data["body"])
+        self.assertNotIn("41 percent", data["body"])
+        self.assertNotIn("50 dollars", data["body"])
+        self.harness.verify("case", "email", data)
+        data["body"] += (
+            "\nInternal-only reported: “The target margin is 41 percent.” [[call]]"
+        )
+        with self.assertRaises(NeedsJudgment):
+            self.harness.verify("case", "email", data)
+
     def test_deadline_counts_persisted_active_time(self):
         harness = Harness(config={"roles": {"verifier": "ollama:qwen3:0.6b"}})
         data = self.data("Draft a warehouse follow-up.")
