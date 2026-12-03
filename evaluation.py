@@ -2,13 +2,17 @@
 
 import argparse
 import json
+import re
 import sqlite3
 import statistics
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
+
+from outputs import INLINE_REFERENCE
 
 
 def fraction(numerator, denominator):
@@ -28,6 +32,75 @@ def changed_words(before, after):
     return sum(
         max(j - i, n - m) for tag, i, j, m, n in matcher.get_opcodes() if tag != "equal"
     ), len(left)
+
+
+WORD = re.compile(r"[^\W_]+(?:['’‐-][^\W_]+)*", re.UNICODE)
+
+
+def email_body(text):
+    """Use the same inline evidence cleanup as the email export and delivery."""
+    return INLINE_REFERENCE.sub("", text).strip()
+
+
+def words(text):
+    return [
+        word.casefold().replace("’", "'").replace("‐", "-")
+        for word in WORD.findall(text)
+    ]
+
+
+def word_edits(before, after):
+    """Count the fewest word substitutions, insertions and deletions."""
+    left, right = words(before), words(after)
+    left_length, right_length = len(left), len(right)
+    prefix = 0
+    while prefix < min(left_length, right_length) and left[prefix] == right[prefix]:
+        prefix += 1
+    left_end, right_end = left_length, right_length
+    while (
+        left_end > prefix
+        and right_end > prefix
+        and left[left_end - 1] == right[right_end - 1]
+    ):
+        left_end -= 1
+        right_end -= 1
+    left, right = left[prefix:left_end], right[prefix:right_end]
+    if not set(left).intersection(right):
+        substitutions = min(len(left), len(right))
+        insertions = len(right) - substitutions
+        deletions = len(left) - substitutions
+    else:
+        # The second tuple field prefers substitutions when minimum-cost paths tie.
+        previous = [(i, i, 0, i, 0) for i in range(len(right) + 1)]
+        for i, word in enumerate(left, start=1):
+            current = [(i, i, 0, 0, i)]
+            for j, target in enumerate(right, start=1):
+                if word == target:
+                    current.append(previous[j - 1])
+                else:
+                    cost, moves, replace, add, remove = previous[j - 1]
+                    substitute = cost + 1, moves, replace + 1, add, remove
+                    cost, moves, replace, add, remove = current[j - 1]
+                    insert = cost + 1, moves + 1, replace, add + 1, remove
+                    cost, moves, replace, add, remove = previous[j]
+                    delete = cost + 1, moves + 1, replace, add, remove + 1
+                    current.append(min(substitute, insert, delete))
+            previous = current
+        _, _, substitutions, insertions, deletions = previous[-1]
+    return {
+        "distance": substitutions + insertions + deletions,
+        "draft_words": left_length,
+        "edited_words": right_length,
+        "substitutions": substitutions,
+        "insertions": insertions,
+        "deletions": deletions,
+    }
+
+
+@lru_cache(maxsize=64)
+def email_edit_count(before, after):
+    counts = word_edits(email_body(before), email_body(after))
+    return counts["distance"], counts["draft_words"]
 
 
 def readout(db):
@@ -71,7 +144,11 @@ def readout(db):
         if stage == "approved":
             final = data.get("body", "")
             initial = data.get("first_review_body", edits.get(identity, final))
-            changed, length = changed_words(initial, final)
+            changed, length = (
+                email_edit_count(initial, final)
+                if kind == "email"
+                else changed_words(initial, final)
+            )
             edited += changed
             original += length
             if length and changed / length < 0.20:

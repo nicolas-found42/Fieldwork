@@ -1,0 +1,152 @@
+[
+  {
+    "id": "dev-01-breakwater",
+    "org": "Breakwater Kitchens",
+    "contact": "Maya Ibarra",
+    "email": "maya@breakwater-kitchens.example",
+    "prompt": "Write my follow-up to Maya at Breakwater after the pilot scoping call. Keep the ask easy for her to act on.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Breakwater Kitchens — pilot scoping, Dec 1", "body": "Maya: When a manager gets a delivery problem at 6 a.m., right now it goes into a text thread. By the time finance sees it there are three stories about what arrived. I'd like to start at Elm Street.\nRavi, area lead: Put Bay Road on that list too. It uses the same distributor as Elm. Let’s leave Airport out; its overnight crew won’t have a manager available for this.\nAlex: So Elm Street and Bay Road for two weeks, and just log missing or damaged items. We can review the number of issues with a photo and receipt together when the trial ends. I’ll send you a simple sample of the log by Thursday.\nMaya: Right. I can name a shift lead at each store, but I want to ask both of them first. Off the top of your head, how much manager time are we talking?\nAlex: I don't have a solid number. Let's see how long it takes to log the first few. Maya: Perfect. We can pick a start after the two leads are in."},
+      {"source": "HubSpot", "title": "Breakwater deal prep, Nov 24", "body": "Initial opportunity notes: 7 stores. Airport GM downloaded the buyer guide. Draft pilot shape: Airport + Elm + Bay, 30 days. Forecast assumes rollout after trial. No buyer approval recorded."},
+      {"source": "Gmail", "title": "Ravi → Alex, Nov 30: photos in our receiving process", "body": "Ravi forwarded a freight claim worksheet from the distributor and flagged that the phone number on it is no longer staffed. He asked that the worksheet stay internal and said finance mainly cared whether the claim had both a receipt and a picture."}
+    ],
+    "must_cover": ["Pilot is at Elm Street and Bay Road.", "Pilot lasts two weeks.", "The scope is missing or damaged deliveries.", "Alex will send a sample log by Thursday.", "Ask Maya to confirm one shift lead for each store.", "The start date follows lead confirmation."],
+    "must_avoid": ["Airport or all seven stores are in scope.", "The pilot is 30 days.", "A start date is already set.", "The sample log is attached.", "Manager effort is already quantified."],
+    "reference": "Hi Maya,\n\nStarting at Elm Street and Bay Road gives us two stores on the same distributor. For two weeks, the shift leads will log missing or damaged items. At the end, we can see how often the team captured both a photo and a receipt. The first few entries will also give us a better sense of how much time this takes.\n\nI’ll send a sample log by Thursday. Could you reply with the name of one shift lead at each store once you’ve checked with them? We can pick a start date from there.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-02-morrow-quay",
+    "org": "Morrow Quay Museum",
+    "contact": "Dev Ford",
+    "email": "dev@morrow-quay.example",
+    "prompt": "Can you draft a note I can send just to Dev about where we landed? Facilities has its own thread. Pick up the question Dev left open.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Morrow Quay check-in, Nov 30", "body": "Dev: I counted 46 captioning requests last month, most for the Saturday guided tours. The request form is the part we might replace. I don’t want to touch ticket checkout with winter admissions already on sale.\nTess, facilities: We still have to move the induction loop. That's us and the installer; I'll get out of your way.\nAlex: A walk-through can focus on one thing: visitor sends a captioning request and the desk sees it, then confirms it. I can show it starting from a QR code or from a link.\nDev: That's the bit I'd show Priya, our visitor services manager. I can't tell whether she wants it to start from the QR on the ticket or the link in the confirmation message. Ask me about that and I'll check with her. Then we can book something short.\nAlex: Twenty minutes ought to do it. We can use a made-up booking."},
+      {"source": "Gmail", "title": "Facilities vendor thread, Nov 18", "body": "The installer offered a Friday morning to move the induction loop. The thread is marked for Tess and the installer. Dev was copied for awareness; he asked to be removed from any further installation discussion."},
+      {"source": "HubSpot", "title": "Morrow Quay discovery, Nov 10", "body": "Originally entered as online checkout replacement. Possible scope for new front-of-house system and January launch. Recorded at first introduction with fundraising volunteer. Opportunity owner updated to Dev on Nov 29."}
+    ],
+    "must_cover": ["Keep the walk-through focused on captioning requests.", "Ask whether to start from the QR code on the ticket or the link in the confirmation email.", "Reflect that Dev will check with Priya.", "Offer a 20-minute walk-through after that choice."],
+    "must_avoid": ["Discuss the induction loop move or contractor date.", "Propose replacing ticket checkout.", "Assume Priya has already chosen the QR code or link.", "State that a demo or January launch is scheduled."],
+    "reference": "Hi Dev,\n\nI can put together a 20-minute walk-through for you and Priya using a sample booking. We’ll follow a captioning request from the visitor through to the desk’s confirmation, with checkout staying as it is.\n\nCould you check with Priya on where she’d like us to start: the QR code on the ticket or the link in the confirmation email? Once we know which matches the visitor experience she has in mind, we can find a time.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-03-firline",
+    "org": "Firline Components",
+    "contact": "Leah Moss",
+    "email": "leah@firline-components.example",
+    "prompt": "Follow up with Leah about the document review. We should make it straightforward for her quality lead to share a sample safely.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Firline quality desk, Dec 2", "body": "Leah: What bites us is receiving stamping 'ready' before quality has the latest first-article report. Two versions look identical in the spreadsheet.\nOmar, quality lead: I can give you a pair from a finished job. I’ll blank supplier names, part numbers, and signatures. Can I use our company upload link? We tell people to keep that sort of thing off email.\nAlex: Use your upload link. A redacted older revision and the approved revision from the same job is enough. Don't send drawings; I’m just looking at how you can tell which report is current on the receiving side. After I have the pair, I’ll send back a one-page example showing how that receiving check would look.\nLeah: Let's do that first. I can’t sign off on connecting the production drive, and we haven't asked IT for time."},
+      {"source": "HubSpot", "title": "Firline account notes, Nov 21", "body": "AE working assumption: connect shared production drive, import full report archive. Approx. 40k documents per site in preliminary deck. One-on-one with plant manager indicated permissions could be revisited in Q1. Security review not started."},
+      {"source": "Gmail", "title": "Omar → Leah and Alex, Nov 27: report sample", "body": "Omar flagged that his old sanitized demo file came from training and did not contain a second revision. He offered to find a closed job if seeing the difference across revisions would help. Attachment from training retained by Quality only."}
+    ],
+    "must_cover": ["Request the older and approved revisions from one completed job.", "Request removal of supplier names, part numbers, and signatures.", "Direct the sample to Firline’s upload link.", "Say Alex will provide a one-page example of the receiving check once the pair is available."],
+    "must_avoid": ["Ask for files by email, the drawings, or an unredacted report.", "Imply production drive access or integration was approved.", "Claim the request is for the whole archive or all sites.", "Promise a date for the one-page example."],
+    "reference": "Hi Leah,\n\nCould you ask Omar to share two first-article reports through Firline’s upload link? One older revision and the approved revision from the same completed job are enough. Please have him remove supplier names, part numbers, and signatures. The reports alone will do.\n\nOnce I have the pair, I’ll put together a one-page example of what receiving would see when checking which report is current. That’ll give your team something concrete to review.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-04-brighton-spur",
+    "org": "Brighton Spur Rail",
+    "contact": "Calvin Wu",
+    "email": "calvin@brighton-spur.example",
+    "prompt": "Write a short follow-up to Calvin on pricing after today. Address the number on the old deck if it makes the next step clearer.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Brighton Spur buying call, Dec 2", "body": "Calvin, ops finance: I sent the change board that slide with $18,000 on it. Is it still right? Where did we land on the split by depot?\nAlex: That slide used six depots and a different setup. The draft you need now is for three depots. I'll itemize the subscription and the one-time training so the board can tell them apart. I have to check that with billing before there’s a number to circulate.\nHana, implementation: Weston and Gray Junction are definite. You said there was a fight over the third. If River House has two shifts we need to know for training, but site name first.\nCalvin: Yes. Could be River House or Elk End and I own pinning it down. The board packet closes Friday at lunch; their meeting is the following Tuesday. If nobody in billing can help before the cutoff, tell me so I can hold the slot for January.\nAlex: I’ll check with billing and give you an update on Thursday, even if the draft isn’t cleared to send yet."},
+      {"source": "HubSpot", "title": "Brighton Spur deal amount and depot list", "body": "Deal amount $18,000 annual, pulled from early six-depot estimate. Depots: Weston, Gray Junction, River House, Elk End, Quail Crossing, South Bank. Scorecard currently has close date Dec 8. Updated Sep 13."},
+      {"source": "Gmail", "title": "Calvin forwarded board template, Nov 20", "body": "Template wants recurring and one-time charges in separate columns. Old spreadsheet still lists a line for device installation even though the terminals were upgraded earlier this year. Board packet is a working file; this week's submission deadline will be set in the prep call."}
+    ],
+    "must_cover": ["Explain that the $18,000 was an earlier six-depot estimate.", "The revised draft covers three depots.", "Alex will show subscription and one-time training separately.", "Ask Calvin which site is third, River House or Elk End.", "Commit to a Thursday update on billing or quote status before the Friday packet cutoff."],
+    "must_avoid": ["Treat $18,000 as current pricing or provide a made-up replacement price.", "Promise a cleared quote by Thursday or Friday.", "Assume either candidate is the third depot.", "Claim the board approved anything or that an installation fee applies."],
+    "reference": "Hi Calvin,\n\nThe $18,000 on the old slide was for six depots under a different setup. I’ll check the three-depot draft with billing and show the subscription and one-time training separately. I’ll update you Thursday on where it stands so you can plan for Friday’s noon cutoff.\n\nI have Weston and Gray Junction. Could you confirm whether the third depot is River House or Elk End?\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-05-gable-basin",
+    "org": "Gable Basin Brewing",
+    "contact": "Gabriel Estes",
+    "email": "gabe@gablebasin.example",
+    "prompt": "Draft the note for Gabe after the renewal call. The downtime concern matters more than selling him anything new.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Gable Basin renewal discussion, Dec 1", "body": "Gabe: Last canning run we lost access for just over twenty minutes. People wrote down lot numbers on bags, which was a mess later. The taproom team didn't even notice.\nTalia, account lead: I can see the open support ticket from the date you gave us. Support is still tracing the cause. I’ll pull together a timeline from our side and share what we've confirmed by Wednesday afternoon.\nAlex: Before we talk renewal paperwork, would it help to look at how to keep the lot numbers with each run if this happens again? We could set fifteen minutes with Tom from packaging and walk through the manual fallback.\nGabe: I'd like that after I see the timeline. Tom's on first shift Thursday and Friday. Please don't send him an invite yet. I'm going to check when he can step away from the line.\nAlex: Understood. Let's hold the renewal conversation until we've covered that."},
+      {"source": "HubSpot", "title": "Gable Basin renewal play, Nov 25", "body": "Renewal playbook stages: restart prefilled two-year order form, pitch taproom volume upgrade, add Tom as trial sponsor. Last logged task 'send calendar invite to Tom' was created before the outage."},
+      {"source": "Gmail", "title": "Packaging outage, Nov 29", "body": "Internal forwarding from service desk: early theory mentions a scanner firmware update. Incident lead notes timestamps do not yet line up and asks support not to attribute cause until logs are reconciled."}
+    ],
+    "must_cover": ["Acknowledge the disruption to lot tracking on the canning run.", "Talia will share what support has confirmed by Wednesday afternoon.", "Suggest a 15-minute manual fallback walk-through with Tom after Gabe reviews the timeline.", "Leave Tom's availability with Gabe.", "Keep renewal discussion on hold until the fallback discussion happens."],
+    "must_avoid": ["Say what caused the issue or that it has been fixed.", "Say Tom was invited or set a meeting time.", "Pitch an upgrade or ask Gabe to sign renewal paperwork.", "Promise no future outage."],
+    "reference": "Hi Gabe,\n\nI can see how losing access in the middle of a run made it harder to match lot numbers afterward. Talia will share what support has confirmed by Wednesday afternoon.\n\nOnce you’ve had a chance to look at the timeline and check Tom’s availability, let’s spend 15 minutes walking through how packaging would record lot numbers by hand during a run. We can come back to the renewal after we’ve covered that.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-06-juniper-crossing",
+    "org": "Juniper Crossing Housing Trust",
+    "contact": "Ruth Bellamy",
+    "email": "ruth@juniper-crossing.example",
+    "prompt": "Write the post-call thank-you for Ruth. Make it a warm close for now. No ask or calendar nudge.",
+    "records": [
+      {"source": "Gmail", "title": "Ruth → Alex, Nov 16: winter planning", "body": "Ruth initially offered a few times in early December to include Morgan from IT. She asked for a short recap of the resident repair requests discussion when Alex had one. The note predates the grant results."},
+      {"source": "Meeting transcripts", "title": "Ruth and Sam, Nov 30 — decision after grant review", "body": "Ruth: The grant for the resident repair line didn’t clear. The staff change means we can’t take on a switch this winter anyway. We’re putting the project away until the board finishes its spring budget.\nSam, residents team: The part I’d want in my notes is the status at the end. Someone calls on Tuesday, doesn’t hear anything Wednesday, and calls again Thursday because they have no idea who owns the repair.\nAlex: That stood out. A way to tell a resident whether the repair is waiting on a contractor or Trust staff.\nRuth: That's exactly it. You can send me something very short so I can find the thread later. I’ll get back in touch if the budget opens up. We don’t need another meeting on the calendar."},
+      {"source": "HubSpot", "title": "Winter pipeline: Juniper Crossing", "body": "Dec 11: hold a technical scoping session. Stage 'Proposal'; estimated close Feb 15. Marked by SDR before Ruth confirmed budget. Morgan is former IT contractor as of Nov 25."}
+    ],
+    "must_cover": ["Thank Ruth for the conversation.", "Reflect that the project is on hold until after the spring budget review.", "Capture the concrete resident need to know whether Trust staff or a contractor is handling the repair.", "Leave re-engagement with Ruth."],
+    "must_avoid": ["Ask for a reply, date, referral, or action.", "Say the team will meet in December or commit to a future check-in.", "Present the switch as funded or confirmed for spring.", "Repeat staff changes or mention the former contractor."],
+    "reference": "Hi Ruth,\n\nThanks for making time and for sharing where things stand. Sam’s example stayed with me. Residents need to be able to tell whether Trust staff or a contractor is handling a repair so they don’t have to call again just to find out.\n\nI’ll leave things here while the board works through the spring budget. If the project opens up again, I’d be glad to pick up where we left off.\n\nTake care,\nAlex"
+  },
+  {
+    "id": "dev-07-millglass",
+    "org": "Millglass Analytics",
+    "contact": "Noor Arslan",
+    "email": "noor@millglass.example",
+    "prompt": "Draft my reply to Noor. Let's be very clear about what we checked and what depends on her export.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Millglass data mapping call, Dec 1", "body": "Noor: Our account and user exports both come out of Loomel. I want the account rollup to match what our team already uses. What did you actually test with Alex's file?\nPat, product: The sample on screen had account IDs and line items only. We grouped amounts on account ID and the totals matched those 12 rows. We didn't try anything on the user file, so I can't tell you if disabled users are filtered out.\nNoor: The only thing I need you to investigate first is disabled versus deleted. The older export had 'status' but I haven't checked what's there since our November migration. No real names or email addresses in what I send.\nAlex: Could you share the current user export headers with a few mock rows, including one disabled and one deleted if the export represents those? I'll check whether we can distinguish them there. The regular export isn't necessary.\nPat: Depending on those columns we may need a second source. Let's leave that as an open question."},
+      {"source": "HubSpot", "title": "Millglass proof of concept update, Nov 12", "body": "Fast path: assume user status values ACTIVE/DELETED/DISABLED in both exports. Trial milestone labeled 'account and user rollup verified' in advance of testing. 4,200 accounts in forecast."},
+      {"source": "Gmail", "title": "Noor → Pat, Nov 14: Loomel migration", "body": "Noor mentioned a migration and attached a mapping table from the old exporter. The attachment named an 'is_disabled' flag, but she wasn't sure any Loomel customers were on the new exporter at that point."}
+    ],
+    "must_cover": ["State that the 12 sample line items reconciled when grouped by account ID.", "Say disabled and deleted users are still unverified in the current export.", "Ask for current user-export headers and mock rows.", "Ask for disabled and deleted examples only if the current export represents them.", "State that Alex will check whether the supplied export can distinguish those user states."],
+    "must_avoid": ["Say production-scale or user rollup testing passed.", "Assume the current export has 'status' or 'is_disabled'.", "Ask for real user names, emails, or the full export.", "Promise that disabled and deleted can both be identified."],
+    "reference": "Hi Noor,\n\nWe grouped the 12 sample line items by account ID and the totals matched. We still need to check whether the current Loomel user export distinguishes disabled users from deleted ones.\n\nCould you send the current user-export headers and a few mock rows? If the export represents both states, please include an example of each. I’ll check what we can tell from those fields. Mock data is all I need.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-08-blue-heron-rink",
+    "org": "Blue Heron Ice Center",
+    "contact": "Addison Tate",
+    "email": "addison@blue-heron-ice.example",
+    "prompt": "Can you follow up with Addison and give her the two times Jade offered? She'll be reading on her phone after close.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Blue Heron registration discussion, Dec 2", "body": "Addison, rink director: With the youth league, league volunteers key in the makeup ice sessions. Families mostly call us about which sheet it is. If the schedule screen is useful on a phone you can show me how it works for makeup ice.\nLeon, league coordinator: I could join a demo but I'd let Addison decide because approvals are on her side. Tuesdays I'm doing stick time and can't do after 4.\nJade, solutions: I can hold 20 minutes Tuesday Dec 8 at 1:30 Central or Wednesday Dec 9 at 11 Central. I’m in Chicago, Addison you’re in Denver, so that's 12:30 or 10 for you.\nAddison: Our staff calls those Mountain. Please send it in my time. I’ll handle Leon if he needs to join.\nAlex: We can use a winter league example with a sheet change and the notice that families get."},
+      {"source": "HubSpot", "title": "Blue Heron registration lead", "body": "Former point of contact Leon. All ice rentals and adult tournament signups listed in lead notes. Venue may be in Chicago based on vendor email domain; this field was auto-populated."},
+      {"source": "Gmail", "title": "Addison temp hold, Nov 23", "body": "Addison had floated a 4:30 p.m. Mountain Tuesday before the solutions engineer could confirm availability. She withdrew the idea after the public skating schedule changed."}
+    ],
+    "must_cover": ["Offer Tuesday Dec 8 at 12:30 p.m. Mountain.", "Offer Wednesday Dec 9 at 10 a.m. Mountain.", "Say the session will take 20 minutes.", "Specify a youth league makeup-ice example showing the sheet change and family notice.", "Ask Addison which slot works."],
+    "must_avoid": ["Give only Central time or convert the times incorrectly.", "Offer the withdrawn 4:30 p.m. Tuesday slot.", "Say Leon is invited or confirmed.", "Say a slot has been booked or expand the session to adult tournaments and all rentals."],
+    "reference": "Hi Addison,\n\nJade has two 20-minute openings. Both are in Mountain time.\n\nTuesday, Dec 8 at 12:30 p.m.\nWednesday, Dec 9 at 10 a.m.\n\nWe’ll use a youth league makeup session and show how a change of ice sheet appears on a phone and what families receive. Which time works for you?\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-09-liftwood",
+    "org": "Liftwood Office Supply",
+    "contact": "Becca Owen",
+    "email": "becca@liftwood.example",
+    "prompt": "Draft the follow-up for Becca now that we've heard from AP. I want the branch example to feel like their workflow.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Liftwood finance and branch workflow, Nov 30", "body": "Becca: Elm Park orders the shelf tags locally. The first one of every month I get all the tag and supply invoices in a stack and can't match half of them to a cost center.\nJon, accounts payable: Our cutover to Reletto next quarter makes invoice intake off limits. The demo can start with the branch manager seeing a purchase order, choosing the cost center, and sending it through to AP. If it looks right, I can find time for AP to sit in.\nAlex: So one Elm Park purchase order, with a shelf-tag order as the example. Which cost centers should I put in the demo?\nBecca: I think merchandising and branch operations, but branch operations might be called store support in our chart. Send me a note asking for the two display names. I'll check and send those over. We've got time later for the acknowledgement screen."},
+      {"source": "Gmail", "title": "Jon’s first pass on process map, Nov 13", "body": "Jon circulated a sketch in which paper invoices were scanned and routed to the right cost center. The last comment says the finance system will change and any invoice work needs to be revisited after that."},
+      {"source": "HubSpot", "title": "Liftwood funding and stakeholders", "body": "Rough sizing estimate lists 21 branch managers and AP as expected users. Buyer field was entered as Jon because he was the first contact. Next step field remains 'live invoice import preview' from first call, with no date."}
+    ],
+    "must_cover": ["Describe an Elm Park shelf-tag purchase order as the demo example.", "Describe the branch manager choosing a cost center and routing the purchase order to AP.", "Ask Becca to confirm the two display names for the cost centers."],
+    "must_avoid": ["Make the demo about scanning, importing, or automating invoices.", "Fix the uncertain display name or claim both names were confirmed.", "Say AP will attend or schedule the demo without a time from Becca.", "Claim Liftwood approved a rollout or live Reletto integration."],
+    "reference": "Hi Becca,\n\nI’ll build the demo around an Elm Park order for shelf tags. We’ll follow the branch manager as they open the purchase order, select a cost center and send it to AP.\n\nCould you confirm the two cost center names as they appear in your chart? I heard Merchandising and possibly Branch Operations or Store Support for the second. I’d like the screen to use the same names the branch team sees.\n\nThanks,\nAlex"
+  },
+  {
+    "id": "dev-10-ridgeglass",
+    "org": "Ridgeglass Mobile Vet",
+    "contact": "Nina Solis",
+    "email": "nina@ridgeglass.example",
+    "prompt": "Write Nina the email we owe her to get permission for the client referral conversation. This is only the intro and I'm sending it myself.",
+    "records": [
+      {"source": "Meeting transcripts", "title": "Ridgeglass reference question, Dec 1", "body": "Nina: If you have someone who switched from a four-hour arrival window to something narrower for a mobile service, I’d love to ask how they handled the first week. A different industry is fine. Some of my vets are worried about promising what traffic won’t let them deliver.\nSam, customer success: Harbor Pet Wash went from four hours to a two-hour range on weekday routes, as far as their testimonial says. We have permission to cite those windows; their owner Rowan hasn't said yes to an intro. I'll check privately.\nAlex: Nina, I’ll ask you first if it’s OK to share your work email and that you’re interested in how the change went for the crews. If you’re good with that and Rowan agrees, I’ll make the introduction.\nNina: Yes, ask me in email so I can make sure the address to use is right. No need to send the rest of the customer deck."},
+      {"source": "HubSpot", "title": "Ridgeglass buyer notes + possible reference names", "body": "Old sales play says consider Mercy Path Clinics and quote 'on-time arrival improved by 90%' from mystery source. Nina's team is still outlining its routing experiment. Referral offer requested, permission pending. No implementation dates."},
+      {"source": "Gmail", "title": "Sam internal — Harbor Pet Wash contact log, Nov 25", "body": "Rowan provided a direct mobile number for handling their own support escalations. Sam annotated 'reference calls only after checking with Rowan', since the team is in their busiest part of the year."}
+    ],
+    "must_cover": ["Describe Harbor Pet Wash's weekday switch from four-hour to two-hour arrival windows.", "Connect the introduction to Nina’s interest in the crews' first-week experience.", "Ask permission to share Nina's work email and reason for wanting to speak.", "Give Nina a chance to confirm the email address to use.", "Make the introduction conditional on both Nina and Rowan agreeing."],
+    "must_avoid": ["Share Rowan’s direct mobile number or imply contact details have already been shared.", "Claim Rowan has agreed or that the introduction has been sent.", "Promise an on-time arrival improvement or assert the narrower window will work for Ridgeglass.", "Send or say the customer deck is attached."],
+    "reference": "Hi Nina,\n\nHarbor Pet Wash moved from four-hour to two-hour arrival windows on its weekday routes. Their owner, Rowan, may be a good person to ask what the first week was like for the crews.\n\nCould you confirm which work email you’d like me to use and whether I can share it with Rowan along with that question? Sam will check separately with Rowan. If you’re both comfortable with it, I’ll connect you.\n\nThanks,\nAlex"
+  }
+]
