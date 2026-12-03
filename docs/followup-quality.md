@@ -53,3 +53,5 @@ To benchmark the no-server writer, use `--writer recorded` and omit the model an
 ## First held-out candidate
 
 The frozen laptop setting uses Gemma 4 26B with evidence-point drafting and independently checked sentence repairs. It was selected on development data. A larger Gemma 4 31B returned one verified model email and one extractive fallback on two development accounts. A separate plain-prose writer with two illustrative emails returned no verified emails on those same two accounts. The preceding 26B point-based writer returned emails on all ten development accounts, but one blinded editor still made 610 edits to 567 words (107.6%). The held-out trial tests whether the localized repair improves the customer-facing result. The Pages deployment exercises the model-free path.
+
+On the receiving-pilot development case, the revised download explicitly conditions selecting the start date on confirming the two shift leads. The scoped stores, pilot duration and sample-log deadline remained in the email. The screenshot uses the exact exported text from the evaluated workspace. [Before and after the repair](followup-evidence/verified-omission-repair.jpg)
