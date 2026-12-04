@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from workspace_keychain import WorkspaceKeychain
 
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
-GOOGLE_CREDENTIALS = "https://console.cloud.google.com/apis/credentials"
+GOOGLE_CREDENTIALS = "https://console.developers.google.com/auth/clients"
 GOOGLE_SCOPE = "https://www.googleapis.com/auth/"
 DRAGON_URL = "https://taming-the-dragon.web.app/mcp"
 LOCAL_SOURCE = "Local folders"
@@ -66,7 +67,12 @@ DEFINITIONS = {
     "drive": (
         "Google Drive",
         GOOGLE_CREDENTIALS,
-        CLIENT + (field("folder_id", "Destination folder ID", placeholder="Optional"),),
+        (
+            field(
+                "source_folder_ids", "Folders to sync", "textarea",
+                "Paste one Google Drive folder link or ID per line",
+            ),
+        ) + CLIENT + (field("folder_id", "Destination folder ID", placeholder="Optional"),),
         True,
     ),
     "hubspot": (
@@ -83,7 +89,7 @@ DEFINITIONS = {
     ),
     "notion": (
         "Notion",
-        "https://www.notion.so/my-integrations",
+        "https://app.notion.com/developers/connections",
         (
             field(
                 "page_id",
@@ -113,7 +119,7 @@ DEFINITIONS = {
     ),
     "slack": (
         "Slack",
-        "https://api.slack.com/apps",
+        "https://api.slack.com/apps?new_app=1",
         (
             field(
                 "channel_ids",
@@ -125,7 +131,7 @@ DEFINITIONS = {
     ),
     "transcripts": (
         "Meeting transcripts",
-        "https://app.fireflies.ai/integrations",
+        "https://app.fireflies.ai/integrations/custom/fireflies",
         (),
         False,
     ),
@@ -145,6 +151,113 @@ READ_SCOPES = {
     "drive": ("drive.readonly",),
 }
 WRITE_SCOPES = {"gmail": "gmail.compose", "drive": "drive.file"}
+# Where each connector's credential comes from: a setup hint plus direct links
+# to the provider pages that issue keys or host the sign-in step.
+SETUP = {
+    "gmail": {
+        "hint": (
+            "Enable the Gmail API, configure the consent screen, and add "
+            "yourself as a test user. Create a Desktop app OAuth client, save "
+            "its ID and secret here, then choose Authorize to sign in with "
+            "Google. Testing-mode approvals expire after 7 days."
+        ),
+        "links": (
+            ("Enable the Gmail API", "https://console.cloud.google.com/apis/enableflow;apiid=gmail.googleapis.com"),
+            ("Create an OAuth client", GOOGLE_CREDENTIALS),
+            ("Add a test user", "https://console.developers.google.com/auth/audience"),
+        ),
+    },
+    "calendar": {
+        "hint": (
+            "Enable the Google Calendar API, configure the consent screen, "
+            "and add yourself as a test user. Create a Desktop app OAuth "
+            "client, save its ID and secret here, then choose Authorize to "
+            "sign in with Google."
+        ),
+        "links": (
+            ("Enable the Calendar API", "https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com"),
+            ("Create an OAuth client", GOOGLE_CREDENTIALS),
+            ("Add a test user", "https://console.developers.google.com/auth/audience"),
+        ),
+    },
+    "drive": {
+        "hint": (
+            "Enable the Google Drive API, configure the consent screen, and "
+            "add yourself as a test user. Create a Desktop app OAuth client, "
+            "save its ID and secret here, then choose Authorize to sign in "
+            "with Google."
+        ),
+        "links": (
+            ("Enable the Drive API", "https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com"),
+            ("Create an OAuth client", GOOGLE_CREDENTIALS),
+            ("Add a test user", "https://console.developers.google.com/auth/audience"),
+        ),
+    },
+    "hubspot": {
+        "hint": (
+            "HubSpot retired legacy private app creation. Create a service "
+            "key under Settings > Integrations > Service keys and copy it. "
+            "An existing private app token still works."
+        ),
+        "links": (
+            ("Service key guide", "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys"),
+            ("Open HubSpot settings", "https://app.hubspot.com/"),
+        ),
+    },
+    "notion": {
+        "hint": (
+            "Create an internal connection in Notion's developer portal, copy "
+            "its API token, and share the pages you want imported through "
+            "Content access or the page's Connections menu."
+        ),
+        "links": (
+            ("Create a connection", "https://app.notion.com/developers/connections"),
+            ("Internal connection guide", "https://developers.notion.com/guides/connections-and-tokens/internal-connections"),
+        ),
+    },
+    "asana": {
+        "hint": (
+            "Create a personal access token in Asana for an account that can "
+            "read the workspaces you want to sync."
+        ),
+        "links": (
+            ("Create a personal access token", "https://app.asana.com/0/my-apps"),
+            ("Token guide", "https://developers.asana.com/docs/personal-access-token"),
+        ),
+    },
+    "slack": {
+        "hint": (
+            "Create a Slack app, add the conversation read and history "
+            "scopes, and install it to your workspace. Paste the user OAuth "
+            "token (xoxp-) to include private channels and DMs; a bot token "
+            "(xoxb-) only reads conversations the app was invited to."
+        ),
+        "links": (
+            ("Create a Slack app", "https://api.slack.com/apps?new_app=1"),
+            ("History method scopes", "https://docs.slack.dev/reference/methods/conversations.history/"),
+        ),
+    },
+    "transcripts": {
+        "hint": (
+            "Copy the Fireflies API key from Integrations > Fireflies API (or "
+            "Settings > Developer settings). The free plan works with rate "
+            "limits; sharing decides which transcripts it can read."
+        ),
+        "links": (
+            ("Copy your Fireflies API key", "https://app.fireflies.ai/integrations/custom/fireflies"),
+            ("API authentication", "https://docs.fireflies.ai/fundamentals/authorization"),
+        ),
+    },
+    "dragon": {
+        "hint": (
+            "Sign in to Dragon and open Account > Connections > MCP "
+            "connections > Manage. Choose Read only for sync or Read and "
+            "write for approved task delivery, then create the connection; "
+            "the token is shown once."
+        ),
+        "links": (("Create a Dragon token", "https://taming-the-dragon.web.app/"),),
+    },
+}
 
 
 def connection_key(source):
@@ -180,6 +293,23 @@ def _callback(callback_url):
     ):
         raise ValueError("OAuth must return to this app's loopback address.")
     return callback_url
+
+
+def drive_folder_ids(value):
+    if not isinstance(value, str) or len(value) > 8192:
+        raise ValueError("Enter Google Drive folder links or IDs.")
+    folders = set()
+    for part in re.split(r"[\s,]+", value):
+        if not part:
+            continue
+        if "://" in part:
+            url = urlsplit(part)
+            match = re.fullmatch(r"/drive/(?:u/\d+/)?folders/([\w-]+)/?", url.path)
+            part = match.group(1) if match and url.netloc == "drive.google.com" and url.scheme == "https" else ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", part) or part == "root":
+            raise ValueError("Enter a specific Google Drive folder link or ID on each line.")
+        folders.add(part)
+    return "\n".join(sorted(folders))
 
 
 class CloudConnections:
@@ -306,16 +436,21 @@ class CloudConnections:
                 "configured": bool(settings),
                 "oauth": False,
                 "setup_url": "",
+                "setup_links": [],
+                "setup_hint": "",
                 "supports_write": False,
                 "supports_send": False,
                 "allow_write": False,
                 "allow_send": False,
             }
         name, setup_url, fields, writable = DEFINITIONS[key]
+        setup = SETUP.get(key, {})
         result = {
             "name": name,
             "key": key,
             "setup_url": setup_url,
+            "setup_links": [list(link) for link in setup.get("links", ())],
+            "setup_hint": setup.get("hint", ""),
             "oauth": key in READ_SCOPES,
             "fields": [TOKEN, *fields],
             "configured": bool(settings),
@@ -415,7 +550,7 @@ class CloudConnections:
             text_fields -= {"client_secret"}
             secret = None
             for name in set(options) & text_fields:
-                value = _text_option(options[name], 1024)
+                value = drive_folder_ids(options[name]) if name == "source_folder_ids" else _text_option(options[name], 1024)
                 if name == "base_url" and value and value != DRAGON_URL:
                     # A custom Dragon deployment must be explicitly named in the setup.
                     _https_endpoint(value)

@@ -110,7 +110,7 @@ def tombstone(source_id):
 
 
 class Sync:
-    def __init__(self, source, cursor):
+    def __init__(self, source, cursor, progress=None):
         self.source = source
         self.prior = cursor.get("inventory", {})
         self.inventory = dict(self.prior)
@@ -118,8 +118,40 @@ class Sync:
         self.changed = {}
         self.initial = not cursor
         self.retry = None
+        self.progress = progress
+        self.backfill = None
+        self.records_checked = 0
+        self.requests_completed = 0
+
+    def report_backfill(
+        self, checked, unit, total=None, *, estimated=False, known_remaining=None
+    ):
+        self.backfill = {"checked": checked, "unit": unit, "total": total}
+        if estimated:
+            self.backfill["estimated"] = True
+        if known_remaining is not None:
+            self.backfill["known_remaining"] = known_remaining
+        if self.progress:
+            self.progress(backfill=self.backfill)
+
+    def track(self, items, unit, *, queued=0, complete_inventory=True):
+        total = len(items) + queued
+
+        def report(checked):
+            if complete_inventory:
+                self.report_backfill(checked, unit, total)
+            else:
+                self.report_backfill(checked, unit, known_remaining=total - checked)
+
+        report(0)
+        for checked, item in enumerate(items, 1):
+            yield item
+            report(checked)
 
     def add(self, row, *, force=False):
+        self.records_checked += 1
+        if self.progress:
+            self.progress(records_checked=self.records_checked)
         key = row["source_id"]
         fingerprint = hashlib.sha256(
             json.dumps(row, sort_keys=True, ensure_ascii=False).encode()
@@ -174,7 +206,16 @@ class CloudAdapter:
         self.reader = reader
 
     def status(self):
-        return self.connections.options(self.key)["status"]
+        return self._sync_status(self.connections.options(self.key))
+
+    def _sync_status(self, settings):
+        if (
+            self.key == "drive"
+            and settings["status"] == "connected"
+            and not settings.get("source_folder_ids")
+        ):
+            return "setup required"
+        return settings["status"]
 
     def epoch(self):
         settings = self.connections.options(self.key)
@@ -185,7 +226,7 @@ class CloudAdapter:
 
     def catching_up(self, cursor):
         settings = self.connections.options(self.key)
-        if settings["status"] != "connected":
+        if self._sync_status(settings) != "connected":
             return False
         if (
             cursor.get("cloud_version") != 1
@@ -197,6 +238,16 @@ class CloudAdapter:
             return bool(cursor["backlog"])
         return self._state_has_backlog(cursor.get("state", {}))
 
+    def backfill_progress(self, cursor):
+        settings = self.connections.options(self.key)
+        if (
+            self._sync_status(settings) == "connected"
+            and cursor.get("epoch") == settings["connection_id"]
+            and cursor.get("scope") == scope_hash(settings)
+        ):
+            return cursor.get("backfill_progress")
+        return None
+
     def _state_has_backlog(self, state):
         if self.key == "gmail":
             return bool(
@@ -205,9 +256,7 @@ class CloudAdapter:
                 or state.get("gmail_history_pages")
             )
         if self.key == "drive":
-            return bool(
-                state.get("drive_backfills") or state.get("drive_delta_pending")
-            )
+            return bool(state.get("drive_pending"))
         if self.key == "calendar":
             return bool(state.get("calendar_pages"))
         if self.key == "slack":
@@ -232,30 +281,46 @@ class CloudAdapter:
                 )
         return None
 
-    def pull(self, remote, cursor):
-        return self._pull(cursor, self._read_online)
+    def pull_with_progress(self, remote, cursor, progress):
+        return self.pull(remote, cursor, progress=progress)
+
+    def pull(self, remote, cursor, *, progress=None):
+        return self._pull(cursor, self._read_online, progress=progress)
 
     def _read_online(self, settings, sync):
         token = self.connections.token(self.key)
+        drive_scope = scope_hash(settings) if self.key == "drive" else None
 
         def request(url, **options):
-            return self.connections.http(url, token=token, **options)
+            if drive_scope and self.retry_context() != drive_scope:
+                raise ProviderError("Drive folder selections changed during sync.")
+            result = self.connections.http(url, token=token, **options)
+            if sync.progress:
+                sync.requests_completed += 1
+                sync.progress(requests_completed=sync.requests_completed)
+            return result
 
         self.reader(request, settings, sync)
 
-    def _pull(self, cursor, read):
+    def _pull(self, cursor, read, *, progress=None):
         settings = self.connections.options(self.key)
-        if settings["status"] != "connected":
+        if self._sync_status(settings) != "connected":
             return Pull([], cursor)
         scope = scope_hash(settings)
         compatible = cursor.get("cloud_version") == 1
         epoch = settings["connection_id"]
         old_epoch = cursor.get("epoch") if compatible else None
         same_account = compatible and old_epoch == epoch
-        sync = Sync(self.name, cursor if same_account else {})
+        sync = Sync(self.name, cursor if same_account else {}, progress)
         if same_account and cursor.get("scope") != scope:
             sync.state.clear()
             sync.initial = True
+        elif same_account and cursor.get("backlog"):
+            saved_progress = cursor.get("backfill_progress")
+            if not saved_progress or saved_progress["unit"] == "records":
+                sync.records_checked = (
+                    saved_progress["checked"] if saved_progress else len(sync.inventory)
+                )
         context = self.retry_context()
         read(settings, sync)
         if (
@@ -266,6 +331,9 @@ class CloudAdapter:
                 "The connection changed during sync. The next sync will retry."
             )
         pulled = sync.pull(scope)
+        backlog = self._state_has_backlog(pulled.cursor["state"])
+        if backlog and sync.backfill is None:
+            sync.report_backfill(sync.records_checked, "records")
         retired = (
             [
                 {
@@ -285,7 +353,8 @@ class CloudAdapter:
             {
                 **pulled.cursor,
                 "epoch": epoch,
-                "backlog": self._state_has_backlog(pulled.cursor["state"]),
+                "backlog": backlog,
+                **({"backfill_progress": sync.backfill} if backlog else {}),
             },
             pulled.retry,
         )
@@ -303,6 +372,8 @@ def scope_hash(settings):
             "calendar_ids",
         )
     }
+    if "source_folder_ids" in settings:
+        scope["source_folder_ids"] = settings["source_folder_ids"]
     return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
 
 

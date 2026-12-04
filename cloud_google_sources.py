@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import posixpath
 import re
 import zipfile
@@ -9,6 +10,7 @@ from email.utils import getaddresses
 from xml.etree import ElementTree
 
 from cloud_adapters import (
+    CloudAdapter,
     continuation,
     data,
     escaped,
@@ -25,7 +27,9 @@ from cloud_http import ProviderError
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 CALENDAR = "https://www.googleapis.com/calendar/v3"
 DRIVE = "https://www.googleapis.com/drive/v3"
-DRIVE_PAGE_SIZE = 50
+DRIVE_IMPORT_BATCH = 10
+DRIVE_EXPORT_TIMEOUT = 60
+DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 
 
 DRIVE_FIELDS = (
@@ -177,6 +181,7 @@ def read_gmail(request, settings, sync):
     cursor = sync.state.get("history")
     pending_history = sync.state.get("gmail_history_pages")
     full_sync = None
+    seen = None
     if cursor:
         try:
             identities, high_water, pending_history = gmail_history_page(
@@ -209,6 +214,10 @@ def read_gmail(request, settings, sync):
             sync.state.pop("gmail_backfill", None)
             return read_gmail(request, settings, sync)
         identities = {item["id"] for item in rows(page, "threads") if item.get("id")}
+        seen = set(full_sync["seen"])
+        estimate = page.get("resultSizeEstimate", full_sync.get("total"))
+        total = estimate if isinstance(estimate, int) and estimate >= 0 else None
+        sync.report_backfill(len(seen), "threads", total, estimated=total is not None)
     for identity in sorted(identities):
         try:
             result = gmail_thread(request, identity, own_email)
@@ -220,8 +229,12 @@ def read_gmail(request, settings, sync):
             sync.add(result)
         else:
             sync.remove(identity)
+        if seen is not None:
+            seen.add(identity)
+            sync.report_backfill(
+                len(seen), "threads", total, estimated=total is not None
+            )
     if full_sync is not None:
-        seen = set(full_sync["seen"]) | identities
         tokens = set(full_sync.get("tokens", ()))
         if full_sync["next"]:
             tokens.add(full_sync["next"])
@@ -232,8 +245,10 @@ def read_gmail(request, settings, sync):
                 "next": next_page,
                 "seen": sorted(seen),
                 "tokens": sorted(tokens),
+                "total": total,
             }
             return
+        sync.report_backfill(len(seen), "threads", len(seen))
         sync.reconcile(seen)
         sync.state.pop("gmail_backfill", None)
         sync.state["gmail_initial_delta"] = True
@@ -329,10 +344,53 @@ def read_calendar(request, settings, sync):
             for item in rows(page, "items")
             if item.get("id")
         ]
+    calendars = sorted(set(calendars))
     previous = sync.state.get("calendars", {})
     checkpoints = sync.state.get("calendar_pages", {})
+    backfilling = bool(checkpoints or set(calendars) - previous.keys())
+    finished = (
+        (set(calendars) & previous.keys()) - checkpoints.keys()
+        if backfilling
+        else set()
+    )
+    estimate = sync.state.get("calendar_backfill_estimate", {}) if backfilling else {}
+    if backfilling and estimate.get("calendars") != calendars:
+        sync.report_backfill(len(finished), "calendars", len(calendars))
+        estimate = {
+            "calendars": calendars,
+            "counts": calendar_event_counts(request, calendars),
+        }
+    counts = estimate.get("counts")
+    prior_scanned = sync.state.get("calendar_backfill_scanned", {})
+    scanned = (
+        {
+            calendar: prior_scanned[calendar]
+            for calendar in calendars
+            if calendar in prior_scanned
+        }
+        if counts
+        else {}
+    )
+    if counts:
+        for calendar in calendars:
+            scanned.setdefault(
+                calendar,
+                counts[calendar]
+                if calendar in finished
+                else len(checkpoints.get(calendar, {}).get("seen", ())),
+            )
+
+    def report_progress():
+        if counts:
+            sync.report_backfill(
+                sum(scanned.values()), "events", sum(counts.values()), estimated=True
+            )
+        else:
+            sync.report_backfill(len(finished), "calendars", len(calendars))
+
+    report_progress()
     latest, pending = {}, {}
-    for calendar in sorted(set(calendars)):
+    for calendar in calendars:
         url = f"{CALENDAR}/calendars/{escaped(calendar)}/events"
         options = {"showDeleted": "true", "maxResults": 100}
         cursor = previous.get(calendar)
@@ -345,6 +403,8 @@ def read_calendar(request, settings, sync):
             if error.status == 410 and (cursor or checkpoint):
                 cursor = None
                 checkpoint = None
+                if counts:
+                    scanned[calendar] = 0
                 changes, token, next_page = calendar_page(
                     request, url, options, calendar, cursor, checkpoint
                 )
@@ -357,6 +417,7 @@ def read_calendar(request, settings, sync):
                 sync.add(row)
         if next_page:
             pending[calendar] = next_page
+            finished.discard(calendar)
         elif not cursor:
             sync.reconcile(
                 set(checkpoint.get("seen", ()) if checkpoint else ())
@@ -365,12 +426,52 @@ def read_calendar(request, settings, sync):
                     key.rsplit("/", 1)[0] == calendar
                 ),
             )
+        if not next_page:
+            finished.add(calendar)
+        if counts and not cursor:
+            scanned[calendar] += len(changes)
+        report_progress()
         if token:
             latest[calendar] = token
     allowed = {*latest, *pending}
     sync.reconcile(set(), belongs=lambda key: key.rsplit("/", 1)[0] not in allowed)
     sync.state["calendars"] = latest
     sync.state["calendar_pages"] = pending
+    if pending and estimate:
+        sync.state.update(
+            calendar_backfill_estimate=estimate, calendar_backfill_scanned=scanned
+        )
+    else:
+        sync.state.pop("calendar_backfill_estimate", None)
+        sync.state.pop("calendar_backfill_scanned", None)
+
+
+def calendar_event_counts(request, calendars):
+    pages_left = 24
+    result = {}
+    for calendar in calendars:
+        url = f"{CALENDAR}/calendars/{escaped(calendar)}/events"
+        ids = set()
+        try:
+            for page in google_pages(
+                request,
+                url,
+                {
+                    "showDeleted": "true",
+                    "maxResults": 2500,
+                    "fields": "nextPageToken,items(id)",
+                },
+            ):
+                ids.update(row["id"] for row in rows(page, "items") if row.get("id"))
+                pages_left -= 1
+                if not pages_left:
+                    return None
+        except ProviderError as error:
+            if error.status == 429 or error.retry_after:
+                raise
+            return None
+        result[calendar] = len(ids)
+    return result
 
 
 def calendar_page(request, url, options, calendar, cursor, checkpoint):
@@ -568,7 +669,10 @@ def drive_record(request, file):
     try:
         if export:
             raw = request(
-                f"{endpoint}/export", query={"mimeType": export}, response="bytes"
+                f"{endpoint}/export",
+                query={"mimeType": export},
+                response="bytes",
+                timeout=DRIVE_EXPORT_TIMEOUT,
             )
         else:
             raw = request(
@@ -601,145 +705,100 @@ def drive_record(request, file):
     )
 
 
-def read_drive(request, settings, sync):
-    drives = [
-        item["id"]
-        for page in google_pages(request, f"{DRIVE}/drives", {"pageSize": 100})
-        for item in rows(page, "drives")
-        if item.get("id")
-    ]
-    sources = {"user", *drives}
-    previous = sync.state.get("drives", {})
-    scope_inventory = sync.state.get("scope_inventory", {})
-    existing_backfills = sync.state.get("drive_backfills", {})
-    latest, backfills = {}, {}
-    refreshed = {}
-    available = set()
-    partial_delta = False
-    for scope in sorted(sources):
-        drive = {"driveId": scope} if scope != "user" else {}
-        shared = {"supportsAllDrives": "true"}
-        before = previous.get(scope)
-        existing = set(scope_inventory.get(scope, []))
-        backfill = existing_backfills.get(scope)
-        if before and not backfill:
-            try:
-                after, existing, more_changes = drive_changes(
-                    request, sync, drive, shared, before, existing
-                )
-                partial_delta |= more_changes
-            except ProviderError as error:
-                if error.status not in (404, 410):
-                    raise
-                before = ""
-        if backfill or not before:
-            after, seen, pending = drive_full(request, sync, drive, shared, backfill)
-            if pending:
-                # Keep last complete knowledge until a full inventory is available.
-                backfills[scope] = pending
-            else:
-                existing = seen
-                partial_delta = True
-        if after:
-            latest[scope] = after
-        refreshed[scope] = sorted(existing)
-        available |= existing
-    if not backfills and not partial_delta:
-        sync.reconcile(available)
-    sync.state.update(
-        drives=latest,
-        scope_inventory=refreshed,
-        drive_backfills=backfills,
-        drive_delta_pending=partial_delta,
-    )
-    sync.state.pop("changes", None)
-
-
-def drive_full(request, sync, drive, shared, backfill):
-    baseline = (
-        backfill["baseline"]
-        if backfill
-        else data(
-            request(f"{DRIVE}/changes/startPageToken", query={**shared, **drive})
-        ).get("startPageToken")
-    )
-    if not baseline:
-        raise ProviderError("Google Drive did not return a synchronization cursor.")
-    mime = " or ".join(f"mimeType = '{kind}'" for kind in sorted(DRIVE_DOCUMENTS))
-    query = {
-        "q": f"trashed = false and ({mime})",
-        "fields": f"nextPageToken,incompleteSearch,files({DRIVE_FIELDS})",
-        "pageSize": DRIVE_PAGE_SIZE,
-        "includeItemsFromAllDrives": "true",
-        "corpora": "drive" if drive else "user",
-        **shared,
-        **drive,
-    }
-    if backfill:
-        query["pageToken"] = backfill["next"]
-    try:
-        page = data(request(f"{DRIVE}/files", query=query))
-    except ProviderError as error:
-        if not backfill or error.status not in (400, 404, 410):
-            raise
-        # A rejected list token must restart the inventory from its first page.
-        return drive_full(request, sync, drive, shared, None)
-    if page.get("incompleteSearch"):
-        raise ProviderError(
-            "Google Drive returned an incomplete inventory. Sync will retry."
+def drive_folder_inventory(request, folders):
+    pending = {}
+    for identity in folders:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", identity) or identity == "root":
+            raise ProviderError("Select specific Google Drive folders in Connections.")
+        folder = data(
+            request(
+                f"{DRIVE}/files/{escaped(identity)}",
+                query={
+                    "fields": "id,mimeType,trashed,driveId",
+                    "supportsAllDrives": "true",
+                },
+            )
         )
-    existing = set(backfill["seen"]) if backfill else set()
-    for file in rows(page, "files"):
-        if file.get("id") and not (row := drive_record(request, file)).get("deleted"):
-            sync.add(row)
-            existing.add(row["source_id"])
-    seen_tokens = set(backfill.get("tokens", ())) if backfill else set()
-    next_page = continuation(page.get("nextPageToken"), seen_tokens)
-    if not next_page:
-        return baseline, existing, None
-    return (
-        "",
-        existing,
-        {
-            "baseline": baseline,
-            "next": next_page,
-            "seen": sorted(existing),
-            "tokens": sorted(seen_tokens),
-        },
+        if folder.get("mimeType") != DRIVE_FOLDER_MIME or folder.get("trashed"):
+            raise ProviderError("A selected Google Drive item is no longer a folder.")
+        pending[identity] = folder.get("driveId")
+    visited = set()
+    files = {}
+    types = " or ".join(
+        f"mimeType = '{kind}'" for kind in sorted(DRIVE_DOCUMENTS | {DRIVE_FOLDER_MIME})
     )
+    while pending:
+        folder, drive = pending.popitem()
+        if folder in visited:
+            continue
+        visited.add(folder)
+        query = {
+            "q": f"'{folder}' in parents and trashed = false and ({types})",
+            "fields": f"nextPageToken,incompleteSearch,files({DRIVE_FIELDS},parents)",
+            "pageSize": 1000,
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+            **(
+                {"corpora": "drive", "driveId": drive} if drive else {"corpora": "user"}
+            ),
+        }
+        for page in google_pages(request, f"{DRIVE}/files", query):
+            if page.get("incompleteSearch"):
+                raise ProviderError(
+                    "Google Drive returned an incomplete folder inventory."
+                )
+            for item in rows(page, "files", required=True):
+                identity = item.get("id", "")
+                if (
+                    not re.fullmatch(r"[A-Za-z0-9_-]+", identity)
+                    or folder not in item.get("parents", ())
+                    or item.get("trashed")
+                ):
+                    continue
+                if item.get("mimeType") == DRIVE_FOLDER_MIME:
+                    pending.setdefault(identity, drive)
+                elif item.get("mimeType") in DRIVE_DOCUMENTS:
+                    files[identity] = item
+    return files
 
 
-def drive_changes(request, sync, drive, shared, before, existing):
-    query = {
-        "pageToken": before,
-        "includeRemoved": "true",
-        "includeItemsFromAllDrives": "true",
-        "pageSize": DRIVE_PAGE_SIZE,
-        "fields": f"nextPageToken,newStartPageToken,changes(fileId,removed,file({DRIVE_FIELDS}))",
-        **shared,
-        **drive,
+def read_drive(request, settings, sync):
+    folders = list_option(settings.get("source_folder_ids"))
+    if not folders:
+        return
+    files = drive_folder_inventory(request, folders)
+    versions = {
+        identity: str(
+            file.get("version")
+            or file.get("modifiedTime")
+            or json.dumps(file, sort_keys=True)
+        )
+        for identity, file in files.items()
     }
-    page = data(request(f"{DRIVE}/changes", query=query))
-    for change in rows(page, "changes"):
-        identity = change.get("fileId")
-        file = change.get("file", {})
-        if not identity:
-            continue
-        if (
-            change.get("removed")
-            or file.get("trashed")
-            or file.get("mimeType") not in DRIVE_DOCUMENTS
-        ):
-            existing.discard(identity)
-            continue
-        row = drive_record(request, file)
+    previous = sync.state.get("drive_file_versions", {})
+    checked = {
+        identity: version
+        for identity, version in versions.items()
+        if previous.get(identity) == version
+    }
+    pending = sorted(files.keys() - checked.keys())
+    sync.report_backfill(len(checked), "files", len(files))
+    sync.reconcile(files)
+    for identity in pending[:DRIVE_IMPORT_BATCH]:
+        try:
+            row = drive_record(request, files[identity])
+        except ProviderError as error:
+            retry = CloudAdapter.failure(error)
+            if not retry:
+                raise
+            sync.retry = retry
+            break
         if row.get("deleted"):
-            existing.discard(identity)
+            sync.remove(identity)
         else:
             sync.add(row)
-            existing.add(identity)
-    next_page = continuation(page.get("nextPageToken"), {before})
-    after = next_page or page.get("newStartPageToken")
-    if not after:
-        raise ProviderError("Google Drive did not return a synchronization cursor.")
-    return after, existing, bool(next_page)
+        checked[identity] = versions[identity]
+        sync.report_backfill(len(checked), "files", len(files))
+    sync.state.update(
+        drive_file_versions=checked, drive_pending=len(files) - len(checked)
+    )

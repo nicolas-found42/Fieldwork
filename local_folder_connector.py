@@ -307,7 +307,10 @@ class FolderConnector:
                 ):
                     yield path
 
-    def pull(self, remote, cursor):
+    def pull_with_progress(self, remote, cursor, progress):
+        return self.pull(remote, cursor, progress=progress)
+
+    def pull(self, remote, cursor, *, progress=None):
         from datetime import UTC, datetime
 
         old_files = cursor.get("files", {})
@@ -320,114 +323,120 @@ class FolderConnector:
             if self.reserved_files
             else set()
         )
-        for root, _ in roots.values():
-            for path in self._paths_under(root):
-                if path in reserved or DRAGON_EXPORT_NAME.fullmatch(
-                    path.name.casefold()
-                ):
-                    continue
-                identity = "file-" + fingerprint(str(path))[:32]
-                if identity in files:
-                    continue
-                info = path.stat()
-                prior = old_files.get(identity, {})
-                signature = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
-                files[identity] = {"stat": signature}
-                markdown = path.suffix.casefold() == ".md"
-                decoder_matches = (
-                    not markdown or prior.get("decoder") == MARKDOWN_DECODER
+        paths = list(
+            dict.fromkeys(
+                path
+                for root, _ in roots.values()
+                for path in self._paths_under(root)
+                if path not in reserved
+                and not DRAGON_EXPORT_NAME.fullmatch(path.name.casefold())
+            )
+        )
+        for checked, path in enumerate(paths):
+            if progress:
+                progress(
+                    backfill={"checked": checked, "total": len(paths), "unit": "files"}
                 )
-                if prior.get("stat") == signature and (
-                    decoder_matches
-                    and not prior.get("issue")
-                    or prior.get("issue")
-                    and clock < prior.get("retry_at", 0)
-                ):
-                    files[identity] = prior
-                    continue
-                if info.st_size > MAX_FILE_BYTES:
-                    # Preserve a previously imported copy if a file grows unexpectedly.
-                    files[identity] = {
-                        **prior,
-                        "stat": signature,
-                        "issue": "exceeds 32 MB",
-                        "retry_at": clock + 3600,
+            identity = "file-" + fingerprint(str(path))[:32]
+            info = path.stat()
+            prior = old_files.get(identity, {})
+            signature = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+            files[identity] = {"stat": signature}
+            markdown = path.suffix.casefold() == ".md"
+            decoder_matches = not markdown or prior.get("decoder") == MARKDOWN_DECODER
+            if prior.get("stat") == signature and (
+                decoder_matches
+                and not prior.get("issue")
+                or prior.get("issue")
+                and clock < prior.get("retry_at", 0)
+            ):
+                files[identity] = prior
+                continue
+            if info.st_size > MAX_FILE_BYTES:
+                # Preserve a previously imported copy if a file grows unexpectedly.
+                files[identity] = {
+                    **prior,
+                    "stat": signature,
+                    "issue": "exceeds 32 MB",
+                    "retry_at": clock + 3600,
+                }
+                continue
+            try:
+                contents = read_document(path)
+            except (
+                OSError,
+                ValueError,
+                subprocess.SubprocessError,
+                zipfile.BadZipFile,
+                ElementTree.ParseError,
+            ):
+                # Keep the last valid copy and retry after an extraction failure.
+                files[identity] = {
+                    **prior,
+                    "stat": signature,
+                    "issue": "could not be read",
+                    "retry_at": clock + 300,
+                }
+                continue
+            # A write during extraction can expose a partial document.
+            latest = path.stat()
+            if signature != [
+                latest.st_dev,
+                latest.st_ino,
+                latest.st_size,
+                latest.st_mtime_ns,
+            ]:
+                files[identity] = {
+                    **prior,
+                    "issue": "changed during import",
+                    "retry_at": clock,
+                }
+                continue
+            title, body, metadata = ("", contents, {})
+            if markdown:
+                title, body, metadata = markdown_fields(contents)
+                files[identity]["decoder"] = MARKDOWN_DECODER
+            if (
+                not body.strip()
+                and info.st_size
+                and path.suffix.casefold() in OFFICE_SUFFIXES | {".pdf"}
+            ):
+                files[identity] = {
+                    **prior,
+                    "stat": signature,
+                    "issue": "has no extractable text",
+                    "retry_at": clock + 300,
+                }
+                continue
+            current = fingerprint(json.dumps([title, body, metadata], sort_keys=True))
+            files[identity]["hash"] = current
+            if prior.get("hash") == current:
+                continue
+            if body.strip():
+                changes.append(
+                    {
+                        "source_id": identity,
+                        "source": self.name,
+                        "title": safe_note_title(title or path.stem),
+                        "body": body.strip(),
+                        "url": "file://" + quote(str(path)),
+                        "folder": "meetings"
+                        if path.suffix.casefold() in {".srt", ".vtt"}
+                        else "plans",
+                        "modified_at": datetime.fromtimestamp(
+                            info.st_mtime, UTC
+                        ).isoformat(),
+                        **metadata,
                     }
-                    continue
-                try:
-                    contents = read_document(path)
-                except (
-                    OSError,
-                    ValueError,
-                    subprocess.SubprocessError,
-                    zipfile.BadZipFile,
-                    ElementTree.ParseError,
-                ):
-                    # Keep the last valid copy and retry after an extraction failure.
-                    files[identity] = {
-                        **prior,
-                        "stat": signature,
-                        "issue": "could not be read",
-                        "retry_at": clock + 300,
-                    }
-                    continue
-                # A write during extraction can expose a partial document.
-                latest = path.stat()
-                if signature != [
-                    latest.st_dev,
-                    latest.st_ino,
-                    latest.st_size,
-                    latest.st_mtime_ns,
-                ]:
-                    files[identity] = {
-                        **prior,
-                        "issue": "changed during import",
-                        "retry_at": clock,
-                    }
-                    continue
-                title, body, metadata = ("", contents, {})
-                if markdown:
-                    title, body, metadata = markdown_fields(contents)
-                    files[identity]["decoder"] = MARKDOWN_DECODER
-                if (
-                    not body.strip()
-                    and info.st_size
-                    and path.suffix.casefold() in OFFICE_SUFFIXES | {".pdf"}
-                ):
-                    files[identity] = {
-                        **prior,
-                        "stat": signature,
-                        "issue": "has no extractable text",
-                        "retry_at": clock + 300,
-                    }
-                    continue
-                current = fingerprint(
-                    json.dumps([title, body, metadata], sort_keys=True)
                 )
-                files[identity]["hash"] = current
-                if prior.get("hash") == current:
-                    continue
-                if body.strip():
-                    changes.append(
-                        {
-                            "source_id": identity,
-                            "source": self.name,
-                            "title": safe_note_title(title or path.stem),
-                            "body": body.strip(),
-                            "url": "file://" + quote(str(path)),
-                            "folder": "meetings"
-                            if path.suffix.casefold() in {".srt", ".vtt"}
-                            else "plans",
-                            "modified_at": datetime.fromtimestamp(
-                                info.st_mtime, UTC
-                            ).isoformat(),
-                            **metadata,
-                        }
-                    )
-                elif prior.get("hash"):
-                    changes.append(
-                        {"source_id": identity, "source": self.name, "deleted": True}
-                    )
+            elif prior.get("hash"):
+                changes.append(
+                    {"source_id": identity, "source": self.name, "deleted": True}
+                )
+        if progress:
+            progress(
+                backfill={"checked": len(paths), "total": len(paths), "unit": "files"}
+            )
         changes.extend(
             {"source_id": identity, "source": self.name, "deleted": True}
             for identity in old_files.keys() - files.keys()

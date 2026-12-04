@@ -80,12 +80,57 @@ class PersonalWorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate"):
             Desk(self.root, mode="demo")
 
+    def test_clear_drive_cache_requires_pause_and_preserves_other_sources(self):
+        from golden_eval import import_snapshot
+
+        import_snapshot(
+            self.desk,
+            [
+                {
+                    "source": "Google Drive",
+                    "title": "Drive fixture",
+                    "body": "Drive source text.",
+                },
+                {
+                    "source": "Gmail",
+                    "title": "Gmail fixture",
+                    "body": "Gmail source text.",
+                },
+            ],
+            "Pier Group",
+            "Lena Day",
+            "lena@pier.example",
+        )
+        with self.desk.tx() as db:
+            paths = {
+                row["source"]: self.desk.vault.root / path
+                for row, path in self.desk.vault._raw_rows(db)
+            }
+        self.assertTrue(paths["Google Drive"].exists())
+        with self.assertRaisesRegex(ValueError, "Pause sync"):
+            self.desk.action("clear_drive_records", {"confirm": True})
+        self.desk.action("connection", {"online": False})
+        with self.assertRaisesRegex(ValueError, "confirm"):
+            self.desk.action("clear_drive_records", {})
+        state = self.desk.action("clear_drive_records", {"confirm": True})
+        self.assertFalse(state["sync_enabled"])
+        self.assertFalse(paths["Google Drive"].exists())
+        self.assertTrue(paths["Gmail"].exists())
+        source = next(row for row in state["sources"] if row["name"] == "Google Drive")
+        self.assertEqual(source["cached_count"], 0)
+        self.assertFalse(source["cursor"])
+
     def test_sync_fetch_does_not_hold_the_desk_or_apply_after_pause(self):
         fetch_started = threading.Event()
         release = threading.Event()
         errors = []
 
-        def fetch(_plan, _remote):
+        def fetch(_plan, _remote, *, on_progress):
+            on_progress(
+                "Google Drive",
+                phase="checking",
+                backfill={"unit": "files", "total": 12, "checked": 3},
+            )
             fetch_started.set()
             if not release.wait(5):
                 raise TimeoutError("Sync was holding the desk.")
@@ -105,12 +150,19 @@ class PersonalWorkspaceTest(unittest.TestCase):
             thread.start()
             try:
                 self.assertTrue(fetch_started.wait(5))
+                self.assertEqual(
+                    self.desk.state()["sync_progress"]["Google Drive"]["backfill"][
+                        "checked"
+                    ],
+                    3,
+                )
                 self.assertTrue(
                     self.desk.action("session", {"active": True})["session"]
                 )
                 self.assertFalse(
                     self.desk.action("connection", {"online": False})["online"]
                 )
+                self.assertEqual(self.desk.state()["sync_progress"], {})
             finally:
                 release.set()
                 thread.join(5)

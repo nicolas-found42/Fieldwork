@@ -548,44 +548,96 @@ function connectionStatus(item) {
   return ["Not connected", "neutral"];
 }
 
+function syncAge(date) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 1000));
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+function syncTime(date) {
+  return `<time data-sync-age datetime="${esc(date)}" title="${esc(stamp(date))}">${syncAge(date)}</time>`;
+}
+
+function connectorProgress(name, progress, saved) {
+  if (!progress && !saved) return "";
+  const { phase, started_at: started, records_checked: records, requests_completed: requests } = progress || {};
+  const overall = progress?.backfill || saved;
+  const age = started ? ` · Started ${syncTime(started)}` : "";
+  const saving = phase === "saving" ? " · Waiting to save" : "";
+  if (overall) {
+    const { checked, total, unit, estimated, known_remaining: knownRemaining } = overall;
+    const checkedText = checked.toLocaleString();
+    if (total == null) {
+      const remaining = knownRemaining ? `At least ${knownRemaining.toLocaleString()} left` : "Total still unknown";
+      return `<p class="meta">${checkedText} ${esc(unit)} checked · ${remaining}${saving}</p>`;
+    }
+    const left = Math.max(0, total - checked);
+    const percent = total ? Math.min(100, Math.floor(checked / total * 100)) : 100;
+    const estimate = estimated ? "~" : "";
+    const remaining = estimated && !left ? "Estimate reached · checking for more" : `${estimate}${left.toLocaleString()} left`;
+    return `<div class="connector-progress">
+      <p class="meta">${checkedText} / ${estimate}${total.toLocaleString()} ${esc(unit)} overall · ${remaining} · ${estimate}${percent}%${saving}</p>
+      <progress max="${Math.max(1, total)}" value="${total ? Math.min(checked, total) : 1}" aria-label="${esc(`${name} overall sync progress`)}"></progress>
+    </div>`;
+  }
+  if (phase === "saving") return `<p class="meta">Check finished · Waiting to save</p>`;
+  const status = records ? `${records} ${records === 1 ? "record" : "records"} checked`
+    : requests ? `${requests} provider ${requests === 1 ? "request" : "requests"} completed` : "Checking source…";
+  return `<p class="meta">${status}${age}</p>`;
+}
+
 function connectionCards() {
   const items = state.connections || [];
   if (!items.length) return '<p class="sub">No source connections are available.</p>';
   return items.map((item) => {
     const sync = state.sources?.find(({ name }) => name === item.name);
+    const progress = state.sync_progress?.[item.name];
     const isFolder = item.name === "Local folders";
+    const needsDriveFolders = item.key === "drive" && item.status === "connected" && !item.source_folder_ids;
     let [label, color] = connectionStatus(sync?.status === "paused" ? { status: "paused" } : item);
-    if (sync?.status === "error") [label, color] = ["Sync needs attention", "warn"];
+    if (needsDriveFolders) [label, color] = ["Choose folders", "neutral"];
+    else if (progress) [label, color] = [progress.phase === "saving" ? "Saving" : "Syncing", "neutral"];
+    else if (sync?.status === "error") [label, color] = ["Sync needs attention", "warn"];
     else if (sync?.catching_up && sync.status !== "paused") {
-      label = state.online || isFolder || state.syncing ? "Import in progress" : "Waiting to reconnect";
+      label = !isFolder && state.sync_enabled === false ? "Sync paused"
+        : state.online || isFolder || state.syncing ? "Import in progress" : "Waiting to reconnect";
       color = "neutral";
     }
     const configured = item.configured || item.status === "connected";
     const oauthReady = item.oauth && item.client_id && state.online;
+    const credentials = (item.setup_links || []).find(([, url]) => externalURL(url));
     return `<article class="panel connection-card">
       <div class="between"><h2>${esc(item.name)}</h2>${badge(label, color)}</div>
       ${item.account_label ? `<p class="muted">${esc(item.account_label)}</p>` : ""}
       ${isFolder && item.paths?.length ? `<p class="meta">${item.paths.length} ${item.paths.length === 1 ? "folder" : "folders"}</p>` : ""}
-      ${sync && item.status === "connected" ? `<p class="meta">${esc(sync.count ?? 0)} vault records${sync.last_sync ? ` · Synced ${esc(stamp(sync.last_sync))}` : ` · ${esc(cursorStatus(sync))}`}</p>` : ""}
-      ${item.error || sync?.detail ? `<p class="callout">${esc(item.error || sync.detail)}</p>` : ""}
-      ${sync?.retry_at ? `<p class="hint">Next automatic retry · ${esc(stamp(sync.retry_at))}</p>` : ""}
+      ${sync && item.status === "connected" ? `<p class="meta">${Number(sync.count ?? 0).toLocaleString()} vault records${sync.last_sync ? ` · Synced ${syncTime(sync.last_sync)}` : ` · ${esc(cursorStatus(sync))}`}</p>` : ""}
+      ${needsDriveFolders ? '<p class="meta">Drive sync needs at least one selected folder.</p>' : connectorProgress(item.name, progress, sync?.backfill_progress)}
+      ${!progress && (item.error || sync?.detail) ? `<p class="callout">${esc(item.error || sync.detail)}</p>` : ""}
+      ${!progress && Date.parse(sync?.retry_at) > Date.now() ? `<p class="hint">Next automatic retry · ${esc(stamp(sync.retry_at))}</p>` : ""}
       ${isFolder && Number(sync?.skipped_count) > 0 ? `<details class="folder-skips">
         <summary>${esc(sync.skipped_count)} ${Number(sync.skipped_count) === 1 ? "file skipped" : "files skipped"}</summary>
         ${Array.isArray(sync.skipped_detail) ? `<ul>${sync.skipped_detail.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`
           : `<p class="hint preserve">${esc(sync.skipped_detail || "Some files could not be imported.")}</p>`}</details>` : ""}
       <div class="wrap actions">${btn(configured ? "Configure" : "Set up", "connection-form", "small", attr("id", item.key || item.name))}
+        ${!configured && credentials ? `<a class="quiet-link" href="${esc(externalURL(credentials[1]))}" target="_blank" rel="noopener noreferrer">${esc(credentials[0])}</a>` : ""}
         ${oauthReady ? btn(item.status === "connected" ? "Authorize again" : "Authorize", "authorize-source", "small quiet", attr("id", item.key)) : ""}
+        ${item.key === "drive" && sync?.cached_count ? btn("Clear local records", "clear-drive-form", "small quiet", "", state.sync_enabled || state.syncing) : ""}
         ${configured ? btn("Disconnect", "disconnect-form", "small quiet", attr("id", item.key || item.name)) : ""}</div>
     </article>`;
   }).join("");
 }
 
 function syncSummary() {
-  const lastSync = stamp(state.last_synced);
+  const lastSync = state.last_synced;
+  const active = Object.entries(state.sync_progress || {}).find(([, progress]) => progress.phase === "checking");
+  const activity = active ? `Syncing ${esc(active[0])}…` : "Checking connected sources…";
   return `<div class="between sync-bar">
-    <div><h2>Vault sync</h2><p class="hint">${state.syncing ? "Checking connected sources…" : state.sync_enabled === false
-      ? "Source sync is paused. Local drafting is available." : state.online
-        ? lastSync ? `Last synced ${esc(lastSync)}` : "Connected sources sync automatically."
+    <div><h2>Vault sync</h2><p class="hint">${state.sync_enabled === false
+      ? "Source sync is paused. Local drafting is available." : state.syncing ? activity : state.online
+        ? lastSync ? `Last synced ${syncTime(lastSync)}` : "Connected sources sync automatically."
         : "Waiting for a network connection. Local drafting is available."}</p></div>
     <div class="wrap">${btn("Sync now", "sync-now", "small", "", !state.online || state.syncing)}
       ${btn(state.sync_enabled === false ? "Resume sync" : "Pause sync", "connection", "small quiet")}</div></div>
@@ -1382,9 +1434,17 @@ function connectionForm(id) {
   if (!item) return;
   const local = item.name === "Local folders";
   const setup = externalURL(item.setup_url);
+  const setupLinks = (item.setup_links || [])
+    .map(([label, url]) => externalURL(url) && `<a class="quiet-link" href="${esc(externalURL(url))}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`)
+    .filter(Boolean)
+    .join(" · ");
+  const setupHint = item.setup_hint || (item.oauth
+    ? "Save a desktop OAuth client, then authorize your account when ready."
+    : "You can save this setup and add an access token when ready.");
   const fields = (item.fields || []).map((field, index) => {
     const id = `connection-field-${index}`;
     if (field.type === "checkbox") return `<label class="check"><input id="${id}" type="checkbox" name="${esc(field.name)}"> ${esc(field.label)}</label>`;
+    if (field.type === "textarea") return `<label for="${id}">${esc(field.label)}</label><textarea id="${id}" name="${esc(field.name)}" rows="3" spellcheck="false" placeholder="${esc(field.placeholder || "")}">${esc(item[field.name])}</textarea><p class="hint">Subfolders are included. Save your choices before resuming sync.</p>`;
     const secret = field.type === "password";
     return `<label for="${id}">${esc(field.label)}</label><input id="${id}" name="${esc(field.name)}"
       type="${field.type === "url" ? "url" : secret ? "password" : "text"}" ${secret ? 'autocomplete="new-password"' : 'spellcheck="false"'}
@@ -1392,8 +1452,9 @@ function connectionForm(id) {
   });
   openModal("connection", "Source connection", `<h2>${esc(item.name)}</h2>
     ${local ? '<p class="hint">Enter an absolute folder path on each line. Fieldwork imports supported documents from those folders.</p>'
-      : `<p class="hint">${item.oauth ? "Save a desktop OAuth client, then authorize your account when ready." : "You can save this setup and add an access token when ready."}</p>`}
-    ${setup ? `<p><a class="quiet-link" href="${esc(setup)}" target="_blank" rel="noopener noreferrer">Open ${esc(item.name)} setup</a></p>` : ""}
+      : `<p class="hint">${esc(setupHint)}</p>`}
+    ${local ? "" : setupLinks ? `<p class="hint">${setupLinks}</p>`
+      : setup ? `<p><a class="quiet-link" href="${esc(setup)}" target="_blank" rel="noopener noreferrer">Open ${esc(item.name)} setup</a></p>` : ""}
     <form id="connection-setup" class="settings-form" ${attr("source", id)}>
       ${local ? `<label for="folder-paths">Folder paths</label><textarea id="folder-paths" name="paths" spellcheck="false">${esc((item.paths || []).join("\n"))}</textarea>`
         : `<label for="connection-account">Account label</label><input id="connection-account" name="account_label" value="${esc(item.account_label)}" placeholder="Optional" maxlength="120">${fields.join("")}`}
@@ -1409,6 +1470,14 @@ function disconnectForm(id) {
   openModal("disconnect", "Source connection", `<h2>Disconnect ${esc(item.name)}?</h2>
     <p>This stops sync and delivery through this connection.</p>
     <div class="wrap actions">${btn("Disconnect", "disconnect-source", "primary", attr("id", id))}${btn("Cancel", "cancel-dialog")}</div>`);
+}
+
+function clearDriveForm() {
+  const count = state.sources?.find(({ name }) => name === "Google Drive")?.cached_count;
+  if (!count || state.sync_enabled || state.syncing) return;
+  openModal("clear-drive", "Google Drive", `<h2>Clear ${count.toLocaleString()} local Drive records?</h2>
+    <p>This clears Fieldwork’s imported copies and search entries from this Mac. Google Drive files, the saved connection, and manually edited note files are preserved.</p>
+    <div class="wrap actions">${btn("Clear local records", "clear-drive-records", "primary")}${btn("Cancel", "cancel-dialog", "quiet")}</div>`);
 }
 
 function authorizeSource(id) {
@@ -1518,10 +1587,10 @@ function applyMutation(action, previous, args) {
     toast("Source sync requested.");
     return;
   }
-  if (["configure_connection", "disconnect_source", "add_account", "resolve_delivery"].includes(action)) {
+  if (["configure_connection", "disconnect_source", "clear_drive_records", "add_account", "resolve_delivery"].includes(action)) {
     if (action === "add_account" && state.response?.account) selected = state.response.account;
     if ($("#modal").open) $("#modal").close();
-    toast({ configure_connection: "Connection setup saved.", disconnect_source: "Source disconnected.",
+    toast({ configure_connection: "Connection setup saved.", disconnect_source: "Source disconnected.", clear_drive_records: "Local Google Drive records cleared.",
       add_account: "Account added.", resolve_delivery: "Delivery receipt saved." }[action]);
   }
   if (action === "save_voice_profile") toast("Writing profile saved.");
@@ -1617,6 +1686,12 @@ function schedule() {
     } catch {
       // A local engine restart can interrupt one poll. Explicit actions report errors.
     } finally {
+      if (view === "connections") {
+        for (const time of document.querySelectorAll("time[data-sync-age]")) {
+          const age = syncAge(time.dateTime);
+          if (time.textContent !== age) time.textContent = age;
+        }
+      }
       schedule();
     }
   }, wait);
@@ -1949,6 +2024,8 @@ document.addEventListener("click", (event) => {
   if (!button || button.disabled) return;
   const { action, id, returnJob, preset, example, ids, format, kind, primary, duplicate, destination } = button.dataset;
   if (action === "connection-form") return connectionForm(id);
+  if (action === "clear-drive-form") return clearDriveForm();
+  if (action === "clear-drive-records" && !mutationCount) return post("clear_drive_records", { confirm: true });
   if (action === "disconnect-form") return disconnectForm(id);
   if (action === "add-account-form") return showAccountForm();
   if (action === "resolve-delivery-form") return showResolutionForm(id, destination);

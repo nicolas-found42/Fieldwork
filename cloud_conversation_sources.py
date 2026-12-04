@@ -194,6 +194,29 @@ def read_slack(request, settings, sync):
     candidates = sorted(
         by_channel, key=lambda key: (by_channel[key].get("checked", 0), key)
     )
+    completed = {key for key, channel in by_channel.items() if channel.get("audited")}
+    backfilling = len(completed) < len(by_channel)
+    total = len(by_channel) if backfilling else len(candidates[:3])
+    if not backfilling:
+        completed.clear()
+    sync.report_backfill(len(completed), "channels", total)
+
+    def report_messages(current, checked, count):
+        known = {key: by_channel[key].get("history_count") for key in completed}
+        if not backfilling or None in known.values():
+            return
+        known[current] = count
+        remaining_channels = len(by_channel) - len(known)
+        known_total = sum(known.values())
+        if known_total or not remaining_channels:
+            estimate = round(known_total * len(by_channel) / len(known))
+            sync.report_backfill(
+                known_total - count + checked,
+                "message threads",
+                estimate,
+                estimated=bool(remaining_channels),
+            )
+
     # Persist complete channel scans independently to keep sync useful on rate-limited workspaces.
     for channel in candidates[:3]:
         state = by_channel[channel]
@@ -210,22 +233,29 @@ def read_slack(request, settings, sync):
                     oldest=oldest,
                 )
             )
-            messages = []
-            for message in history:
-                if slack_visible(message) and (
+            roots = [
+                message
+                for message in history
+                if slack_visible(message)
+                and (
                     not message.get("thread_ts")
                     or message["thread_ts"] == message["ts"]
-                ):
-                    row = slack_thread(
-                        request,
-                        channel,
-                        state["name"],
-                        message,
-                        sync.state.get("team", ""),
-                        sync.state.get("workspace", ""),
-                    )
-                    if row:
-                        messages.append(row)
+                )
+            ]
+            messages = []
+            report_messages(channel, 0, len(roots))
+            for checked, message in enumerate(roots, 1):
+                row = slack_thread(
+                    request,
+                    channel,
+                    state["name"],
+                    message,
+                    sync.state.get("team", ""),
+                    sync.state.get("workspace", ""),
+                )
+                if row:
+                    messages.append(row)
+                report_messages(channel, checked, len(roots))
         except ProviderError as error:
             if error.status == 429 and channel != candidates[0]:
                 sync.retry = CloudAdapter.failure(error)
@@ -243,6 +273,11 @@ def read_slack(request, settings, sync):
             ),
         )
         state.update(checked=clock, audited=clock if full else state.get("audited", 0))
+        if full:
+            state["history_count"] = len(roots)
+        completed.add(channel)
+        if not sync.backfill or sync.backfill["unit"] != "message threads":
+            sync.report_backfill(len(completed), "channels", total)
 
 
 def fireflies_call(request, query, variables):
@@ -302,7 +337,7 @@ def read_fireflies(request, settings, sync):
     )
     latest = {}
     checked = sync.state.get("transcripts", {})
-    for item in fireflies_pages(request, after):
+    for item in sync.track(list(fireflies_pages(request, after)), "transcripts"):
         identity = item.get("id")
         if not identity:
             continue
@@ -483,13 +518,13 @@ class DragonAdapter(CloudAdapter):
             or bool(state.get("replay_live"))
         )
 
-    def pull(self, remote, cursor):
+    def pull(self, remote, cursor, *, progress=None):
         if self.offline_pending(cursor):
-            return self.pull_offline(cursor)
-        return super().pull(remote, cursor)
+            return self.pull_offline(cursor, progress=progress)
+        return super().pull(remote, cursor, progress=progress)
 
-    def pull_offline(self, cursor):
-        return self._pull(cursor, self._read_export)
+    def pull_offline(self, cursor, *, progress=None):
+        return self._pull(cursor, self._read_export, progress=progress)
 
     def _read_export(self, settings, sync):
         selected = self.connections.dragon_export()
@@ -505,7 +540,7 @@ class DragonAdapter(CloudAdapter):
         historical = sync.state.setdefault("historical_versions", {})
         pending = set(sync.state.get("export_review", []))
         replay = sync.state.pop("replay_export", False)
-        for key, item in records.items():
+        for key, item in sync.track(records.items(), "export records"):
             if key in seen or key in deleted:
                 continue
             stamp = normalized_stamp(item.get("updatedAt"))
@@ -593,38 +628,45 @@ def read_dragon(request, settings, sync):
         sync.state["dragon_review_after"] = rotating[-1]
     recheck.extend(rotating)
     recheck.extend(regular)
-    for kind, items in (("projects", projects), ("tasks", tasks)):
-        identities = sorted(
+    work = [
+        (kind, identity)
+        for kind, items in (("projects", projects), ("tasks", tasks))
+        for identity in sorted(
             set(items)
             | {key.split("/", 1)[1] for key in recheck if key.startswith(kind + "/")}
         )
-        for identity in identities:
-            source_id = f"{kind}/{identity}"
-            summary = items.get(identity) or {}
-            stamp = summary.get("updatedAt")
-            if (
-                stamp
-                and previous.get(source_id) == stamp
-                and source_id in sync.inventory
-                and source_id not in replay
-            ):
-                latest[source_id] = stamp
-                continue
-            try:
-                item = dragon_tool(request, settings, f"{kind}_get", id=identity)
-            except DragonRecordMissing:
-                latest.pop(source_id, None)
-                deleted.add(source_id)
-                pending.discard(source_id)
-                replay.discard(source_id)
-                sync.remove(source_id)
-                continue
-            item = {**item, "id": identity}
-            latest[source_id] = item.get("updatedAt")
-            sync.add(dragon_record(kind, item), force=source_id in replay)
-            deleted.discard(source_id)
+    ]
+    queued = len((pending | replay) - {f"{kind}/{identity}" for kind, identity in work})
+    for kind, identity in sync.track(
+        work, "tasks and projects", queued=queued, complete_inventory=not capped
+    ):
+        source_id = f"{kind}/{identity}"
+        items = projects if kind == "projects" else tasks
+        summary = items.get(identity) or {}
+        stamp = summary.get("updatedAt")
+        if (
+            stamp
+            and previous.get(source_id) == stamp
+            and source_id in sync.inventory
+            and source_id not in replay
+        ):
+            latest[source_id] = stamp
+            continue
+        try:
+            item = dragon_tool(request, settings, f"{kind}_get", id=identity)
+        except DragonRecordMissing:
+            latest.pop(source_id, None)
+            deleted.add(source_id)
             pending.discard(source_id)
             replay.discard(source_id)
+            sync.remove(source_id)
+            continue
+        item = {**item, "id": identity}
+        latest[source_id] = item.get("updatedAt")
+        sync.add(dragon_record(kind, item), force=source_id in replay)
+        deleted.discard(source_id)
+        pending.discard(source_id)
+        replay.discard(source_id)
     sync.state.update(
         items=latest,
         capped=capped,

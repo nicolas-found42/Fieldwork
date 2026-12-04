@@ -117,6 +117,20 @@ class CloudSourceTest(unittest.TestCase):
         self.assertFalse(self.store.values)
         self.assertIsNone(cloud.adapters()["Gmail"].epoch())
 
+    def test_setup_links_point_at_the_provider_credential_pages(self):
+        cloud = CloudConnections(self.directory, keychain=self.store)
+        for item in cloud.list():
+            if item["key"] == "folders":
+                self.assertEqual(item["setup_links"], [])
+                self.assertEqual(item["setup_hint"], "")
+                continue
+            self.assertTrue(item["setup_links"], item["key"])
+            self.assertTrue(item["setup_hint"], item["key"])
+            for label, url in item["setup_links"]:
+                self.assertTrue(label, item["key"])
+                self.assertTrue(url.startswith("https://"), item["key"])
+            self.assertIn(item["setup_url"], [url for _, url in item["setup_links"]])
+
     def test_folder_configuration_accepts_paths_with_spaces_and_no_credentials(self):
         cloud = CloudConnections(self.directory / "app", keychain=self.store)
         watched = self.directory / "Deal docs"
@@ -319,6 +333,8 @@ class CloudSourceTest(unittest.TestCase):
         def http(url, **kwargs):
             self.assertEqual(url, CALENDAR + "/calendars/primary/events")
             query = dict(kwargs["query"])
+            if query.get("fields") == "nextPageToken,items(id)":
+                return {"items": [{"id": "customer-review"}]}
             rounds.append(query)
             if query.get("syncToken") == "c1":
                 raise ProviderError("Expired cursor", 410)
@@ -353,7 +369,7 @@ class CloudSourceTest(unittest.TestCase):
         )
         self.assertFalse(calendar.catching_up(final.cursor))
 
-    def test_drive_changes_feed_and_multiple_sheet_export(self):
+    def test_drive_folder_changes_and_multiple_sheet_export(self):
         xlsx = office_archive(
             {
                 "xl/workbook.xml": '<workbook><sheets><sheet name="Prospects"/><sheet name="Deals"/></sheets></workbook>',
@@ -366,49 +382,46 @@ class CloudSourceTest(unittest.TestCase):
             {
                 "id": "sheet",
                 "name": "Accounts",
+                "parents": ["chosen-folder"],
                 "mimeType": "application/vnd.google-apps.spreadsheet",
             },
             {
                 "id": "doc",
                 "name": "Overview",
+                "parents": ["chosen-folder"],
                 "mimeType": "application/vnd.google-apps.document",
             },
         ]
 
         def http(url, **kwargs):
             query = kwargs.get("query", {})
-            if url.endswith("/drives"):
-                return {"drives": []}
-            if url.endswith("/startPageToken"):
-                return {"startPageToken": "begin"}
-            if url.endswith("/changes"):
-                self.assertEqual(query["pageToken"], "begin")
-                return {
-                    "newStartPageToken": "latest",
-                    "changes": [
-                        {
-                            "fileId": "sheet",
-                            "removed": True,
-                        }
-                    ],
-                }
+            if url.endswith("/files/chosen-folder"):
+                return {"mimeType": "application/vnd.google-apps.folder"}
             if url.endswith("/files"):
                 return {"files": provider_files}
             if url.endswith("/files/sheet/export"):
                 self.assertTrue(query["mimeType"].endswith(".sheet"))
+                self.assertEqual(kwargs["timeout"], 60)
                 return xlsx
             if url.endswith("/files/doc/export"):
                 self.assertEqual(query["mimeType"], "text/plain")
                 return b"Account terms"
             self.fail(url)
 
-        _, drive = self.connection("drive", http)
-        initial = drive.pull({}, {})
+        _, drive = self.connection("drive", http, source_folder_ids="chosen-folder")
+        progress = []
+        initial = drive.pull_with_progress(
+            {}, {}, lambda **update: progress.append(update)
+        )
+        self.assertEqual(
+            [entry["backfill"]["checked"] for entry in progress if "backfill" in entry],
+            [0, 1, 2],
+        )
         files = {row["source_id"]: row for row in initial.changes}
         self.assertIn("Prospects\nA1: Northwind", files["sheet"]["body"])
         self.assertIn("Deals\nB3: 21", files["sheet"]["body"])
+        provider_files.pop(0)
         delta = drive.pull({}, initial.cursor)
-        self.assertEqual(delta.cursor["state"]["drives"], {"user": "latest"})
         self.assertEqual([row["source_id"] for row in delta.changes], ["sheet"])
         self.assertTrue(delta.changes[0]["deleted"])
 
@@ -437,89 +450,85 @@ class CloudSourceTest(unittest.TestCase):
             "Slide 1\nKickoff\n\nNotes for slide 1\nIntroduce the account lead.\n\nSlide 2\nFollow-up",
         )
 
-    def test_drive_inventory_and_changes_checkpoint_each_page(self):
-        attempts = []
-        fail_second_page = True
+    def test_drive_choice_is_required_and_progress_spans_folders_and_batches(self):
+        exports = []
+        folder_mime = "application/vnd.google-apps.folder"
 
-        def file(identity):
+        def file(identity, parent):
             return {
                 "id": identity,
                 "name": identity,
+                "parents": [parent],
                 "mimeType": "application/vnd.google-apps.document",
+                "version": "1",
             }
 
         def http(url, **kwargs):
-            options = kwargs.get("query", {})
-            cursor = options.get("pageToken")
-            if url.endswith("/drives"):
-                return {"drives": []}
-            if url.endswith("/startPageToken"):
-                attempts.append("baseline")
-                return {"startPageToken": "begin"}
+            query = kwargs.get("query", {})
+            if url.endswith("/files/chosen-folder"):
+                return {"mimeType": folder_mime, "driveId": "shared-drive"}
             if url.endswith("/files"):
-                attempts.append(("files", cursor))
-                self.assertEqual(options["pageSize"], 50)
-                if cursor is None:
-                    return {"files": [file("alpha")], "nextPageToken": "page-2"}
-                self.assertEqual(cursor, "page-2")
-                if fail_second_page:
-                    raise ProviderError("Synthetic Drive interruption", status=503)
-                return {"files": [file("beta")]}
-            if url.endswith("/export"):
-                return b"Grounded source text"
-            if url.endswith("/changes"):
-                attempts.append(("changes", cursor))
-                self.assertEqual(options["pageSize"], 50)
-                if cursor == "begin":
+                self.assertEqual(query["driveId"], "shared-drive")
+                self.assertEqual(query["corpora"], "drive")
+                if "'chosen-folder' in parents" in query["q"]:
+                    if query.get("pageToken"):
+                        self.assertEqual(query["pageToken"], "next")
+                        return {
+                            "files": [
+                                file("root-doc", "chosen-folder"),
+                                file("outside", "another-folder"),
+                            ]
+                        }
                     return {
-                        "nextPageToken": "delta-2",
-                        "changes": [{"fileId": "alpha", "removed": True}],
+                        "files": [
+                            {
+                                "id": "nested",
+                                "mimeType": folder_mime,
+                                "parents": ["chosen-folder"],
+                            },
+                            {
+                                "id": "shortcut",
+                                "mimeType": "application/vnd.google-apps.shortcut",
+                                "parents": ["chosen-folder"],
+                            },
+                        ],
+                        "nextPageToken": "next",
                     }
-                self.assertEqual(cursor, "delta-2")
-                return {"newStartPageToken": "complete", "changes": []}
+                self.assertIn("'nested' in parents", query["q"])
+                return {"files": [file(f"nested-{i:02d}", "nested") for i in range(14)]}
+            if url.endswith("/export"):
+                exports.append(url.split("/")[-2])
+                return b"Scoped Drive fixture"
             self.fail(url)
 
         cloud, drive = self.connection("drive", http)
-        self.assertTrue(drive.catching_up({}))
+        self.assertEqual(drive.status(), "setup required")
+        self.assertEqual(drive.pull({}, {}).changes, [])
+        self.assertFalse(drive.catching_up({}))
+        with self.assertRaisesRegex(ValueError, "specific Google Drive folder"):
+            cloud.configure("drive", {"source_folder_ids": "root"})
+        options = cloud.configure(
+            "drive",
+            {
+                "source_folder_ids": "https://drive.google.com/drive/u/0/folders/chosen-folder?usp=sharing\nchosen-folder"
+            },
+        )
+        self.assertEqual(options["source_folder_ids"], "chosen-folder")
         first = drive.pull({}, {})
-        self.assertEqual([row["source_id"] for row in first.changes], ["alpha"])
+        self.assertEqual(len(first.changes), 10)
         self.assertEqual(
-            first.cursor["state"]["drive_backfills"]["user"]["next"], "page-2"
+            first.cursor["backfill_progress"],
+            {"checked": 10, "total": 15, "unit": "files"},
         )
-        saved = json.loads(json.dumps(first.cursor))
-        self.assertTrue(drive.catching_up(saved))
-        with self.assertRaisesRegex(ProviderError, "Synthetic Drive interruption"):
-            drive.pull({}, saved)
-
-        fail_second_page = False
         restarted = cloud.adapters()["Google Drive"]
-        second = restarted.pull({}, saved)
-        self.assertEqual([row["source_id"] for row in second.changes], ["beta"])
-        self.assertEqual(set(second.cursor["inventory"]), {"alpha", "beta"})
-        self.assertFalse(second.cursor["state"]["drive_backfills"])
-        self.assertTrue(restarted.catching_up(second.cursor))
-        first_delta = restarted.pull({}, second.cursor)
-        self.assertEqual(first_delta.changes, [])
-        self.assertEqual(first_delta.cursor["state"]["drives"], {"user": "delta-2"})
-        self.assertEqual(set(first_delta.cursor["inventory"]), {"alpha", "beta"})
-        final_delta = restarted.pull({}, first_delta.cursor)
-        self.assertEqual(
-            [(row["source_id"], row["deleted"]) for row in final_delta.changes],
-            [("alpha", True)],
-        )
-        self.assertEqual(final_delta.cursor["state"]["drives"], {"user": "complete"})
-        self.assertFalse(restarted.catching_up(final_delta.cursor))
-        self.assertEqual(
-            attempts,
-            [
-                "baseline",
-                ("files", None),
-                ("files", "page-2"),
-                ("files", "page-2"),
-                ("changes", "begin"),
-                ("changes", "delta-2"),
-            ],
-        )
+        second = restarted.pull({}, json.loads(json.dumps(first.cursor)))
+        self.assertEqual(len(second.changes), 5)
+        self.assertFalse(restarted.catching_up(second.cursor))
+        self.assertEqual(len(exports), 15)
+        self.assertNotIn("outside", exports)
+        self.assertNotIn("shortcut", exports)
+        self.assertEqual(restarted.pull({}, second.cursor).changes, [])
+        self.assertEqual(len(exports), 15)
 
     def test_source_backoff_keeps_cached_cursor_and_respects_provider_deadline(self):
         calls = []
@@ -533,17 +542,13 @@ class CloudSourceTest(unittest.TestCase):
                     status=429,
                     retry_after=180,
                 )
-            if url.endswith("/drives"):
-                return {"drives": []}
-            if url.endswith("/startPageToken"):
-                return {"startPageToken": "start"}
+            if url.endswith("/files/chosen-folder"):
+                return {"mimeType": "application/vnd.google-apps.folder"}
             if url.endswith("/files"):
                 return {"files": []}
-            if url.endswith("/changes"):
-                return {"newStartPageToken": "caught-up", "changes": []}
             self.fail(url)
 
-        _, drive = self.connection("drive", http)
+        _, drive = self.connection("drive", http, source_folder_ids="chosen-folder")
         vault = Vault(self.directory / "vault", [drive])
         database = self.directory / "vault.sqlite3"
         with closing(sqlite3.connect(database)) as db, db:

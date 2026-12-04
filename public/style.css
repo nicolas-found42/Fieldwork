@@ -872,6 +872,13 @@ a.action {
 .settings-panel > p {
   margin: 7px 0 0;
 }
+.connector-progress progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 5px;
+  accent-color: var(--green);
+}
 .sync-bar {
   flex-wrap: wrap;
 }

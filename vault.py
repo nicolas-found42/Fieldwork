@@ -975,6 +975,19 @@ class Vault:
         remove_index(db, identity)
         remove_index(db, f"annotation:{identity}")
 
+    def clear_source_cache(self, db, source):
+        removed = 0
+        for row, path in self._raw_rows(db):
+            if row["source"] == source:
+                self._remove_record(db, row["id"], path)
+                removed += 1
+        db.execute("delete from vault_sync where source=?", (source,))
+        db.execute("delete from vault_freshness where source=?", (source,))
+        self._clear_sync_failure(db, source)
+        self._project_entities(db, now())
+        self._write_cursors(db)
+        return removed
+
     def _record_change(self, db, adapter, incoming, stamp, policy, clock, epoch, moves):
         live = getattr(adapter, "simulated", True) is False
         record = dict(incoming)
@@ -1126,9 +1139,11 @@ class Vault:
         pending = getattr(adapter, "offline_pending", None)
         return pending(cursor) if callable(pending) else True
 
-    def fetch_sync(self, plan, remote):
+    def fetch_sync(self, plan, remote, *, on_progress=None):
         results = {}
         for adapter, cursor, _, _, _ in plan.pulls:
+            name = adapter.name
+            progress = None
             try:
                 status = getattr(adapter, "status", None)
                 offline_pull = getattr(adapter, "pull_offline", None)
@@ -1140,22 +1155,39 @@ class Vault:
                     )
                     and status() != "connected"
                 ):
-                    results[adapter.name] = None
-                elif not plan.online and callable(offline_pull):
-                    results[adapter.name] = offline_pull(cursor)
+                    results[name] = None
+                    continue
+                if on_progress and not getattr(adapter, "simulated", True):
+
+                    def progress(source=name, **values):
+                        on_progress(source, **values)
+
+                    progress(phase="checking")
+                tracked_pull = getattr(adapter, "pull_with_progress", None)
+                if not plan.online and callable(offline_pull):
+                    results[name] = (
+                        offline_pull(cursor, progress=progress)
+                        if progress and callable(tracked_pull)
+                        else offline_pull(cursor)
+                    )
+                elif progress and callable(tracked_pull):
+                    results[name] = tracked_pull(remote, cursor, progress)
                 else:
-                    results[adapter.name] = adapter.pull(remote, cursor)
+                    results[name] = adapter.pull(remote, cursor)
             except Exception as exc:
                 if getattr(adapter, "simulated", True):
                     raise
                 # Provider and transport exceptions can contain credentials and URLs.
                 classify = getattr(adapter, "failure", None)
                 detail = "Sync failed. The previous cursor and cached notes were kept."
-                results[adapter.name] = (
+                results[name] = (
                     (classify(exc) or RetryablePull(detail))
                     if callable(classify)
                     else detail
                 )
+            finally:
+                if progress:
+                    progress(phase="saving")
         return results
 
     def sync(self, db, remote, *, online=True):
@@ -1254,7 +1286,7 @@ class Vault:
             db.execute("savepoint pull_source")
             try:
                 synchronized = not last_sync or pulled.cursor != cursor
-                if synchronized:
+                if synchronized or (live and not pulled.retry):
                     db.execute(
                         "insert or replace into vault_sync values (?,?,?)",
                         (
@@ -1340,19 +1372,21 @@ class Vault:
             self._project_entities(db, stamp)
             self._sample_freshness(db, observed_changes)
         if cursor_changed:
-            stored = {
-                name: json.loads(cursor)
-                for name, cursor in db.execute(
-                    "select source,cursor from vault_sync order by source"
-                )
-            }
-            write_file(
-                self._target("_system/cursors.json"),
-                json.dumps(stored, indent=2) + "\n",
-            )
+            self._write_cursors(db)
         if not initialized:
             db.execute("insert into vault_flags values ('seeded')")
         return count
+
+    def _write_cursors(self, db):
+        stored = {
+            name: json.loads(cursor)
+            for name, cursor in db.execute(
+                "select source,cursor from vault_sync order by source"
+            )
+        }
+        write_file(
+            self._target("_system/cursors.json"), json.dumps(stored, indent=2) + "\n"
+        )
 
     def _sample_freshness(self, db, records):
         indexed_at = datetime.now(UTC)
@@ -1441,6 +1475,7 @@ class Vault:
             cursor, last_sync = cursors[name]
             status = getattr(adapter, "status", None)
             catching_up = getattr(adapter, "catching_up", None)
+            backfill_progress = getattr(adapter, "backfill_progress", None)
             if name not in enabled:
                 state = "paused"
             elif name in errors:
@@ -1459,6 +1494,9 @@ class Vault:
                     "catching_up": state == "connected"
                     and callable(catching_up)
                     and catching_up(cursor),
+                    "backfill_progress": backfill_progress(cursor)
+                    if callable(backfill_progress)
+                    else None,
                     "freshness_seconds": samples.get(name, (None, None))[0],
                     "freshness_measured_at": samples.get(name, (None, None))[1],
                 }
@@ -1468,6 +1506,11 @@ class Vault:
                 rows[-1]["skipped_detail"] = (
                     "Some files exceed 32 MB, have no extractable text, or could not be read. Check file permissions and local PDF tools."
                 )
+            if name == "Google Drive":
+                rows[-1]["cached_count"] = db.execute(
+                    "select count(*) from records where json_extract(data,'$.source')=?",
+                    (name,),
+                ).fetchone()[0]
             if name in errors and state == "error":
                 rows[-1]["detail"] = errors[name]
                 if name in retries:

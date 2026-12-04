@@ -230,6 +230,19 @@ class DesktopPollTest(unittest.TestCase):
         self.assertNotEqual(after, last)
         self.assertFalse(json.loads(body)["syncing"])
 
+    def test_connector_progress_revalidates_live_poll_during_sync(self):
+        self.desk.syncing = True
+        _, initial, _ = self.snapshot()
+        self.desk.sync_progress = {
+            "Google Drive": {"backfill": {"unit": "files", "total": 5, "checked": 2}}
+        }
+        code, tag, body = self.snapshot(initial)
+        self.assertEqual(code, 200)
+        self.assertNotEqual(tag, initial)
+        self.assertEqual(
+            json.loads(body)["sync_progress"]["Google Drive"]["backfill"]["checked"], 2
+        )
+
     def test_transcribe_checks_only_the_active_session(self):
         def request():
             connection = http.client.HTTPConnection(self.address, timeout=2)

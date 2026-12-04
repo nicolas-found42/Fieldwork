@@ -57,6 +57,7 @@ class ProviderHTTP:
         headers=None,
         response="json",
         method=None,
+        timeout=None,
     ):
         parts = urlsplit(url)
         if (
@@ -84,7 +85,7 @@ class ProviderHTTP:
         try:
             with self.opener.open(
                 Request(url, data=body, headers=request_headers, method=method),
-                timeout=self.timeout,
+                timeout=self.timeout if timeout is None else timeout,
             ) as reply:
                 raw = reply.read(self.max_bytes + 1)
         except HTTPError as error:

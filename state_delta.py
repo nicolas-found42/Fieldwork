@@ -91,6 +91,7 @@ class WorkspaceRevision:
                     self.desk.syncing,
                     self.desk.sync_requested.is_set(),
                     self.desk.sync_generation,
+                    self.desk.sync_progress,
                     file_stamp(config.path) if config else None,
                     voice_available,
                     compact,

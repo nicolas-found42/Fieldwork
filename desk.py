@@ -162,6 +162,7 @@ class Desk:
         self.managed_policy = managed_policy
         self.sync_requested = threading.Event()
         self.syncing = False
+        self.sync_progress = {}
         self.network_available = False
         self.sync_generation = 0
         self.connections = None
@@ -250,6 +251,7 @@ class Desk:
 
     def request_sync(self):
         self.sync_generation += 1
+        self.sync_progress = {}
         self.sync_requested.set()
 
     def sync_workspace(self, network_available):
@@ -280,8 +282,20 @@ class Desk:
                 self.syncing = True
                 plan = self.vault.plan_sync(db, online=online)
         if due:
+
+            def report_progress(source, **values):
+                with self.lock:
+                    if generation == self.sync_generation:
+                        prior = self.sync_progress.get(source, {})
+                        if not prior:
+                            prior = {"started_at": now()}
+                        self.sync_progress = {
+                            **self.sync_progress,
+                            source: {**prior, **values},
+                        }
+
             try:
-                results = self.vault.fetch_sync(plan, {})
+                results = self.vault.fetch_sync(plan, {}, on_progress=report_progress)
                 with self.tx(write=True) as db:
                     self.apply_managed_policy(db)
                     if generation != self.sync_generation:
@@ -297,6 +311,7 @@ class Desk:
             finally:
                 with self.lock:
                     self.last_sync = monotonic()
+                    self.sync_progress = {}
                     self.syncing = False
         with self.tx() as db:
             deliver = get(db, "online") and not self.sync_requested.is_set()
@@ -755,6 +770,7 @@ class Desk:
                 "syncing": self.syncing
                 or (self.mode == "workspace" and self.sync_requested.is_set()),
                 "last_synced": get(db, "last_synced"),
+                "sync_progress": self.sync_progress,
                 "sync_error": get(db, "sync_error"),
                 "managed_policy": self.managed_policy()
                 if self.managed_policy
@@ -943,6 +959,22 @@ class Desk:
                 self.connections.disconnect(args["source"])
                 self.request_sync()
                 event(db, "Connection removed", args["source"])
+            elif action == "clear_drive_records" and self.connections:
+                if (
+                    get(db, "sync_enabled")
+                    or self.syncing
+                    or args.get("confirm") is not True
+                ):
+                    raise ValueError(
+                        "Pause sync and confirm before clearing the local Google Drive records."
+                    )
+                count = self.vault.clear_source_cache(db, "Google Drive")
+                self.request_sync()
+                event(
+                    db,
+                    "Google Drive cache cleared",
+                    f"Removed {count} local Drive records.",
+                )
             elif action == "sync_now" and self.connections:
                 self.request_sync()
             elif action == "save_evaluation" and self.mode == "workspace":

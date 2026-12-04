@@ -236,15 +236,16 @@ def hubspot_full(request, settings, sync):
         for row in records["deals"]
     }
     seen = set()
-    for kind, items in records.items():
-        for item in items:
-            if item.get("id") is None or item.get("archived"):
-                continue
-            row = crm_record(
-                settings, kind, item, companies, contacts, deals, pipelines
-            )
-            sync.add(row)
-            seen.add(row["source_id"])
+    items = [
+        (kind, item)
+        for kind, group in records.items()
+        for item in group
+        if item.get("id") is not None and not item.get("archived")
+    ]
+    for kind, item in sync.track(items, "CRM records"):
+        row = crm_record(settings, kind, item, companies, contacts, deals, pipelines)
+        sync.add(row)
+        seen.add(row["source_id"])
     sync.reconcile(seen)
 
 
@@ -307,40 +308,40 @@ def hubspot_delta(request, settings, sync, watermark):
                 cache[key] = {}
         return cache[key]
 
-    for kind, names in ids.items():
-        for identity in names:
-            item = get(kind, identity)
-            if not item or item.get("archived"):
-                sync.remove(f"{kind}/{identity}")
-                continue
-            companies, contacts, deals = {}, {}, {}
-            for company_id in _crm_associations(item, "companies"):
-                props = get("companies", company_id).get("properties", {})
-                companies[company_id] = (
-                    props.get("name") or props.get("domain") or "",
-                    props.get("domain") or "",
-                )
-            for contact_id in _crm_associations(item, "contacts"):
-                props = get("contacts", contact_id).get("properties", {})
-                if props:
-                    contacts[contact_id] = person_identity(
-                        {
-                            "name": " ".join(
-                                filter(
-                                    None,
-                                    (props.get("firstname"), props.get("lastname")),
-                                )
-                            ),
-                            "email": props.get("email"),
-                        }
-                    )
-            for deal_id in _crm_associations(item, "deals"):
-                deals[deal_id] = (
-                    get("deals", deal_id).get("properties", {}).get("dealname", "")
-                )
-            sync.add(
-                crm_record(settings, kind, item, companies, contacts, deals, pipelines)
+    items = [(kind, identity) for kind, names in ids.items() for identity in names]
+    for kind, identity in sync.track(items, "CRM records"):
+        item = get(kind, identity)
+        if not item or item.get("archived"):
+            sync.remove(f"{kind}/{identity}")
+            continue
+        companies, contacts, deals = {}, {}, {}
+        for company_id in _crm_associations(item, "companies"):
+            props = get("companies", company_id).get("properties", {})
+            companies[company_id] = (
+                props.get("name") or props.get("domain") or "",
+                props.get("domain") or "",
             )
+        for contact_id in _crm_associations(item, "contacts"):
+            props = get("contacts", contact_id).get("properties", {})
+            if props:
+                contacts[contact_id] = person_identity(
+                    {
+                        "name": " ".join(
+                            filter(
+                                None,
+                                (props.get("firstname"), props.get("lastname")),
+                            )
+                        ),
+                        "email": props.get("email"),
+                    }
+                )
+        for deal_id in _crm_associations(item, "deals"):
+            deals[deal_id] = (
+                get("deals", deal_id).get("properties", {}).get("dealname", "")
+            )
+        sync.add(
+            crm_record(settings, kind, item, companies, contacts, deals, pipelines)
+        )
     return True
 
 
@@ -447,9 +448,14 @@ def notion_title(page):
 def read_notion(request, settings, sync):
     previous = sync.state.get("pages", {})
     latest = {}
-    for page in notion_pages(
-        request, "search", payload={"filter": {"value": "page", "property": "object"}}
-    ):
+    pages = list(
+        notion_pages(
+            request,
+            "search",
+            payload={"filter": {"value": "page", "property": "object"}},
+        )
+    )
+    for page in sync.track(pages, "pages"):
         identity = page.get("id")
         if not identity or page.get("archived") or page.get("in_trash"):
             continue
@@ -578,7 +584,7 @@ def read_asana(request, settings, sync):
             if task.get("num_subtasks"):
                 asana_children(request, identity, parents, seen)
     missing = set()
-    for identity, version in seen.items():
+    for identity, version in sync.track(seen.items(), "tasks"):
         if version and previous.get(identity) == version and identity in sync.inventory:
             continue
         try:
