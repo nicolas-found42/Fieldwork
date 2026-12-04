@@ -128,7 +128,7 @@ Write the app to a new path ending in `.app`. The build rejects an existing file
 <a id="pages-build"></a>
 ### pages/build.py
 
-Build the public fictional demo at `.pages/gtm-agent-demo/`. The first online build downloads and verifies the pinned browser runtime.
+Build the public fictional demo at `.pages/fieldwork/`. The first online build downloads and verifies the pinned browser runtime.
 
 [Workspace](learn.md#workspace)
 

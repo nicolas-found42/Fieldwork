@@ -1,10 +1,10 @@
 # Fieldwork
 
-Fieldwork lets a seller turn meeting notes and account records into follow-up emails, briefs, and sales decks while offline. Open a draft beside its sources, edit it, and choose what to approve when you reconnect.
+Fieldwork is a workspace for working with local records. Open **Home** to get started. In **gtm-agent**, turn meeting notes and account records into follow-ups, briefs, and sales decks while offline. Use the shared **Review queue** to check drafts against their sources before approval.
 
-[Read the documentation](https://nicolas-found42.github.io/gtm-agent/docs/) · [Try the browser demo](https://nicolas-found42.github.io/gtm-agent/) · [See measured draft quality](docs/workspace-review/offline-acceptance.md) · [Browse the laptop screenshots](docs/workspace-review/README.md)
+[Read the documentation](https://nicolas-found42.github.io/Fieldwork/docs/) · [Try the browser demo](https://nicolas-found42.github.io/Fieldwork/) · [See measured draft quality](docs/workspace-review/offline-acceptance.md) · [Browse the laptop screenshots](docs/workspace-review/README.md)
 
-[![Fieldwork’s flight desk showing a Fenwick Supply session, account context, and two recent drafts](docs/flight-desk.png)](https://nicolas-found42.github.io/gtm-agent/)
+[![Fieldwork’s gtm-agent tab showing a Fenwick Supply session, account context, and a sales presentation](docs/flight-desk.png)](https://nicolas-found42.github.io/Fieldwork/)
 
 ## Quick starts
 

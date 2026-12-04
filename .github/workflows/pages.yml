@@ -44,7 +44,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          path: .pages/gtm-agent-demo
+          path: .pages/fieldwork
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

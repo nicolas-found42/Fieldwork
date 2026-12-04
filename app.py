@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the single-user flight desk on loopback."""
+"""Serve the local Fieldwork workspace on loopback."""
 
 import argparse
 import json

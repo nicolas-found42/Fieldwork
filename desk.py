@@ -101,6 +101,20 @@ def put(db, name, value):
     )
 
 
+def session_account(db, session):
+    if not session:
+        return None
+    saved = get(db, "session_account")
+    if saved is not None:
+        return saved
+    # Older sessions have account context on their requests and notes.
+    row = db.execute(
+        "select account from messages where session=? order by id desc limit 1",
+        (session,),
+    ).fetchone()
+    return row["account"] if row else None
+
+
 def event(db, kind, detail):
     db.execute(
         "insert into events(stamp,kind,detail) values (?,?,?)", (now(), kind, detail)
@@ -761,6 +775,7 @@ class Desk:
                     "select * from jobs order by created desc,rowid desc"
                 )
             ]
+            session = get(db, "session")
             state = {
                 "mode": self.mode,
                 "online": get(db, "online"),
@@ -791,7 +806,8 @@ class Desk:
                 },
                 "requests": list(REQUESTS),
                 "jobs": jobs,
-                "session": get(db, "session"),
+                "session": session,
+                "session_account": session_account(db, session),
                 "writer": self.writer_mode,
                 "records": records,
                 "entities": self.vault.entities(db),
@@ -996,6 +1012,8 @@ class Desk:
                 )
             elif action == "add_account" and self.connections:
                 account = self.vault.ensure_account(db, args["label"])
+                if get(db, "session"):
+                    put(db, "session_account", account)
                 put(
                     db,
                     "response",
@@ -1050,6 +1068,7 @@ class Desk:
                         "update sessions set ended=? where id=?", (now(), active)
                     )
                     put(db, "session", None)
+                    put(db, "session_account", None)
                     session_id = active
                 elif requested and not active:
                     session_id = uuid4().hex
@@ -1057,6 +1076,12 @@ class Desk:
                         "insert into sessions values (?,?,null)", (session_id, now())
                     )
                     put(db, "session", session_id)
+                    self.save_session_account(db, args.get("account"))
+            elif action == "select_session_account":
+                active = get(db, "session")
+                if not active or args.get("session") != active:
+                    raise ValueError("The work session has changed.")
+                self.save_session_account(db, args["account"])
             elif action == "request":
                 session_id = self.submit(db, args)
             elif action == "connection":
@@ -1250,6 +1275,14 @@ class Desk:
                 },
             )
         return ids
+
+    def save_session_account(self, db, account):
+        if account is not None and (
+            not isinstance(account, str)
+            or (account and account not in self.vault.accounts(db))
+        ):
+            raise ValueError("Choose an account from this workspace.")
+        put(db, "session_account", account)
 
     def save_message(
         self, db, session, account, body, input_kind, note_kind="transcript"

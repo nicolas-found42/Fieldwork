@@ -4,6 +4,8 @@ A customer asks for a recap after your laptop loses its connection. You still ne
 
 ## Workspace
 
+Open **Home** to enter your workspace. **gtm-agent** is where you work on an account. Vault, Connections, Review queue, and Activity are available from every tab. The vault contains records for the whole workspace. You can visit a shared tool and return to the account and session you had open.
+
 Your workspace is the collection of records and settings that Fieldwork uses. The [browser demo](quick-starts.md#browser-demo) and your [laptop workspace](quick-starts.md#laptop) have separate data. The demo starts with fictional accounts. The laptop opens your selected workspace and can work with sources you have saved or synced. Administrators can enroll a separate [managed workspace](managed-pilot.md).
 
 For example, use the demo to practice reviewing a draft while keeping your laptop workspace for customer work. See where each mode stores data before choosing how to launch it. [Workspace launch and storage](reference.md#app)
@@ -16,7 +18,7 @@ For example, search for the name of an evaluation to find a meeting transcript a
 
 ## Session
 
-When you are working on one account, a session keeps its requests, answers, and notes together. Select the account in **Flight desk** and choose **Start session**. A session can include several requests. You can continue using the notebook while Fieldwork works on earlier requests.
+When you are working on one account, a session keeps its requests, answers, and notes together. Select the account in **gtm-agent** and choose **Start session**. A session can include several requests. You can continue using the notebook while Fieldwork works on earlier requests.
 
 For example, record a decision with [**Save as note**](reference.md#session-note), then use **Run request** to ask what the team committed to or request a customer follow-up. The account’s [vault](#vault) supplies the available evidence. [Work on an account offline](guides.md#work-on-an-account-offline)
 

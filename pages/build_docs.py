@@ -13,10 +13,10 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-OUT = ROOT / ".pages/gtm-agent-demo/docs"
+OUT = ROOT / ".pages/fieldwork/docs"
 THEME = ROOT / "pages/docs-theme"
-REPO = "https://github.com/nicolas-found42/gtm-agent"
-PUBLIC = "https://nicolas-found42.github.io/gtm-agent/"
+REPO = "https://github.com/nicolas-found42/Fieldwork"
+PUBLIC = "https://nicolas-found42.github.io/Fieldwork/"
 GROUPS = {
     "Get started": {
         "quick-starts.md": "Quick starts",

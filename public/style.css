@@ -67,12 +67,14 @@ button:disabled {
   cursor: default;
   opacity: 0.52;
 }
-button.primary {
+button.primary,
+a.action.primary {
   background: var(--green);
   border-color: var(--green);
   color: white;
 }
-button.primary:hover {
+button.primary:hover,
+a.action.primary:hover {
   background: #1b3e32;
 }
 .quiet {
@@ -144,6 +146,9 @@ nav a {
   border-bottom: 3px solid transparent;
   padding-top: 3px;
 }
+nav a[hidden] {
+  display: none;
+}
 nav a[aria-current="page"] {
   color: white;
   border-color: #cadcab;
@@ -201,6 +206,18 @@ main {
   display: grid;
   grid-template-columns: minmax(0, 1.58fr) minmax(285px, 1fr);
   gap: 20px;
+}
+.home-grid .panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.home-grid .action {
+  margin-top: 7px;
+}
+.demo-sync-policy {
+  margin-top: 20px;
 }
 .panel,
 .listbox {
@@ -636,14 +653,14 @@ summary {
 
 /* Workspace, search, and review controls */
 @media (max-width: 520px) {
-  nav:has([data-workspace-only]:not([hidden])) {
+  nav {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0 12px;
     margin-top: 5px;
     overflow: visible;
   }
-  nav:has([data-workspace-only]:not([hidden])) a {
+  nav a {
     padding: 7px 0;
   }
 }

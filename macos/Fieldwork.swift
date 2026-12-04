@@ -77,7 +77,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         bar.button?.toolTip = "Fieldwork offline work sessions"
 
         let menu = NSMenu()
-        let openItem = NSMenuItem(title: "Open flight desk", action: #selector(openDesk), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "Open Fieldwork", action: #selector(openDesk), keyEquivalent: "")
         let sessionItem = NSMenuItem(title: "Start session", action: #selector(toggleSession), keyEquivalent: "")
         self.sessionItem = sessionItem
         openItem.target = self
@@ -315,7 +315,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
             if case .success(let state) = result, let label = state as? String {
                 self.active = label == "active"
             } else if !self.quitting {
-                self.report("Fieldwork could not change the session. Open the flight desk and try again.")
+                self.report("Fieldwork could not change the session. Open Fieldwork and try again.")
             }
             if self.quitting {
                 if requested && self.active {

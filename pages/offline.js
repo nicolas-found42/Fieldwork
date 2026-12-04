@@ -1,5 +1,6 @@
 // Build replaces these literals with a content-derived version and the complete static file list.
-const cacheName = "fieldwork-gtm-demo-__VERSION__";
+const cachePrefix = `fieldwork-demo:${self.registration.scope}:`;
+const cacheName = cachePrefix + "__VERSION__";
 const files = __FILES__;
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
@@ -11,7 +12,7 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
     for (const name of await caches.keys())
-      if (name.startsWith("fieldwork-gtm-demo-") && name !== cacheName) await caches.delete(name);
+      if (name.startsWith(cachePrefix) && name !== cacheName) await caches.delete(name);
     await self.clients.claim();
   })());
 });

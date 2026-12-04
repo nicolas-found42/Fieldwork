@@ -1,4 +1,6 @@
-# Offline GTM agent PRD
+<a name="offline-gtm-agent-prd"></a>
+
+# Fieldwork product requirements
 
 Dec 1, 2026 · @Richard Achee
 

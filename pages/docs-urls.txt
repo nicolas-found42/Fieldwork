@@ -52,6 +52,7 @@ docs/gtm-agent-prd/#agent-system
 docs/gtm-agent-prd/#context-vault-and-sync
 docs/gtm-agent-prd/#core-scenario-the-24-hour-flight
 docs/gtm-agent-prd/#decisions-log
+docs/gtm-agent-prd/#fieldwork-product-requirements
 docs/gtm-agent-prd/#goals
 docs/gtm-agent-prd/#goals-non-goals-and-success-metrics
 docs/gtm-agent-prd/#harness-contracts

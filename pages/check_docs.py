@@ -24,9 +24,9 @@ else:
     from check_reference import CLI, cli_parser
 
 ROOT = Path(__file__).resolve().parents[1]
-SITE = ROOT / ".pages/gtm-agent-demo"
+SITE = ROOT / ".pages/fieldwork"
 URLS = ROOT / "pages/docs-urls.txt"
-PUBLIC = "https://nicolas-found42.github.io/gtm-agent/"
+PUBLIC = "https://nicolas-found42.github.io/Fieldwork/"
 PROJECT_PATH = urlsplit(PUBLIC).path
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 PYTHON = re.compile(r"python(?:\d+(?:\.\d+)?)?$")

@@ -75,6 +75,27 @@ class Flight(unittest.TestCase):
         for item in result["outbox"]:
             self.assertEqual(json.loads(item["payload"])["body"], updated["body"])
 
+    def test_restores_legacy_session_account_and_keeps_new_selection(self):
+        self.submit()
+        self.desk = Desk(self.root)
+        state = self.desk.state()
+        self.assertEqual(state["session_account"], "fenwick")
+        session = state["session"]
+        other = next(key for key in state["accounts"] if key != "fenwick")
+        state = self.desk.action(
+            "select_session_account", {"session": session, "account": other}
+        )
+        self.assertEqual(state["session"], session)
+        self.assertEqual(state["notes"][0]["account"], "fenwick")
+        self.assertEqual(Desk(self.root).state()["session_account"], other)
+        with self.assertRaisesRegex(ValueError, "session has changed"):
+            self.desk.action(
+                "select_session_account", {"session": "old", "account": "fenwick"}
+            )
+        self.assertEqual(self.desk.state()["session_account"], other)
+        self.desk.action("session", {"active": False})
+        self.assertIsNone(self.desk.state()["session_account"])
+
     def test_sessions_resume_and_multi_output(self):
         self.submit(prompt=list(REQUESTS)[2])
         self.desk.tick()

@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / ".pages/gtm-agent-demo"
+OUT = ROOT / ".pages/fieldwork"
 VERSION = "0.27.7"
 DIST = f"https://cdn.jsdelivr.net/pyodide/v{VERSION}/full/"
 INTEGRITY = "RUSVJlhQdfWfgO9hVHCiXoG+nVZQRS5D9FzgpLJ/VcgGBLSAKoPL8kTiOikxbHQm1kRISeWUBdulEgO26qpSRA=="

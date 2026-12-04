@@ -1,6 +1,7 @@
 import { loadPyodide } from "./runtime/pyodide.mjs";
 
 const base = new URL(".", import.meta.url);
+// This persisted browser workspace name predates the public URL change.
 const workspace = "/fieldwork-gtm-agent-demo";
 const lockName = "fieldwork-gtm-agent-demo:storage";
 let ticking = false;
