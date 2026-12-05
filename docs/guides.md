@@ -73,15 +73,13 @@ Follow the [managed pilot guide](managed-pilot.md) to enroll a separate [workspa
 Open **Activity → Quality measurements** to inspect completion, edits, approval, and audited claims for this [workspace](learn.md#workspace). For an editorial comparison, see the [independent follow-up review procedure](followup-quality.md#run-an-independent-review). [Local metrics command](reference.md#evaluation)
 
 1. After approving a draft, choose **Save private review set** in **Activity** to save the approved copy with its drafting evidence. The event log shows the saved path. [Private evaluation guide](golden-evaluation.md)
-2. For a local engineering check, run the test suites and bundled examples from the source checkout. The [offline acceptance report](workspace-review/offline-acceptance.md) explains the distinction between these checks and field acceptance.
+2. From a source checkout with Python and Node.js installed, run the same engineering checks as Pages CI.
 
 ```sh
-python3 -m unittest discover -s tests -v
-node --test tests/*.test.mjs
-python3 -m harness
+sh tests/check_development.sh
 ```
 
-See [`harness`](reference.md#harness) to run a different local corpus.
+The script runs the Python and JavaScript suites, the eight fictional drafting examples with a temporary configuration directory, and the recorded [development citation audit](prototype-research.md#jev-for-development-reviews). Use [`harness --data`](reference.md#harness-data) to evaluate a specific workspace configuration. See the [offline acceptance report](workspace-review/offline-acceptance.md) for the measured field-acceptance criteria.
 
 <a name="build-the-documentation-and-browser-demo"></a>
 

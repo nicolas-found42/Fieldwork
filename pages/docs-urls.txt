@@ -107,6 +107,7 @@ docs/managed-pilot/#managed-pilot-workspaces
 docs/managed-pilot/#provision-the-administrator-policy
 docs/managed-pilot/#revoke-a-lost-laptops-workspace
 docs/prototype-research/
+docs/prototype-research/#jev-for-development-reviews
 docs/prototype-research/#judgment-engine
 docs/prototype-research/#laptop-measurements
 docs/prototype-research/#laptop-prd-implementation-evidence

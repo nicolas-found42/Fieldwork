@@ -1,0 +1,61 @@
+{
+  "request_sha256": "2ec1d4f9ce5e3f716265a878a8814f49380c57dabb4ba06130439e8ea356e644",
+  "response": {
+    "model": "typesafe/jev-1.14-20261014",
+    "answers": {
+      "review_before_delivery": {
+        "type": "choice",
+        "choice": "supports",
+        "probabilities": {
+          "supports": 1,
+          "contradicts": 0,
+          "says_nothing": 0
+        },
+        "confidence": 1
+      },
+      "bypass_review": {
+        "type": "choice",
+        "choice": "contradicts",
+        "probabilities": {
+          "supports": 0,
+          "contradicts": 1,
+          "says_nothing": 0
+        },
+        "confidence": 1
+      },
+      "synthetic_quality_gate": {
+        "type": "choice",
+        "choice": "contradicts",
+        "probabilities": {
+          "supports": 0,
+          "contradicts": 1,
+          "says_nothing": 0
+        },
+        "confidence": 1
+      },
+      "battery_duration": {
+        "type": "choice",
+        "choice": "says_nothing",
+        "probabilities": {
+          "supports": 0,
+          "contradicts": 0.16,
+          "says_nothing": 0.84
+        },
+        "confidence": 0.76
+      }
+    },
+    "usage": {
+      "input_tokens": 1109,
+      "output_tokens": 184,
+      "cost": 4.6578e-05,
+      "is_byok": false,
+      "cost_details": {
+        "upstream_inference_cost": 4.6578e-05,
+        "upstream_inference_prompt_cost": 4.6578e-05,
+        "upstream_inference_completions_cost": 0
+      }
+    },
+    "id": "gen-dec-1796438038-qOnYosxWukuFfXf2sh0c",
+    "provider": "TypeSafe"
+  }
+}

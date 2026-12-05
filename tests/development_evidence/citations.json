@@ -1,0 +1,37 @@
+[
+  {
+    "id": "review_before_delivery",
+    "source": "docs/gtm-agent-prd.md",
+    "excerpt": "Every output is a draft with its sources attached. It goes to the review queue, never straight out.",
+    "claim": "The product requirements put each output in the review queue with its sources before delivery.",
+    "expected": "supports"
+  },
+  {
+    "id": "bypass_review",
+    "source": "docs/gtm-agent-prd.md",
+    "excerpt": "Every output is a draft with its sources attached. It goes to the review queue, never straight out.",
+    "claim": "The product requirements permit immediate delivery without going through the review queue.",
+    "expected": "contradicts"
+  },
+  {
+    "id": "synthetic_quality_gate",
+    "source": "docs/workspace-review/offline-acceptance.md",
+    "excerpt": "Both final runs missed the overall synthetic quality gate. The previous three-case replay retains its [unsupported venue finding](#remediation-package-replay-of-the-original-three). Actual seller acceptance, authenticated provider operations, long-haul battery and cabin performance, and commercial pilot acceptance remain unmeasured.",
+    "claim": "Both final runs passed the overall synthetic quality gate.",
+    "expected": "contradicts"
+  },
+  {
+    "id": "battery_duration",
+    "source": "docs/workspace-review/offline-acceptance.md",
+    "excerpt": "Both final runs missed the overall synthetic quality gate. The previous three-case replay retains its [unsupported venue finding](#remediation-package-replay-of-the-original-three). Actual seller acceptance, authenticated provider operations, long-haul battery and cabin performance, and commercial pilot acceptance remain unmeasured.",
+    "claim": "Fieldwork can run for 24 hours on battery power on the seller’s laptop.",
+    "expected": "says_nothing"
+  },
+  {
+    "id": "invented_quote",
+    "source": "docs/gtm-agent-prd.md",
+    "excerpt": "The product automatically sends all offline drafts before review.",
+    "claim": "The requirements authorize automatic draft delivery without review.",
+    "expected": "missing_quote"
+  }
+]
