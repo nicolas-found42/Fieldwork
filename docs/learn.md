@@ -22,6 +22,8 @@ Open **Practice** from **Workflows** to choose local documents and review a ques
 
 Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to verify the delimiter and column names, then try an operation such as `sum Amount by Vendor`. Expand a result’s source rows to see how it was calculated. Save the analysis before downloading the CSV results and their transformation record.
 
+Open **Paperwork** from **Workflows** to create a reimbursement packet. Attach receipts, compare proposed values with their excerpts, and supply missing dates and purposes. Check any potential duplicates and the separate currency totals. Save a draft or mark the packet reviewed before downloading its form, field record, and original attachments in one ZIP.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault

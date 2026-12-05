@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import voice
 from desk import Desk, event, get, put
+from paperwork import MAX_FILE
 from scenarios import ROOT
 from state_delta import WorkspaceRevision
 
@@ -136,10 +137,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path in {
             "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
-            "/api/projects", "/api/practice",
+            "/api/projects", "/api/practice", "/api/paperwork",
         }:
             try:
-                params = parse_qs(url.query, max_num_fields=3 if path == "/api/experiments" else 2)
+                versioned = path in {"/api/experiments", "/api/paperwork"}
+                params = parse_qs(url.query, max_num_fields=3 if versioned else 2)
                 [identity] = params.get("id", [""])
                 [query] = params.get("query", [""])
                 if len(identity) > 128 or len(query) > 160:
@@ -151,17 +153,29 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/experiments": self.server.desk.experiment_records,
                     "/api/projects": self.server.desk.project_records,
                     "/api/practice": self.server.desk.practice_records,
+                    "/api/paperwork": self.server.desk.paperwork_records,
                 }[path]
-                if path == "/api/experiments" and "revision" in params:
+                if versioned and "revision" in params:
                     [revision] = params["revision"]
                     if not identity or len(revision) > 10:
-                        raise ValueError("Choose a saved experiment revision.")
+                        raise ValueError("Choose a saved record revision.")
                     result = load(identity, query.strip(), revision=int(revision))
                 else:
                     result = load(identity, query.strip())
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a workspace record."})
             return self.respond(200, result)
+        if path == "/api/paperwork-export":
+            try:
+                params = parse_qs(url.query, max_num_fields=3)
+                [identity], [revision] = params.get("id", []), params.get("revision", [])
+                [attachment] = params.get("attachment", [""])
+                if len(identity) != 32 or len(revision) > 10 or len(attachment) > 32:
+                    raise ValueError("Choose a saved packet revision.")
+                data, filename, mime = self.server.desk.paperwork_export(identity, int(revision), attachment)
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a saved packet revision."})
+            return self.respond(200, data, mime, filename=filename)
         if path == "/api/experiment-export":
             try:
                 params = parse_qs(url.query, max_num_fields=2)
@@ -242,6 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             "/experiments.js": ("experiments.js", "text/javascript"),
             "/projects.js": ("projects.js", "text/javascript"),
             "/practice.js": ("practice.js", "text/javascript"),
+            "/paperwork.js": ("paperwork.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -293,6 +308,25 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.respond(403, {"error": "Local access only."})
         parsed = urlsplit(self.path)
+        if parsed.path == "/api/paperwork-attachment":
+            try:
+                params = parse_qs(parsed.query, max_num_fields=3)
+                [identity], [revision], [name] = (
+                    params.get("id", []), params.get("revision", []), params.get("name", []),
+                )
+                size = int(self.headers.get("Content-Length", "0"))
+                if (
+                    len(identity) != 32 or len(revision) > 10 or len(name) > 160
+                    or not 0 < size <= MAX_FILE or self.headers.get_content_type() != "application/octet-stream"
+                ):
+                    raise ValueError("Choose a receipt of at most 8 MB for a saved packet.")
+                content = self.rfile.read(size)
+                if len(content) != size:
+                    raise ValueError("The receipt upload ended early. Choose the file again.")
+                result = self.server.desk.attach_paperwork(identity, int(revision), name, content)
+                return self.respond(200, result)
+            except (ValueError, OSError) as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a receipt to attach."})
         if parsed.path == "/api/transcribe":
             try:
                 if parsed.query:
@@ -349,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.desk.project_action(args))
             if args["action"] in {"preview_practice", "save_practice", "assess_practice"}:
                 return self.respond(200, self.server.desk.practice_action(args))
+            if args["action"] in {"save_paperwork", "review_paperwork", "remove_paperwork_attachment"}:
+                return self.respond(200, self.server.desk.paperwork_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",

@@ -18,6 +18,7 @@ import experiments
 import followup_edit
 import knowledge
 import meetings
+import paperwork
 import practice
 import projects
 import workflow_entries
@@ -197,7 +198,8 @@ class Desk:
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
             db.executescript(
-                SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA + practice.SCHEMA
+                SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA
+                + practice.SCHEMA + paperwork.SCHEMA
             )
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
@@ -1210,6 +1212,81 @@ class Desk:
         with self.tx() as db:
             exercise = workflow_entries.version(db, "practice", identity, revision)
             practice.require_available(exercise, workflow_sources(self.vault, db))
+
+    def paperwork_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "paperwork", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "template": paperwork.TEMPLATE}
+            packet = workflow_entries.version(db, "paperwork", identity, revision)
+            versions = workflow_entries.revision_index(db, "paperwork", identity)
+            return {
+                **packet, "id": identity, "versions": versions, "checks": paperwork.summary(packet),
+                "template_metadata": paperwork.TEMPLATE,
+            }
+
+    def paperwork_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest packet revision before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "paperwork", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The packet changed. Open the latest revision before continuing.")
+            if action == "remove_paperwork_attachment":
+                if not previous:
+                    raise ValueError("Open a packet before removing an attachment.")
+                lines = [row for row in previous["lines"] if row["id"] != args.get("attachment")]
+                if len(lines) == len(previous["lines"]):
+                    raise ValueError("This attachment is unavailable in the current packet.")
+                data = {
+                    key: value for key, value in previous.items() if key not in {"revision", "saved"}
+                }
+                data.update(lines=lines, reviewed="", mixed_reviewed=False)
+            else:
+                data = paperwork.normalize(args.get("data"), previous)
+                if action == "review_paperwork":
+                    data = paperwork.review(data)
+                elif action != "save_paperwork":
+                    raise ValueError("Choose a reimbursement action.")
+            saved = workflow_entries.save(db, "paperwork", identity, revision, data)
+            return {"id": saved}
+
+    def attach_paperwork(self, identity, revision, filename, content):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "paperwork", identity)
+            if packet["revision"] != revision:
+                raise ValueError("The packet changed. Open the latest revision before attaching receipts.")
+        item = paperwork.capture(filename, content)
+        data = paperwork.add_attachment(
+            {key: value for key, value in packet.items() if key not in {"revision", "saved"}},
+            item,
+        )
+        with self.tx(write=True) as db:
+            db.execute(
+                "insert or ignore into paperwork_files values (?,?)", (item["digest"], content)
+            )
+            workflow_entries.save(db, "paperwork", identity, revision, data)
+            saved = workflow_entries.version(db, "paperwork", identity)
+            return {"id": identity, "revision": saved["revision"]}
+
+    def paperwork_export(self, identity, revision, attachment=""):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "paperwork", identity, revision)
+
+            def content(key):
+                row = db.execute("select content from paperwork_files where digest=?", (key,)).fetchone()
+                if not row:
+                    raise ValueError("A receipt attachment is unavailable.")
+                return row["content"]
+
+            if attachment:
+                receipt = next((row for row in packet["lines"] if row["id"] == attachment), None)
+                if receipt is None:
+                    raise ValueError("This receipt is unavailable in the selected packet revision.")
+                return content(receipt["digest"]), paperwork.safe_filename(receipt["name"]), "application/octet-stream"
+            return paperwork.bundle(packet, content), "reimbursement.zip", "application/zip"
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:
