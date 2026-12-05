@@ -1,6 +1,7 @@
 "use strict";
 
 import { VoiceSession } from "./voice-session.js";
+import { drawSurvey } from "./survey.js";
 
 const inBrowserDemo = document.documentElement.dataset.runtime === "browser";
 const browserDesk = inBrowserDemo ? import("./browser-client.js") : null;
@@ -83,6 +84,8 @@ let voiceStatus = "idle";
 let sessionTransition;
 let localModels;
 let checkingModels = false;
+let pendingRequest = false;
+let requestError = "";
 
 const stamp = (date) => {
   const value = new Date(date);
@@ -186,6 +189,10 @@ function badge(label, cls = "") {
   return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
 
+function glyph(name) {
+  return `<span class="glyph i-${name}" aria-hidden="true"></span>`;
+}
+
 function toast(message) {
   clearTimeout(toastTimer);
   $("#toast").textContent = message;
@@ -204,7 +211,7 @@ function status(job) {
     if (receipts.length && receipts.every((entry) => ["delivered", "sent", "succeeded"].includes(entry.status))) return badge("Delivered");
   }
   if (job.stage === "ready" && warningCount(job)) return badge("Review findings", "warn");
-  const cls = job.stage === "blocked" ? "warn" : job.stage === "ready" ? "" : "neutral";
+  const cls = isRunning(job) ? "running" : job.stage === "blocked" ? "warn" : job.stage === "ready" ? "" : "neutral";
   return badge(labels[job.stage] || titleCase(job.stage), cls);
 }
 
@@ -242,7 +249,12 @@ function connection() {
 }
 
 function top(title, description) {
-  return `<div class="top"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="wrap" id="connection">${connection()}</div></div>`;
+  return `<div class="top"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="wrap connection-actions" id="connection">${connection()}</div></div>`;
+}
+
+function emptyState(title, message, controls = "", icon = "file") {
+  return `<div class="listbox empty"><span class="empty-icon">${glyph(icon)}</span>
+    <div><strong>${esc(title)}</strong><p>${esc(message)}</p>${controls}</div></div>`;
 }
 
 function jobSummary(job) {
@@ -253,7 +265,7 @@ function jobSummary(job) {
 
 function table(jobs, message = "Your requests will appear here as soon as they are queued.", showDestination = true) {
   if (!jobs.length) {
-    return `<div class="listbox empty"><span class="icon" aria-hidden="true">▤</span><div><strong>No drafts here yet</strong><p>${esc(message)}</p></div></div>`;
+    return emptyState("No drafts here yet", message);
   }
   const titles = groupBy(jobs, (job) => job.title);
   return `<div class="listbox"><table class="table">
@@ -283,8 +295,9 @@ function sessionControls() {
     idle: "Dictate", listening: "Stop dictation", starting: "Starting microphone…",
     processing: "Stop dictation", stopping: "Finishing dictation…",
   }[voiceStatus] || "Stop dictation";
-  return btn("Run request", "run", "primary", "", !isDemo() && !promptText?.trim())
-    + btn("Save as note", "note", "", "", !isDemo() && !promptText?.trim())
+  const disabled = pendingRequest || !promptText?.trim();
+  return btn("Run request", "run", "primary", "", disabled)
+    + btn("Save as note", "note", "", "", disabled)
     + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", "", ["starting", "stopping"].includes(voiceStatus)) : "")
     + btn("End session", "session", "quiet", "", !!sessionTransition);
 }
@@ -341,6 +354,12 @@ function responseMarkup() {
   </section>`;
 }
 
+function requestFeedback() {
+  if (pendingRequest) return `<div class="session-feedback wrap">${badge("Working", "running")}<span>Processing your request…</span></div>`;
+  if (requestError) return `<p class="request-error">${esc(requestError)}</p>`;
+  return sessionResponse?.kind === "research" ? "" : responseMarkup();
+}
+
 function notebookEntry(note) {
   const text = note.body;
   if (note.input === "agent" && text.length > 240) return `<details class="notebook-response">
@@ -362,26 +381,32 @@ function notebook() {
 
 function homeWorkflow() {
   const active = !!state.session;
-  const detail = active && selected ? `Continue the session for ${account(selected).org}.`
-    : "Work with account records, follow-ups, briefs, and sales presentations.";
-  return `<h2>gtm-agent</h2><p class="sub">${esc(detail)}</p>
-    <a class="action primary" href="#gtm-agent">${active ? "Resume session" : "Open gtm-agent"}</a>`;
+  const detail = active && selected ? `Pick up your session for ${account(selected).org}.`
+    : "Turn meeting notes and account records into follow-ups, briefs, and sales decks you can check against the source.";
+  return `<h2>Your local<br class="hero-break"> workspace.</h2><p>${esc(detail)}</p>
+    <a class="action primary" href="#gtm-agent">${active ? "Resume session" : "Open gtm-agent"}${glyph("arrow")}</a>`;
 }
 
 function homeReview() {
   const ready = state.jobs.filter(({ stage }) => stage === "ready").length;
   const detail = ready ? `${ready} ${ready === 1 ? "draft is" : "drafts are"} ready to review.`
-    : "Check drafts against their sources before approval.";
-  return `<h2>Review queue</h2><p class="sub">${esc(detail)}</p>
-    <a class="action" href="#queue">Open review queue</a>`;
+    : state.jobs.length ? "Check draft progress and delivery."
+      : "Drafts will appear here for a source check before approval.";
+  return `<span class="empty-icon">${glyph("review")}</span><div><h2>Review queue</h2><p class="sub">${esc(detail)}</p>
+    <a class="home-link" href="#queue">Open review queue${glyph("arrow")}</a></div>`;
 }
 
 function home() {
-  return top("Home", isDemo() ? "Explore Fieldwork with a fictional workspace."
-    : "Open a work session or review drafts from your workspace.")
-    + `<div class="grid home-grid">
-      <section class="panel" id="home-workflow">${homeWorkflow()}</section>
+  return `<section class="home-hero">
+      <div class="hero-copy"><h1>Home</h1><div id="home-workflow">${homeWorkflow()}</div></div>
+      <div class="hero-map" aria-hidden="true"><canvas width="576" height="416"></canvas></div>
+      <div class="wrap connection-actions" id="connection">${connection()}</div>
+    </section>
+    <div class="home-grid">
       <section class="panel" id="home-review">${homeReview()}</section>
+      <section class="panel"><span class="empty-icon">${glyph("vault")}</span><div>
+        <h2>Context vault</h2><p class="sub">Find the people, accounts, and records behind your work.</p>
+        <a class="home-link" href="#vault">Browse vault${glyph("arrow")}</a></div></section>
     </div>`;
 }
 
@@ -390,19 +415,22 @@ function desk() {
   return top("gtm-agent", isDemo()
     ? "Work offline with fictional customer records. Drafts wait in your review queue."
     : "Draft from your local vault. Review the work when you reconnect.")
-    + `<div class="grid"><section class="panel"><div class="between"><h2>Work session</h2>
+    + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
       <span id="session-state">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
-      <label class="label" for="composer">Request</label>
+      <div class="composer-shell">
+      <div class="between composer-label"><label class="label" for="composer">Request</label>
+        ${state.session ? '<span class="shortcut" id="request-shortcut">Run <kbd>' + (/Mac/.test(navigator.platform) ? "⌘" : "Ctrl") + '</kbd><kbd>↵</kbd></span>' : ""}</div>
       <textarea class="composer" id="composer" maxlength="8000" placeholder="Draft a follow-up or ask about this account" spellcheck="true">${esc(promptText)}</textarea>
-      <div class="wrap">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div>
+      <div class="wrap presets">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div></div>
+      <div id="session-controls" class="wrap actions" aria-busy="${pendingRequest}">${sessionControls()}</div>
+      <div id="request-feedback" class="request-feedback" aria-live="polite">${requestFeedback()}</div>
       <details class="draft-examples"><summary>Other draft types</summary>
         <div class="wrap actions">${Object.keys(draftExamples).map((label) => btn(label, "example", "small quiet", attr("example", label))).join("")}</div>
       </details>
-      <div id="session-controls" class="wrap actions">${sessionControls()}</div>
       <p class="hint" id="voice-message" aria-live="polite">${esc(voiceMessage())}</p>
     </section><section class="panel right" id="account-context">${accountContext()}</section></div>
-    <div id="session-response" aria-live="polite">${responseMarkup()}</div>
+    <div id="session-response" aria-live="polite">${sessionResponse?.kind === "research" ? responseMarkup() : ""}</div>
     <div class="section-title"><h2>Recent drafts</h2><a href="#queue">Review queue →</a></div>
     <div id="recent-drafts">${table(state.jobs.slice(0, 5))}</div>
     <div class="section-title"><h2>Session notebook</h2></div><div id="notebook">${notebook()}</div>`;
@@ -420,7 +448,12 @@ function queueContent() {
     queueFilter === "All"
     || (queueFilter === "Needs attention" ? needsAttention(job) || deliveryReceipts(job).some(isDeliveryIssue) : job.stage === queueFilter.toLowerCase())
   )).sort(queueOrder);
-  if (!jobs.length) return table([], "No drafts match this view.");
+  if (!jobs.length) {
+    if (!state.jobs.length) return emptyState("No drafts here yet", "Start a work session to create your first draft.",
+      '<a class="home-link" href="#gtm-agent">Open gtm-agent</a>', "review");
+    return emptyState("No matching drafts", "Show all drafts or choose another status.",
+      btn("Show all drafts", "clear-filter", "small"), "review");
+  }
   return [...groupBy(jobs, (job) => job.destination)].map(([destination, rows]) => {
     const ready = rows.filter((job) => canApprove(job) && !warningCount(job));
     return `<div class="section-title"><h2>${esc(destination)}</h2>
@@ -474,7 +507,11 @@ function sourceResults() {
     ? `<p class="meta result-count">${visible.length < scoped.length ? `${visible.length} of ` : ""}${scoped.length} ${scoped.length === 1 ? "note" : "notes"}</p>
         <div class="cards">${visible.map(sourceCard).join("")}</div>
         ${visible.length < scoped.length ? `<div class="actions">${btn("Show more notes", "show-more-notes", "small")}</div>` : ""}`
-    : '<p class="sub">No matching vault notes.</p>';
+    : searchText.trim() || searchScope !== "all"
+      ? emptyState("No matching vault notes.", "Try a different phrase or search all notes.",
+        btn("Clear search and filters", "clear-search", "small"), "search")
+      : emptyState("Your vault is empty", "Connect a source to import records into this workspace.",
+        '<a class="home-link" href="#connections">Manage connections</a>', "vault");
 }
 
 function searchAccount() {
@@ -889,9 +926,9 @@ function metricsMarkup() {
   return `<dl class="metrics">${Object.entries(names).map(([key, label]) => {
     const metric = state.metrics?.[key];
     const measured = metric?.rate != null && metric.denominator > 0;
-    return `<div><dt>${label}</dt><dd>${measured ? `${Math.round(metric.rate * 100)}%` : "Unmeasured"}</dd>
+    return `<div><dt>${label}</dt><dd${measured ? "" : ' class="unmeasured"'}>${measured ? `${Math.round(metric.rate * 100)}%` : "Unmeasured"}</dd>
       ${measured ? `<div class="meta">${esc(metric.numerator)} of ${esc(metric.denominator)}</div>` : ""}</div>`;
-  }).join("")}${audits ? `<div><dt>Unsupported claims</dt><dd>${audits.audited_drafts ? esc(audits.count) : "Unmeasured"}</dd><div class="meta">${esc(audits.audited_drafts)} customer-facing ${audits.audited_drafts === 1 ? "draft" : "drafts"} audited</div></div>` : ""}</dl>
+  }).join("")}${audits ? `<div><dt>Unsupported claims</dt><dd${audits.audited_drafts ? "" : ' class="unmeasured"'}>${audits.audited_drafts ? esc(audits.count) : "Unmeasured"}</dd><div class="meta">${esc(audits.audited_drafts)} customer-facing ${audits.audited_drafts === 1 ? "draft" : "drafts"} audited</div></div>` : ""}</dl>
     ${medians ? `<details><summary>Time from request to review</summary><table class="timings"><thead><tr><th>Draft type</th><th>Median</th><th>Drafts</th></tr></thead><tbody>${medians}</tbody></table></details>` : ""}${reviewSet}`;
 }
 
@@ -968,11 +1005,19 @@ function render() {
     else link.removeAttribute("aria-current");
   }
   const currentTab = document.querySelector('nav a[aria-current="page"]');
-  if (currentTab) document.title = `Fieldwork · ${currentTab.textContent}`;
+  if (currentTab) document.title = `Fieldwork · ${currentTab.getAttribute("aria-label") || currentTab.textContent}`;
   const main = $("#main");
+  const changedView = main.dataset.view && view !== main.dataset.view;
   const focus = focusWithin(main);
+  main.dataset.view = view;
+  main.removeAttribute("aria-busy");
   main.innerHTML = views[view]();
+  if (view === "home") drawSurvey(main.querySelector("canvas"));
   restoreFocus(main, focus);
+  if (changedView && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    main.animate([{ opacity: 0.68, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+      { duration: 180, easing: "cubic-bezier(.22,.7,.25,1)" });
+  }
   publishShellState();
 }
 
@@ -1023,16 +1068,19 @@ function openModal(type, label, html) {
   inspectionSequence += 1;
   const dialog = $("#modal");
   const details = $("#details");
+  const newPanel = !dialog.open || modalType !== type;
   if (!dialog.open) {
     modalTrigger = document.activeElement;
     modalReturn = { view, focus: focusWithin($("#main")) };
   }
   modalType = type;
+  dialog.dataset.kind = type;
   $("#modal-label").textContent = label;
   const focus = dialog.open ? focusWithin(details) : null;
   details.innerHTML = html;
   if (!dialog.open) dialog.showModal();
   else restoreFocus(details, focus);
+  if (newPanel) dialog.scrollTop = 0;
 }
 
 const formattedText = (value) => esc(value).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -1136,8 +1184,8 @@ async function source(id, returnJob, useCurrent = false) {
   const links = Array.isArray(entry.links) ? entry.links : [];
   const url = externalURL(entry.url);
   const context = { resolveVault: true, id: returnJob };
-  openModal("source", "Vault note", `<h2>${esc(entry.title || entry.id)}</h2>
-    ${returnJob ? btn("Back to draft", "detail", "small", attr("id", returnJob)) : ""}
+  openModal("source", "Vault note", `${returnJob ? btn("Back to draft", "detail", "back-action", `${attr("id", returnJob)} aria-label="Back to draft"`) : ""}
+    <h2>${esc(entry.title || entry.id)}</h2>
     <p class="meta note-path">${esc([entry.source, entry.version ? `v${entry.version}` : "", entry.note_path || entry.id].filter(Boolean).join(" · "))}</p>
     ${entry.source_id && entry.source_id !== entry.id ? `<p class="meta note-path">Source record ID · ${esc(entry.source_id)}</p>` : ""}
     ${url || entry.synced_at || entry.last_synced ? `<p class="wrap">${url ? `<a class="quiet-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original source</a>` : ""}
@@ -1193,7 +1241,8 @@ function fileLinks(job) {
 function reviewControls(job) {
   if (!reviewable.includes(job.stage)) return "";
   const routes = deliveryOptions(job);
-  return `<div class="review-actions">
+  return `<section class="review-actions" aria-labelledby="review-controls-title">
+    <h3 class="review-controls-title" id="review-controls-title" tabindex="-1">Review actions</h3>
     ${job.stage === "ready" && routes.length ? `<div class="form-row"><label for="delivery-destination">Destination</label>
       <select id="delivery-destination">${routes.map((option) => `<option value="${esc(option.name)}" ${option.name === approvalDestination(job) ? "selected" : ""}>${esc(option.name)}</option>`).join("")}</select></div>` : ""}
     ${job.body ? `<details><summary>Rate the first draft</summary><div class="form-row"><label for="context-complete">Did the agent find the context already in your vault?</label>
@@ -1220,7 +1269,7 @@ function reviewControls(job) {
       ${job.stage === "snoozed" ? btn("Wake", "wake", "small") : `<div class="form-row"><label for="snooze-time">Snooze until</label>
         <select id="snooze-time"><option value="">I wake it</option><option value="1">In one hour</option><option value="24">Tomorrow</option></select>${btn("Snooze", "snooze", "small")}</div>`}
     </details>
-  </div>`;
+  </section>`;
 }
 
 function approvalLabel(job) {
@@ -1389,9 +1438,15 @@ function paintDetail(job, key) {
   const actionLines = taskLines.filter((line) => /^\s*[-*] Task: .+ \| Owner: /i.test(line));
   const taskOnly = actionLines.length > 0 && actionLines.length === output.tasks?.length &&
     taskLines.every((line) => /^#{1,2} (?:Tasks|Confirmed actions)$/i.test(line) || actionLines.includes(line));
-  openModal("job", "Draft review", `<div class="review-title"><h2>${esc(job.title)}</h2>${status(job)}</div>
+  openModal("job", "Draft review", `<div class="review-heading"><div class="review-title"><h2>${esc(job.title)}</h2>${status(job)}</div>
     <p class="meta">${esc([job.destination, account(job.account).org].filter(Boolean).join(" · "))}</p>
-    ${evidence.length ? btn(`View ${evidence.length} evidence ${evidence.length === 1 ? "source" : "sources"}`, "jump-evidence", "linkbtn evidence-jump") : ""}
+    <div class="wrap review-tools">
+      ${evidence.length ? btn(`View ${evidence.length} evidence ${evidence.length === 1 ? "source" : "sources"}`, "jump-evidence", "small evidence-jump") : ""}
+      ${reviewable.includes(job.stage) ? btn("Review actions", "jump-review-actions", "small") : ""}
+      ${fileLinks(job)}
+    </div>
+    <p class="hint review-notice">${reviewable.includes(job.stage) ? esc(reviewNotice(job)) : ""}</p></div>
+    <div class="review-layout"><div class="review-document">
     ${stale.length ? `<details class="callout" open><summary>Sources changed since drafting</summary>
       ${stale.map((record) => sourceChange(record, job.id)).join("")}
       ${stale.some((record) => record.id.startsWith("outputs/")) ? btn("Import Markdown edit", "import-edit", "small") : ""}</details>` : ""}
@@ -1401,12 +1456,14 @@ function paintDetail(job, key) {
     ${job.kind === "email" && reviewable.includes(job.stage) && output.recipient_options?.length
       ? btn("Edit email headers", "edit-headers-form", "small") : ""}
     ${taskOnly ? taskList(output.tasks, job, true) : job.body ? markdown(job.body, job) : '<p class="sub">Preparing the draft from local sources.</p>'}
-    ${fileLinks(job)}${taskOnly ? "" : taskList(output.tasks, job)}
+    ${taskOnly ? "" : taskList(output.tasks, job)}</div>
+    <aside class="review-rail" aria-label="Evidence and review controls">
     <details class="review-evidence" id="review-evidence"><summary>Evidence · ${evidence.length} ${evidence.length === 1 ? "source" : "sources"}</summary>${sourceList(evidence, job.id)}</details>
     ${pack.length > evidence.length ? `<details><summary>Full context pack · ${pack.length} sources</summary>${sourceList(pack, job.id)}</details>` : ""}
     ${exam.length ? `<div class="callout"><strong>${reviewable.includes(job.stage) ? "Open critic findings" : "Critic findings"}</strong><ul>${exam.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       ${reviewable.includes(job.stage) && warnings(job).length ? '<label class="check"><input id="ack" type="checkbox"> I reviewed these findings.</label>' : ""}</div>` : ""}
-    ${reviewControls(job)}${!isDemo() && deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job), { controls: true })}</section>` : ""}${jobTrace(job)}`);
+    ${reviewControls(job)}</aside></div>
+    ${!isDemo() && deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job), { controls: true })}</section>` : ""}${jobTrace(job)}`);
   $("#details").fieldworkKey = key;
   if (returnFromSource) {
     for (const [name, value, checked] of returnFromSource.fields) {
@@ -1437,8 +1494,13 @@ function updateApproval() {
   const outdated = openRevision !== preview.revision;
   approve.textContent = approvalLabel(job);
   approve.disabled = outdated || !canApprove(preview) || (!!warningCount(preview) && !$("#ack")?.checked);
-  $("#review-status").textContent = outdated ? "This draft changed. Reopen it before approving." : changeCount(preview)
-    ? "Sources changed. Review the update before approving." : reviewAvailability(job);
+  const notice = outdated ? "This draft changed. Reopen it before approving." : reviewNotice(job, preview);
+  $("#review-status").textContent = notice;
+  $(".review-notice").textContent = notice;
+}
+
+function reviewNotice(job, preview = job) {
+  return changeCount(preview) ? "Sources changed. Review the update before approving." : reviewAvailability(job);
 }
 
 function showBulk(ids) {
@@ -1589,7 +1651,8 @@ function applyMutation(action, previous, args) {
   if (action === "request") {
     const reply = state.response;
     sessionResponse = reply || (state.events[0] ? { kind: "notice", text: state.events[0].detail } : null);
-    updateRegion("session-response", responseMarkup());
+    updateRegion("session-response", sessionResponse?.kind === "research" ? responseMarkup() : "");
+    updateRegion("request-feedback", requestFeedback());
     refreshLiveRegions();
     if (reply?.kind === "show" && reply.job_id) detail(reply.job_id);
     return;
@@ -1603,7 +1666,10 @@ function applyMutation(action, previous, args) {
     return;
   }
   if (action === "session") {
-    if (state.session !== previous.session) sessionResponse = null;
+    if (state.session !== previous.session) {
+      sessionResponse = null;
+      requestError = "";
+    }
     render();
     return;
   }
@@ -1675,7 +1741,7 @@ function handleReconnect(previous) {
   reviewReconnect = false;
 }
 
-function post(action, args = {}) {
+function post(action, args = {}, onError = reportError) {
   const packet = { action, revision: openRevision, ...args };
   mutationCount += 1;
   const operation = writeQueue.then(async () => {
@@ -1685,7 +1751,7 @@ function post(action, args = {}) {
       applyMutation(action, previous, args);
       return state;
     } catch (error) {
-      reportError(error);
+      onError(error);
       return null;
     } finally {
       mutationCount -= 1;
@@ -1864,28 +1930,35 @@ function sendSetting(enabled) {
     <div class="wrap actions">${btn(isDemo() ? "Enable simulated sends" : "Enable send on approval", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
 }
 
-function runRequest(note = false) {
+async function runRequest(note = false) {
   const prompt = promptText?.trim();
-  if (!prompt) return;
-  if (isDemo()) return post("request", { account: selected, prompt, input: "typed", note });
-  promptText = "";
-  $("#composer").value = "";
+  if (!prompt || pendingRequest) return;
+  pendingRequest = true;
+  requestError = "";
+  if (!isDemo()) {
+    promptText = "";
+    $("#composer").value = "";
+  }
   updateRequestControls();
-  return post("request", { account: selected, prompt, input: "typed", note }).then((updated) => {
-    if (!updated && !promptText) {
-      promptText = prompt;
-      if ($("#composer")) {
-        $("#composer").value = prompt;
-        updateRequestControls();
-      }
-    }
+  updateRegion("request-feedback", requestFeedback());
+  const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
+    requestError = error.message;
+    if (view !== gtmRoute) reportError(error);
   });
+  pendingRequest = false;
+  if (!updated && !promptText) {
+    promptText = prompt;
+    if ($("#composer")) $("#composer").value = prompt;
+  }
+  updateRequestControls();
+  updateRegion("request-feedback", requestFeedback());
+  return updated;
 }
 
 function updateRequestControls() {
-  if (isDemo()) return;
+  $("#session-controls")?.setAttribute("aria-busy", String(pendingRequest));
   for (const button of document.querySelectorAll('#session-controls [data-action="run"], #session-controls [data-action="note"]')) {
-    button.disabled = !promptText?.trim();
+    button.disabled = pendingRequest || !promptText?.trim();
   }
 }
 
@@ -2089,13 +2162,31 @@ document.addEventListener("click", (event) => {
     updateRegion("hits", sourceResults());
     return;
   }
+  if (action === "clear-search") {
+    searchText = "";
+    searchScope = "all";
+    searchResults = undefined;
+    sourceLimit = 12;
+    $("#search").value = "";
+    $("#source-scope").value = "all";
+    updateRegion("hits", sourceResults());
+    $("#search").focus();
+    return;
+  }
+  if (action === "clear-filter") {
+    queueFilter = "All";
+    $("#filter").value = queueFilter;
+    updateRegion("queue-content", queueContent());
+    $("#filter").focus();
+    return;
+  }
   if (action === "jump-evidence") {
     const evidence = $("#review-evidence");
     evidence.open = true;
-    evidence.querySelector("summary").focus();
-    evidence.scrollIntoView({ block: "start" });
+    focusReviewSection(evidence.querySelector("summary"));
     return;
   }
+  if (action === "jump-review-actions") return focusReviewSection($("#review-controls-title"));
   if (action === "preset" || action === "example") {
     promptText = action === "preset" ? presets()[Number(preset)] : draftExamples[example];
     $("#composer").value = promptText;
@@ -2208,12 +2299,30 @@ document.addEventListener("click", (event) => {
   window.scrollTo(0, 0);
 });
 window.addEventListener("hashchange", routeChanged);
-exchange().then((initial) => {
-  state = initial;
-  sessionResponse = state.response;
-  promptText = isDemo() ? presets()[0] : "";
-  render();
-  schedule();
-}).catch((error) => {
-  $("#main").textContent = error.message;
-});
+
+function focusReviewSection(target) {
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "start" });
+}
+
+async function initialize() {
+  const main = $("#main");
+  const loading = main.innerHTML;
+  try {
+    state = await exchange();
+    sessionResponse = state.response;
+    promptText = isDemo() ? presets()[0] : "";
+    render();
+    schedule();
+  } catch (error) {
+    main.removeAttribute("aria-busy");
+    main.innerHTML = `<div class="startup"><p role="alert">${esc(error.message)}</p><button type="button" class="primary">Try again</button></div>`;
+    main.querySelector("button").onclick = () => {
+      main.setAttribute("aria-busy", "true");
+      main.innerHTML = loading;
+      void initialize();
+    };
+  }
+}
+
+void initialize();

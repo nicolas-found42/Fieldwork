@@ -161,11 +161,18 @@ def main():
         "app.js",
         "favicon.svg",
         "style.css",
+        "survey.js",
+        "fonts/fraunces.woff2",
+        "fonts/geist.woff2",
+        "fonts/lucide.woff2",
         "voice-session.js",
         "voice-processor.js",
     ]
+    (OUT / "fonts").mkdir(exist_ok=True)
     for name in assets:
         shutil.copyfile(ROOT / "public" / name, OUT / name)
+    for name in ("Fraunces-OFL.txt", "Geist-OFL.txt", "Lucide-LICENSE.txt"):
+        shutil.copyfile(ROOT / "public/fonts" / name, OUT / "fonts" / name)
     html = (
         (ROOT / "public/index.html")
         .read_text()
@@ -174,7 +181,11 @@ def main():
     html = html.replace("Local workspace</span>", "Browser demo</span>").replace(
         "Opening your local workspace…", "Loading the sample workspace for offline use…"
     )
-    html = html.replace("</nav>", '<a href="./docs/">Docs</a></nav>', 1)
+    html = html.replace(
+        "</nav>",
+        '<a href="./docs/"><span class="glyph i-docs" aria-hidden="true"></span>Docs</a></nav>',
+        1,
+    )
     (OUT / "index.html").write_text(html)
     for name in ("browser-client.js", "desk-worker.js"):
         shutil.copyfile(ROOT / "pages" / name, OUT / name)

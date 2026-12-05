@@ -161,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             "/app.js": ("app.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+            "/survey.js": ("survey.js", "text/javascript"),
+            "/fonts/fraunces.woff2": ("fonts/fraunces.woff2", "font/woff2"),
+            "/fonts/geist.woff2": ("fonts/geist.woff2", "font/woff2"),
+            "/fonts/lucide.woff2": ("fonts/lucide.woff2", "font/woff2"),
             "/voice-session.js": ("voice-session.js", "text/javascript"),
             "/voice-processor.js": ("voice-processor.js", "text/javascript"),
         }

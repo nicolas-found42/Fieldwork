@@ -1,0 +1,343 @@
+// Headless review of the real Pages artifact and the laptop server with disposable data.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { on, once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+assert.ok(process.argv[2], "Usage: node tests/interface_capture.mjs <screenshots>");
+const output = resolve(process.argv[2]);
+const baseline = process.argv.includes("--baseline");
+const fresh = process.argv.includes("--fresh");
+const challenge = process.argv.includes("--challenge");
+const root = resolve(".pages/fieldwork");
+const mime = {
+  ".css": "text/css", ".html": "text/html", ".js": "text/javascript",
+  ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
+  ".woff2": "font/woff2", ".svg": "image/svg+xml",
+};
+const server = createServer(async (req, res) => {
+  const path = resolve(root, "." + new URL(req.url, "http://localhost").pathname);
+  if (path !== root && !path.startsWith(root + sep)) return res.writeHead(403).end();
+  const file = path === root ? join(root, "index.html") : path;
+  try {
+    const content = await readFile(file);
+    res.writeHead(200, { "Content-Type": mime[extname(file)] || "application/octet-stream" });
+    res.end(content);
+  } catch { res.writeHead(404).end(); }
+});
+const data = await mkdtemp(join(tmpdir(), "fieldwork-visual-"));
+const local = spawn(process.env.PYTHON || "python3", [
+  "app.py", "--data", data, "--writer", "recorded", "--port", "0",
+], { stdio: ["ignore", "pipe", "inherit"] });
+const localExit = once(local, "exit");
+const lines = createInterface({ input: local.stdout });
+let browser;
+const errors = [];
+const screenshot = async (page, title, fullPage = false) => {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const finite = document.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity);
+    await Promise.race([
+      Promise.allSettled(finite.map(animation => animation.finished)),
+      new Promise(resolve => setTimeout(resolve, 300)),
+    ]);
+  });
+  await page.screenshot({ path: join(output, title + ".png"), fullPage });
+};
+const resize = (page, width, height = 900) => page.setViewportSize({ width, height });
+const nav = page => page.getByRole("navigation", { name: "Main navigation" });
+const go = (page, name) => nav(page).getByRole("link", { name, exact: true }).click();
+async function widthCheck(page, label) {
+  const size = await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth]);
+  console.log(label, "viewport/document", ...size);
+  if (!baseline) assert.ok(size[1] <= size[0], label);
+}
+function listen(page) {
+  page.on("pageerror", error => errors.push(String(error)));
+  page.setDefaultTimeout(15000);
+}
+try {
+  await mkdir(output, { recursive: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const start = new AbortController();
+  const deadline = setTimeout(() => start.abort(), 10000);
+  let localURL;
+  try {
+    for await (const [line] of on(lines, "line", { signal: start.signal, close: ["close"] })) {
+      localURL = line.match(/^Fieldwork is ready at (http:\/\/127\.0\.0\.1:\d+\/$)/)?.[1];
+      if (localURL) break;
+    }
+  } finally {
+    clearTimeout(deadline);
+  }
+  assert.ok(localURL, "laptop server started");
+  browser = await chromium.launch({
+    headless: true, executablePath: process.env.CHROME_BIN,
+  });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  listen(page);
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  await page.route("**/runtime/pyodide.mjs", async route => {
+    await screenshot(page, "01-loading");
+    await route.continue();
+  });
+  await page.goto(base);
+  const home = page.getByRole("heading", { name: "Home", exact: true });
+  await home.waitFor({ timeout: 60000 });
+  await screenshot(page, "02-home-1440");
+  if (!baseline) {
+    const fonts = await page.evaluate(() => [...document.fonts]
+      .map(font => [font.family.replaceAll('"', ""), font.status]));
+    assert.deepEqual(fonts, [["Fraunces", "loaded"], ["Geist", "loaded"], ["Fieldwork icons", "loaded"]]);
+    console.log("Local cover and workspace fonts loaded from the Pages artifact");
+  }
+  const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
+  await open.hover();
+  await page.waitForTimeout(170);
+  await screenshot(page, "03-home-hover");
+  await page.mouse.down();
+  await page.waitForTimeout(170);
+  await screenshot(page, "04-home-pressed");
+  if (!baseline) {
+    assert.notDeepEqual(await readFile(join(output, "03-home-hover.png")), await readFile(join(output, "04-home-pressed.png")));
+  }
+  await page.mouse.up();
+  await go(page, "Home");
+  await page.keyboard.press("Tab");
+  await screenshot(page, "05-home-keyboard");
+  await page.mouse.move(0, 0);
+  for (const width of [1920, 1200, 980, 881, 768, 681, 520, 390, 360, ...(fresh ? [320, 1024, 1030] : [])]) {
+    await resize(page, width, width > 520 ? 900 : 844);
+    await widthCheck(page, "Home " + width);
+    if ([1920, 768, 390, 320].includes(width)) await screenshot(page, "06-home-" + width);
+    if (!baseline) {
+      const clipped = await nav(page).locator("a:visible").evaluateAll(links =>
+        links.filter(link => link.getBoundingClientRect().right > innerWidth).map(link => link.textContent));
+      assert.deepEqual(clipped, [], "visible navigation fits");
+      if (width === 390) {
+        assert.ok((await open.boundingBox()).y < 400, "primary call to action fits near top");
+        assert.ok((await nav(page).boundingBox()).height < 100, "narrow nav fits within two rows");
+      }
+    }
+  }
+  await resize(page, 1440);
+  await go(page, "Review queue");
+  await screenshot(page, "07-queue-empty");
+  await go(page, "gtm-agent");
+  await screenshot(page, "08-session-closed");
+  await page.locator("#account").selectOption("fenwick");
+  await page.getByRole("button", { name: "Start session", exact: true }).click();
+  await page.getByRole("button", { name: "End session", exact: true }).waitFor();
+  await screenshot(page, "09-session-active");
+  await resize(page, 390, 844);
+  await widthCheck(page, "Active composer 390");
+  await screenshot(page, "10-session-mobile");
+  if (!baseline) {
+    const runTop = (await page.getByRole("button", { name: "Run request", exact: true }).boundingBox()).y;
+    console.log("Active composer Run top", runTop);
+    assert.ok(runTop < 650,
+      "active request in first phone viewport");
+  }
+  await resize(page, 1440);
+  const offline = page.getByRole("button", { name: "Go offline", exact: true });
+  if (await offline.isVisible()) await offline.click();
+  await page.getByRole("button", { name: "Reconnect & sync", exact: true }).waitFor();
+  const composer = page.locator("#composer");
+  await composer.fill("Create a sales deck for the partner meeting.");
+  await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+  const draft = page.locator("#recent-drafts .draft-cell button").first();
+  await draft.waitFor();
+  await screenshot(page, "11-session-drafting");
+  await page.waitForFunction(async () => {
+    const { exchange } = await import("./browser-client.js");
+    const job = (await exchange(null)).jobs.find(job => job.kind === "deck");
+    return ["ready", "blocked"].includes(job?.stage);
+  }, null, { polling: 250, timeout: 30000 });
+  await go(page, "Review queue");
+  await screenshot(page, "12-queue-offline");
+  const trigger = page.locator("#queue-content .draft-cell button").first();
+  await trigger.click();
+  const dialog = page.getByRole("dialog");
+  const approve = dialog.locator('[data-action="approve"]');
+  await approve.waitFor();
+  assert.equal(await approve.isEnabled(), false);
+  await screenshot(page, "13-review-top");
+  const jump = dialog.locator('[data-action="jump-evidence"]');
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  if (!baseline) {
+    const box = await page.locator("#review-evidence summary").boundingBox();
+    const toolbar = await page.locator(".modalbar").boundingBox();
+    assert.ok(box.y >= toolbar.y + toolbar.height, "focused evidence is below sticky toolbar");
+    assert.equal(await page.locator("#review-evidence summary").evaluate(el => el === document.activeElement), true);
+    console.log("Evidence heading visible below toolbar", box.y, toolbar.y + toolbar.height);
+  }
+  await screenshot(page, "14-review-evidence");
+  const citation = dialog.locator('button[data-action="source"][data-return-job]').filter({ visible: true }).first();
+  await citation.click();
+  await screenshot(page, "15-source-inspection");
+  await page.getByRole("button", { name: "Back to draft", exact: true }).click();
+  await approve.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.querySelector("#queue-content .draft-cell button") === document.activeElement);
+  await resize(page, 390, 844);
+  if (!baseline) {
+    const status = page.locator("#queue-content .table tbody td:last-child .badge").first();
+    for (const width of [320, 390]) {
+      await resize(page, width, 844);
+      const box = await status.boundingBox();
+      assert.ok(box.width > 85 && box.height <= 55, "phone queue status stays readable");
+    }
+    await screenshot(page, "16-queue-mobile");
+    console.log("Queue status fits at 320 and 390 pixels");
+  }
+  await trigger.click();
+  await widthCheck(page, "Draft review 390");
+  if (!baseline) {
+    assert.equal(await dialog.evaluate(el => el.scrollTop), 0, "reopened draft starts at title");
+    assert.equal(await dialog.evaluate(el => getComputedStyle(el).opacity), "1", "document stays opaque on entry");
+    assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  }
+  await screenshot(page, "16-review-mobile");
+  await page.keyboard.press("Escape");
+  if (challenge) {
+    await resize(page, 320, 500);
+    await page.locator("#filter").selectOption("Rejected");
+    const reset = page.getByRole("button", { name: "Show all drafts", exact: true });
+    await reset.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("#filter").inputValue(), "All");
+    assert.equal(await page.locator("#filter").evaluate(el => el === document.activeElement), true);
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Review actions", exact: true }).click();
+    const title = dialog.getByRole("heading", { name: "Review actions", exact: true });
+    assert.equal(await title.evaluate(el => el === document.activeElement), true);
+    await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Draft text" }).waitFor();
+    await screenshot(page, "16-edit-mobile-short");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await approve.waitFor();
+    assert.equal(await approve.isEnabled(), false);
+    await page.keyboard.press("Escape");
+    console.log("320×500 challenge: keyboard filter reset, review jump, edit/cancel and offline approval");
+  }
+  await resize(page, fresh ? 320 : 768, fresh ? 620 : 900);
+  await go(page, "Vault");
+  await widthCheck(page, "Vault narrow");
+  await screenshot(page, "17-vault-narrow");
+  await resize(page, 1440);
+  await screenshot(page, "18-vault");
+  const search = page.locator("#search");
+  await search.fill("zzxqvpl9083");
+  await search.press("Enter");
+  await page.getByText("No matching vault notes.", { exact: false }).first().waitFor();
+  await screenshot(page, "19-vault-no-results");
+  if (!baseline) {
+    await page.getByRole("button", { name: "Clear search and filters" }).click();
+    assert.equal(await search.inputValue(), "");
+    assert.equal(await search.evaluate(el => el === document.activeElement), true);
+  }
+  await go(page, "Connections");
+  await screenshot(page, "20-connections");
+  await go(page, "Activity");
+  await screenshot(page, "21-activity");
+
+  const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce" });
+  listen(laptop);
+  await laptop.goto(localURL);
+  await laptop.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await screenshot(laptop, "22-laptop-home");
+  await go(laptop, "Settings");
+  await screenshot(laptop, "23-laptop-settings");
+  await resize(laptop, 390, 500);
+  await widthCheck(laptop, "Laptop Settings 390");
+  await screenshot(laptop, "24-laptop-settings-mobile", true);
+  await go(laptop, "Connections");
+  await widthCheck(laptop, "Laptop Connections 390");
+  await screenshot(laptop, "25-laptop-connections-mobile");
+  await go(laptop, "gtm-agent");
+  await screenshot(laptop, "26-laptop-empty-session");
+  await laptop.getByRole("button", { name: "Start session", exact: true }).click();
+  await laptop.getByRole("button", { name: "Run request", exact: true }).waitFor();
+  assert.equal(await laptop.getByRole("button", { name: "Run request", exact: true }).isEnabled(), false);
+  if (!baseline) {
+    assert.equal(await laptop.locator("#main").evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    const composer = laptop.locator("#composer");
+    await composer.fill("Capture this private field note.");
+    let releaseRequest;
+    const release = new Promise(resolve => { releaseRequest = resolve; });
+    let requests = 0;
+    await laptop.route("**/api/action*", async route => {
+      if (route.request().postDataJSON()?.action === "request") {
+        requests += 1;
+        await release;
+      }
+      await route.continue();
+    });
+    const save = laptop.getByRole("button", { name: "Save as note", exact: true });
+    await save.click();
+    try {
+      await laptop.getByText("Processing your request…").waitFor();
+      assert.equal(await save.isEnabled(), false);
+      await composer.fill("Second keyboard input while saving.");
+      await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+      await screenshot(laptop, "27-laptop-request-pending");
+    } finally {
+      releaseRequest();
+    }
+    await laptop.getByText("Processing your request…").waitFor({ state: "hidden" });
+    assert.equal(requests, 1, "holding an action does not allow duplicate submission");
+    assert.equal(await composer.inputValue(), "Second keyboard input while saving.");
+    await screenshot(laptop, "28-laptop-request-complete");
+    await laptop.unroute("**/api/action*");
+    let failNext = true;
+    await laptop.route("**/api/action*", async route => {
+      if (failNext && route.request().postDataJSON()?.action === "request") {
+        failNext = false;
+        return route.fulfill({
+          status: 503, json: { error: "The local service is busy. Try again." },
+        });
+      }
+      await route.continue();
+    });
+    await save.click();
+    const feedback = laptop.locator("#request-feedback");
+    await feedback.getByText("The local service is busy. Try again.", { exact: true }).waitFor();
+    assert.equal(await composer.inputValue(), "Second keyboard input while saving.");
+    assert.equal(await feedback.getByText("Saved to the session notebook.").count(), 0);
+    await screenshot(laptop, "29-laptop-request-failed");
+    await save.click();
+    await feedback.getByText("Saved to the session notebook.", { exact: true }).waitFor();
+    await screenshot(laptop, "30-laptop-request-retried");
+    console.log("Held request deduplicated; simulated service error replaced old success and retry saved the prompt");
+    if (fresh) {
+      const retry = await browser.newPage({ viewport: { width: 390, height: 600 }, reducedMotion: "reduce" });
+      listen(retry);
+      await retry.route("**/api/state?view=desktop", route => route.fulfill({
+        status: 503, json: { error: "Workspace temporarily unavailable." },
+      }), { times: 1 });
+      await retry.goto(localURL);
+      await retry.getByRole("alert").getByText("Workspace temporarily unavailable.").waitFor();
+      await screenshot(retry, "31-laptop-startup-error");
+      await retry.getByRole("button", { name: "Try again", exact: true }).click();
+      await retry.getByRole("heading", { name: "Home", exact: true }).waitFor();
+    }
+  }
+  assert.deepEqual(errors, []);
+  console.log("Headless visuals: loading, focus, press, resize, session, draft, review, source return, search and workspace settings.");
+} finally {
+  await browser?.close();
+  server.close();
+  local.kill();
+  await localExit;
+  await rm(data, { force: true, recursive: true });
+}
