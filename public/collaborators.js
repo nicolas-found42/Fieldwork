@@ -6,8 +6,9 @@ const roles = {
 };
 
 export function createCollaborators({ esc, top, stamp, button, externalURL, active, repaint, navigate }) {
-  let path, data, draft, results, seed, splitLink, sequence = 0;
+  let path, data, draft, results, seed, splitLink, suggestedNameSource, sequence = 0;
   let query = "", searchText = "", selectedProviders, shared = [], pending = false, dirty = false, error = "", notice = "";
+  const revoked = new Set();
   const $ = id => document.getElementById(id);
   const route = (id, revision) => "#collaborators/" + id + (revision ? "/" + revision : "");
   const historical = () => data?.versions && data.revision !== data.versions[0].revision;
@@ -26,7 +27,8 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
     if (path === next && !force) return;
     const ticket = ++sequence;
     path = next;
-    data = draft = results = splitLink = undefined;
+    revoked.clear();
+    data = draft = results = splitLink = suggestedNameSource = undefined;
     pending = dirty = false;
     notice = error = "";
     const [id, revision] = path.split("/");
@@ -42,11 +44,13 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
           contributions: [...(response.contributions || [])],
         };
         if (id === "new" && seed) {
+          if (seed.source === "Shared journal") suggestedNameSource = seed.source_id;
           draft.contributions.push(seed);
           dirty = true;
         }
       }
       seed = undefined;
+      redactReflections();
     } catch (failure) {
       if (ticket === sequence) error = failure.message;
     }
@@ -56,8 +60,55 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
   function leave() {
     if (path === undefined) return;
     sequence++;
-    path = data = draft = results = seed = undefined;
+    path = data = draft = results = seed = suggestedNameSource = undefined;
     shared = [];
+  }
+
+  function redactReflections() {
+    if (!revoked.size) return false;
+    if (seed && revoked.has(seed.source_id)) seed = undefined;
+    if (!data) return false;
+    let changed = false;
+    const remainsAvailable = row => {
+      if (!revoked.has(row.source_id)) return true;
+      changed = true;
+      return false;
+    };
+    data.shared = data.shared.filter(row => {
+      if (!revoked.has(row.id)) return true;
+      changed = true;
+      return false;
+    });
+    shared = shared.filter(id => !revoked.has(id));
+    if (results) results.contributions = results.contributions.filter(remainsAvailable);
+    if (data.contributions) data.contributions = data.contributions.map(row => {
+      if (remainsAvailable(row)) return row;
+      const { id, source, relation, captured } = row;
+      return { id, source, relation, captured, availability: "unavailable" };
+    });
+    if (draft) draft.contributions = draft.contributions.flatMap(row => {
+      if (remainsAvailable(row)) return [row];
+      const saved = data.contributions?.find(item => item.id === row.id);
+      return saved ? [saved] : [];
+    });
+    if (revoked.has(suggestedNameSource)) {
+      draft.title = "";
+      suggestedNameSource = undefined;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function revokeReflection(id) {
+    revoked.add(id);
+    const form = $("collaborator-search");
+    if (form) {
+      const values = new FormData(form);
+      searchText = values.get("query");
+      selectedProviders = values.getAll("provider");
+      shared = values.getAll("shared");
+    }
+    if (redactReflections()) repaint();
   }
 
   function coverage(rows) {
@@ -212,6 +263,7 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
       if (!active() || ticket !== sequence) return;
       if (action === "find_collaborators") {
         results = response;
+        redactReflections();
         notice = complete;
         repaint();
       } else if (path === "new") navigate(route(response.id));
@@ -268,7 +320,10 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
   }
 
   function input(element) {
-    if (element.id === "collaborator-name") draft.title = element.value;
+    if (element.id === "collaborator-name") {
+      draft.title = element.value;
+      suggestedNameSource = undefined;
+    }
     else if (element.id === "collaborator-notes") draft.notes = element.value;
     else return;
     dirty = true;
@@ -290,12 +345,15 @@ export function createCollaborators({ esc, top, stamp, button, externalURL, acti
       }
       if (!draft.contributions.some(item => item.id === row.id)) {
         draft.contributions.push(row);
-        if (!draft.title) draft.title = row.name;
+        if (!draft.title) {
+          draft.title = row.name;
+          if (row.source === "Shared journal") suggestedNameSource = row.source_id;
+        }
       }
     } else draft.contributions = draft.contributions.filter(row => row.id !== element.dataset.id);
     dirty = true;
     repaint();
   }
 
-  return { enter, leave, render, submit, input, change, click };
+  return { enter, leave, render, submit, input, change, click, revokeReflection };
 }

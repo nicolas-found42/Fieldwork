@@ -475,9 +475,9 @@ def recapture(entry, notes):
 
 def concept_view(concept, notes):
     inspected = [*concept["inspected"], *concept["basis"]]
+    shared = [row for row in inspected if row["source"] == "Shared journal"]
     masked = concept["origin"] != "author concept" and any(
-        row["source"] == "Shared journal" and available(row, notes) == "unavailable"
-        for row in inspected
+        available(row, notes) == "unavailable" for row in shared
     )
     visible = {
         key: value
@@ -485,6 +485,7 @@ def concept_view(concept, notes):
         if key not in {"inspected", "model_scope"}
     }
     visible["basis"] = [source_view(row, notes) for row in concept["basis"]]
+    visible["shared_sources"] = sorted({row["id"] for row in shared})
     if masked:
         visible.update(
             {key: "" for key in CONCEPT}

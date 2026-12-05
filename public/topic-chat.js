@@ -3,6 +3,7 @@ const states = { cached: "Captured copy", updated: "Newer copy in Vault", unavai
 export function createTopicChat({ esc, top, stamp, button, active, repaint, navigate }) {
   let path, conversation, draft, pin, pending = false, sequence = 0;
   let query = "", filter = "", question = "", localSuggestions = false, dirty = false, error = "", notice = "";
+  const revoked = new Set();
   const $ = id => document.getElementById(id);
   const href = id => "#chat/" + id;
 
@@ -19,6 +20,7 @@ export function createTopicChat({ esc, top, stamp, button, active, repaint, navi
     if (path === next && !force) return;
     const ticket = ++sequence;
     path = next;
+    revoked.clear();
     conversation = draft = pin = undefined;
     pending = dirty = false;
     question = keep.question || "";
@@ -31,6 +33,7 @@ export function createTopicChat({ esc, top, stamp, button, active, repaint, navi
       if (next !== "all") draft = {
         title: data.title || "", sources: (data.packet || []).map(row => row.id),
       };
+      redactReflections();
     } catch (failure) {
       if (ticket === sequence) error = failure.message;
     }
@@ -42,6 +45,39 @@ export function createTopicChat({ esc, top, stamp, button, active, repaint, navi
     sequence++;
     path = conversation = draft = pin = undefined;
     question = "";
+  }
+
+  function redactReflections() {
+    if (!conversation || !revoked.size) return false;
+    let changed = false;
+    const redactSource = row => {
+      if (!revoked.has(row.id) || row.availability === "unavailable") return row;
+      changed = true;
+      const { id, source, captured } = row;
+      return { id, source, captured, availability: "unavailable" };
+    };
+    conversation.choices = conversation.choices.filter(row => {
+      if (!revoked.has(row.id)) return true;
+      changed = true;
+      return false;
+    });
+    if (conversation.packet) conversation.packet = conversation.packet.map(redactSource);
+    if (draft) draft.sources = draft.sources.filter(id => !revoked.has(id) || conversation.packet?.some(row => row.id === id));
+    for (const turn of conversation.turns || []) {
+      turn.packet = turn.packet.map(redactSource);
+      const observations = turn.observations.filter(row => !revoked.has(row.source));
+      if (turn.observations.length === observations.length) continue;
+      changed = true;
+      turn.observations = observations;
+      turn.suggestion = "";
+      turn.suggestion_issue = "Some original passages are unavailable under current source permissions.";
+    }
+    return changed;
+  }
+
+  function revokeReflection(id) {
+    revoked.add(id);
+    if (redactReflections()) repaint();
   }
 
   function listing() {
@@ -296,5 +332,5 @@ export function createTopicChat({ esc, top, stamp, button, active, repaint, navi
     repaint();
   }
 
-  return { enter, render, leave, input, submit, click };
+  return { enter, render, leave, input, submit, click, revokeReflection };
 }

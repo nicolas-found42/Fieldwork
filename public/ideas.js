@@ -7,6 +7,7 @@ const labels = {
 export function createIdeas({ esc, top, stamp, button, active, repaint, navigate, refresh }) {
   let path, idea, draft, concept, reviewJob, filter = "", query = "", sequence = 0;
   let pending = false, dirty = false, error = "", notice = "";
+  const revoked = new Set();
   const $ = key => document.getElementById(key);
   const url = (id, revision) => "#ideas/" + id + (revision ? "/" + revision : "");
   const historical = () => idea?.versions && idea.revision !== idea.versions[0].revision;
@@ -25,6 +26,7 @@ export function createIdeas({ esc, top, stamp, button, active, repaint, navigate
     if (path === next && !force) return;
     const ticket = ++sequence;
     path = next;
+    revoked.clear();
     idea = draft = concept = reviewJob = undefined;
     pending = dirty = false;
     filter = error = notice = "";
@@ -39,6 +41,7 @@ export function createIdeas({ esc, top, stamp, button, active, repaint, navigate
           id: row.id, role: row.role, confirmed: row.confirmed, connection: row.connection,
         })),
       };
+      redactReflections();
     } catch (failure) {
       if (ticket === sequence) error = failure.message;
     }
@@ -49,6 +52,50 @@ export function createIdeas({ esc, top, stamp, button, active, repaint, navigate
     if (path === undefined) return;
     sequence++;
     path = idea = draft = concept = reviewJob = undefined;
+  }
+
+  function redactReflections() {
+    if (!idea || !revoked.size) return false;
+    let changed = false;
+    const redactSource = row => {
+      if (!revoked.has(row.id) || row.availability === "unavailable") return row;
+      changed = true;
+      const { id, source, role, confirmed, captured, connection } = row;
+      return { id, source, role, confirmed, captured, connection, availability: "unavailable" };
+    };
+    idea.choices = idea.choices.filter(row => {
+      if (!revoked.has(row.id)) return true;
+      changed = true;
+      return false;
+    });
+    if (idea.evidence) idea.evidence = idea.evidence.map(redactSource);
+    if (draft) draft.evidence = draft.evidence.filter(row => !revoked.has(row.id) || idea.evidence?.some(item => item.id === row.id));
+    if (idea.link_candidates) idea.link_candidates = idea.link_candidates.filter(row => !revoked.has(row.left) && !revoked.has(row.right));
+    for (const proposal of idea.concepts || []) {
+      proposal.basis = proposal.basis.map(redactSource);
+      if (proposal.masked || proposal.origin === "author concept" || !proposal.shared_sources.some(id => revoked.has(id))) continue;
+      changed = true;
+      for (const key of Object.keys(labels)) proposal[key] = "";
+      Object.assign(proposal, { title: "Proposal unavailable", masked: true });
+      if (concept === proposal) concept = undefined;
+    }
+    return changed;
+  }
+
+  function revokeReflection(id) {
+    revoked.add(id);
+    const editing = concept;
+    const editor = $("idea-concept");
+    const wasOpen = $("idea-concept-editor")?.open;
+    const values = editor && new FormData(editor);
+    if (!redactReflections()) return;
+    repaint();
+    if (!values || editing !== concept) return;
+    if (wasOpen) $("idea-concept-editor").open = true;
+    for (const field of $("idea-concept")?.elements || []) {
+      if (field.type === "checkbox") field.checked = values.getAll(field.name).includes(field.value);
+      else if (values.has(field.name)) field.value = values.get(field.name);
+    }
   }
 
   function options(entries, selected = "") {
@@ -198,7 +245,7 @@ export function createIdeas({ esc, top, stamp, button, active, repaint, navigate
       <p>${esc(chosen.title)}</p>
       ${historical() ? "" : `<div class="wrap">
         <button class="secondary" type="button" data-ideas-action="review">Review local concept export</button>
-        ${chosen.basis.length && !chosen.basis.some(row => row.source === "Shared journal") ?
+        ${chosen.basis.length && !chosen.shared_sources.length ?
           '<button class="secondary" type="button" data-ideas-action="queue">Prepare brief in Review queue</button>' : ""}
       </div>`}
       ${idea.review ? `<p class="meta">Reviewed ${esc(stamp(idea.review.checked))}</p>
@@ -344,5 +391,5 @@ export function createIdeas({ esc, top, stamp, button, active, repaint, navigate
     repaint();
   }
 
-  return { enter, leave, render, input, change, submit, click };
+  return { enter, leave, render, input, change, submit, click, revokeReflection };
 }

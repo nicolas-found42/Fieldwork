@@ -1473,8 +1473,11 @@ class Desk:
                 return {"records": rows[:100], "more": len(rows) > 100, "sources": list(journal.SOURCES)}
             entry = workflow_entries.version(db, "journal", identity)
             records = workflow_sources(self.vault, db)
-            entry["shared"] = bool(entry.pop("sharing"))
-            entry["additional_access"] = sorted(entry.pop("secondary_sharing", {}))
+            grants = journal.sharing_grants(entry)
+            entry.pop("sharing")
+            entry.pop("secondary_sharing", None)
+            entry["shared"] = "chat" in grants
+            entry["additional_access"] = sorted(grants - {"chat"})
             return {
                 **entry, "id": identity, "included": journal.using(entry, records),
                 "candidate_evidence": journal.timeline(entry, records),
@@ -1520,7 +1523,9 @@ class Desk:
                 result = journal.review(entry, args.get("include_evidence"))
             else:
                 raise ValueError("Choose a journal action.")
-            return {"id": workflow_entries.save(db, "journal", identity, revision, result)}
+            saved = workflow_entries.save(db, "journal", identity, revision, result)
+            revoked = sorted(journal.sharing_grants(entry) - journal.sharing_grants(result))
+            return {"id": saved, **({"revoked": revoked} if revoked else {})}
 
     def journal_export(self, identity, revision):
         with self.tx() as db:

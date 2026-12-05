@@ -171,8 +171,14 @@ const studioView = createStudio({
   esc, top, stamp, active: () => view === "studio", repaint: render, navigate,
   canDictate: voiceAvailable, microphoneBusy: () => voiceStatus !== "idle",
 });
+const journalAccess = typeof BroadcastChannel === "function"
+  ? new BroadcastChannel("fieldwork-journal-access") : null;
 const journalView = createJournal({
   esc, top, stamp, button: btn, active: () => view === "journal", repaint: render, navigate,
+  revoke: (id, scopes) => {
+    applyJournalRevocation({ id, scopes });
+    journalAccess?.postMessage({ id, scopes });
+  },
 });
 const topicChatView = createTopicChat({
   esc, top, stamp, button: btn, active: () => view === "chat", repaint: render, navigate,
@@ -184,6 +190,15 @@ const ideasView = createIdeas({
 const collaboratorsView = createCollaborators({
   esc, top, stamp, button: btn, externalURL, active: () => view === "collaborators", repaint: render, navigate,
 });
+journalAccess?.addEventListener("message", event => applyJournalRevocation(event.data));
+
+function applyJournalRevocation(message) {
+  if (typeof message?.id !== "string" || !/^[0-9a-f]{32}$/.test(message.id) || !Array.isArray(message.scopes)) return;
+  const source = "journal-" + message.id;
+  if (view === "chat" && message.scopes.includes("chat")) topicChatView.revokeReflection(source);
+  if (view === "ideas" && message.scopes.includes("ideas")) ideasView.revokeReflection(source);
+  if (view === "collaborators" && message.scopes.includes("collaborators")) collaboratorsView.revokeReflection(source);
+}
 const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
   (state.sources || []).map(({ name, status, count }) => [name, status, count]),
   new Date().toDateString(), new Date().getHours(), new Date().getMinutes()]);

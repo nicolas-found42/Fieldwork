@@ -319,6 +319,14 @@ def share(entry, allowed, scope="chat"):
     return {**entry, "secondary_sharing": secondary}
 
 
+def sharing_grants(entry):
+    if not entry:
+        return set()
+    consent = {**entry.get("secondary_sharing", {}), "chat": entry["sharing"]}
+    key = _permissions_key(entry)
+    return {scope for scope in SHARING_SCOPES if consent.get(scope) == key}
+
+
 def shared_records(db, scope="chat"):
     if scope not in SHARING_SCOPES:
         raise ValueError("Choose a journal sharing scope.")
@@ -331,12 +339,7 @@ def shared_records(db, scope="chat"):
         (path,),
     ):
         entry = json.loads(row["data"])
-        consent = (
-            entry["sharing"]
-            if scope == "chat"
-            else entry.get("secondary_sharing", {}).get(scope)
-        )
-        if consent != _permissions_key(entry):
+        if scope not in sharing_grants(entry):
             continue
         identity = "journal-" + row["id"]
         result[identity] = {

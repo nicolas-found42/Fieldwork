@@ -38,10 +38,11 @@ try {
   clearTimeout(timeout);
   assert.ok(base);
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 320, height: 844 }, reducedMotion: "reduce", colorScheme: "dark",
     bypassCSP: !!process.env.AXE_PATH,
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on("pageerror", error => errors.push(String(error)));
@@ -61,14 +62,20 @@ try {
     await button("Add to packet").click();
   };
   const uniquePrivate = "The handoff note mentions a private cedar archive.";
+  const mentioned = "Mentioned: Aster Finch";
+  const action = async data => {
+    const response = await page.request.post(base + "api/action", { data });
+    const result = await response.json();
+    assert.ok(response.ok(), result.error);
+    return result;
+  };
 
   await page.goto(base + "#chat");
-  const journal = await (await page.request.post(base + "api/action", {
-    data: {
-      action: "save_journal",
-      data: { title: "Handoff reflection", period: "day", start: "2026-12-05", zone: "UTC", prose: uniquePrivate },
-    },
-  })).json();
+  const journal = await action({
+    action: "save_journal",
+    data: { title: "Handoff reflection", period: "day", start: "2026-12-05", zone: "UTC", prose: uniquePrivate + "\n\n" + mentioned },
+  });
+  const reflection = "journal-" + journal.id;
   await page.getByRole("link", { name: "New conversation", exact: true }).click();
   await field("Conversation name").fill("Understanding the handoff");
   await add("Prepare the handoff check · Asana");
@@ -101,12 +108,51 @@ try {
   await exact("Conversation packet saved.").waitFor();
   await send("What does the handoff reflection mention?");
   await turn(2).locator("blockquote").getByText(uniquePrivate, { exact: true }).waitFor();
-  await page.evaluate(id => { location.hash = "#journal/" + id; }, journal.id);
-  await button("Withdraw Chat access").click();
-  await exact("Chat access withdrawn.").waitFor();
-  await page.evaluate(hash => { location.hash = hash; }, chatHash);
+  const journalPage = await context.newPage();
+  await journalPage.goto(base + "#journal/" + journal.id);
+  await journalPage.getByRole("button", { name: "Allow reflection in Ideas", exact: true }).click();
+  await journalPage.getByText("Saved reflection available in Ideas.", { exact: true }).waitFor();
+  await journalPage.getByRole("button", { name: "Allow reflection in Collaborators", exact: true }).click();
+  await journalPage.getByText("Saved reflection available in Collaborators.", { exact: true }).waitFor();
+  const idea = await action({ action: "save_idea", data: {
+    title: "Handoff options", problem: "How should the handoff go?",
+    evidence: [{ id: reflection, role: "constraint", confirmed: true }],
+  } });
+  await action({ action: "propose_idea_options", id: idea.id, revision: 1 });
+  const collaboratorScope = { providers: ["Shared journal"], shared: [reflection] };
+  const { contributions: [contribution] } = await action({ action: "find_collaborators", data: { ...collaboratorScope, query: "Aster Finch" } });
+  const profile = await action({ action: "save_collaborator", data: {
+    title: "Handoff reviewer", contributions: [contribution.id], scope: collaboratorScope,
+  } });
+  const ideasPage = await context.newPage();
+  const collaboratorsPage = await context.newPage();
+  await ideasPage.goto(base + "#ideas/" + idea.id);
+  await ideasPage.locator("#idea-edit").getByText("Handoff reflection · Constraint", { exact: true }).click();
+  await ideasPage.getByText(uniquePrivate, { exact: false }).first().waitFor();
+  await collaboratorsPage.goto(base + "#collaborators/" + profile.id);
+  await collaboratorsPage.getByText("Mentioned · Handoff reflection", { exact: true }).click();
+  await collaboratorsPage.getByText(mentioned, { exact: true }).waitFor();
+  await field("Your message").fill("Keep this unsent question.");
+  await ideasPage.getByLabel("Your observations", { exact: true }).fill("Keep this unsaved observation.");
+  await collaboratorsPage.getByLabel("Your identity and role notes", { exact: true }).fill("Keep these unsaved notes.");
+  await journalPage.getByRole("button", { name: "Withdraw Chat access", exact: true }).click();
+  await journalPage.getByText("Chat access withdrawn.", { exact: true }).waitFor();
   await turn(2).getByText("Some original passages are unavailable under current source permissions.", { exact: true }).waitFor();
   assert.ok(!(await page.locator("body").textContent()).includes(uniquePrivate));
+  assert.equal(await field("Your message").inputValue(), "Keep this unsent question.");
+  assert.ok((await ideasPage.locator("body").textContent()).includes(uniquePrivate));
+  assert.ok((await collaboratorsPage.locator("body").textContent()).includes(mentioned));
+  await journalPage.getByLabel("Reflection", { exact: true }).fill("Replace the previous wording.");
+  await journalPage.getByRole("button", { name: "Save entry", exact: true }).click();
+  await journalPage.getByText("Entry saved.", { exact: true }).waitFor();
+  await ideasPage.getByText("Proposal unavailable", { exact: true }).first().waitFor();
+  await collaboratorsPage.getByText("Mentioned · Shared journal", { exact: true }).click();
+  await collaboratorsPage.getByText("Evidence unavailable under current source access.", { exact: true }).waitFor();
+  assert.ok(!(await ideasPage.locator("body").textContent()).includes(uniquePrivate));
+  assert.ok(!(await collaboratorsPage.locator("body").textContent()).includes(mentioned));
+  assert.equal(await ideasPage.getByLabel("Your observations", { exact: true }).inputValue(), "Keep this unsaved observation.");
+  assert.equal(await collaboratorsPage.getByLabel("Your identity and role notes", { exact: true }).inputValue(), "Keep these unsaved notes.");
+  await Promise.all([journalPage.close(), ideasPage.close(), collaboratorsPage.close()]);
   await button("Refresh selected packet").click();
   await exact("Selected packet refreshed against local sources.").waitFor();
   await turn(1).locator("blockquote").getByText("Status: Complete", { exact: true }).waitFor();
@@ -140,7 +186,7 @@ try {
   assert.deepEqual(state.accounts, {});
   assert.deepEqual(state.outbox, []);
   assert.deepEqual(errors, []);
-  console.log("Chat verified conflicting offline quotes, scheduled and metadata-only context, visible pins, real Journal grant and revocation in the app, redacted reviewed export, maintained history, 320 px and axe.");
+  console.log("Chat verified conflicting offline quotes, scheduled and metadata-only context, pins, and redacted export. Cross-tab Journal withdrawal and edits cleared scoped Chat, Ideas and Collaborators passages while preserving unsaved text. History, 320 px and axe passed.");
 } finally {
   await browser?.close();
   lines.close();

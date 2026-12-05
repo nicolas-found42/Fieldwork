@@ -5,7 +5,7 @@ function localDay() {
     .map((value, index) => String(value).padStart(index ? 2 : 4, "0")).join("-");
 }
 
-export function createJournal({ esc, top, stamp, button, active, repaint, navigate }) {
+export function createJournal({ esc, top, stamp, button, active, repaint, navigate, revoke }) {
   let path, loaded, draft, candidate, proposals, sequence = 0;
   let pending = false, dirty = false, error = "", notice = "", query = "", includeEvidence = false;
   const $ = key => document.getElementById(key);
@@ -192,6 +192,7 @@ export function createJournal({ esc, top, stamp, button, active, repaint, naviga
     announce("journal-status", "Working…");
     try {
       const data = await request({ action, id: loaded?.id, revision: loaded?.revision, ...fields });
+      if (data.revoked?.length) revoke(data.id, data.revoked);
       if (!active() || ticket !== sequence) return;
       if (action === "preview_journal" || action === "suggest_journal_themes") {
         if (action === "preview_journal") candidate = data;
