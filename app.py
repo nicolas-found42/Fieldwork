@@ -145,6 +145,18 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a decision."})
             return self.respond(200, result)
+        if path == "/api/today":
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+            try:
+                params = parse_qs(url.query, max_num_fields=1)
+                [timezone] = params.get("timezone", ["UTC"])
+                if len(timezone) > 100:
+                    raise ValueError("Timezone is too long.")
+                result = self.server.desk.attention(ZoneInfo(timezone))
+            except (ValueError, ZoneInfoNotFoundError):
+                return self.respond(400, {"error": "Choose a valid timezone."})
+            return self.respond(200, result)
         if self.server.desk.mode == "workspace" and path in {
             "/api/job",
             "/api/trace",
@@ -171,6 +183,7 @@ class Handler(BaseHTTPRequestHandler):
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
             "/decisions.js": ("decisions.js", "text/javascript"),
+            "/today.js": ("today.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),

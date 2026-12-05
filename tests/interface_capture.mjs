@@ -71,7 +71,7 @@ const audit = async (page, title) => {
 };
 
 const accessibilityStates =
-  /^(?:01-|02-|06-home-(?:320|390)$|07-|08-|09-|10-|11-|12-|13-|14-|15-|16-|17-|18-|19-|20-|21-|22-|23-|24-|25-|26-|27-|28-|29-|30-|31-)/;
+  /^(?:01-|02-|06-home-(?:320|390)$|07-|08-|09-|10-|11-|12-|13-|14-|15-|16-|17-|18-|19-|20-|21-|22-|23-|24-|25-|26-|27-|28-|29-|30-|31-|32-)/;
 const screenshot = async (page, title, fullPage = false) => {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -411,6 +411,14 @@ desk.sync_workspace(False)
   await screenshot(page, "20-connections");
   await go(page, "Activity");
   await screenshot(page, "21-activity");
+  await go(page, "Today");
+  await page.getByText("No attention items found in the available sources.", { exact: true }).waitFor();
+  await page.getByText("Source coverage", { exact: true }).click();
+  await page.getByText("Google Calendar", { exact: true }).waitFor();
+  await screenshot(page, "32-today-1440");
+  await resize(page, 320, 844);
+  await widthCheck(page, "Today 320");
+  await screenshot(page, "32-today-320", true);
 
   const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce", bypassCSP: accessibility });
   listen(laptop);

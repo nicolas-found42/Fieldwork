@@ -3,6 +3,7 @@
 import { VoiceSession } from "./voice-session.js";
 import { drawSurvey } from "./survey.js";
 import { createDecisions } from "./decisions.js";
+import { createToday } from "./today.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -11,7 +12,7 @@ const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
 const salesRoute = "sales";
-const views = { home, [salesRoute]: sales, decisions: () => decisionView.render(), vault, connections, queue, activity, settings };
+const views = { home, [salesRoute]: sales, today: () => todayView.render(), decisions: () => decisionView.render(), vault, connections, queue, activity, settings };
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
@@ -109,6 +110,12 @@ const decisionView = createDecisions({
   esc, top, stamp, button: btn, externalURL, records, navigate, repaint: render,
   active: () => view === "decisions", refresh: () => schedule(0),
 });
+const todayView = createToday({
+  esc, top, stamp, button: btn, update: updateRegion, active: () => view === "today",
+});
+const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
+  (state.sources || []).map(({ name, status, count }) => [name, status, count]),
+  new Date().toDateString(), new Date().getHours(), new Date().getMinutes()]);
 const entities = () => state.entities || [];
 const listedJob = (id) => state.jobs.find((job) => job.id === id);
 const currentJob = () => loadedJob?.id === openJob ? loadedJob : listedJob(openJob);
@@ -1058,6 +1065,8 @@ function refreshLiveRegions() {
   } else if (view === "connections") {
     updateRegion("sync-summary", syncSummary());
     updateRegion("connection-cards", connectionCards());
+  } else if (view === "today") {
+    void todayView.load(todayRevision());
   } else if (view === "activity") {
     updateRegion("activity-content", activityContent());
     updateRegion("metrics", metricsMarkup());
@@ -2181,6 +2190,7 @@ document.addEventListener("click", (event) => {
   if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   const { action, id, returnJob, preset, example, ids, kind, primary, duplicate, destination } = button.dataset;
   if (dialogActions.has(action)) button.focus({ preventScroll: true });
+  if (action === "refresh-today") return void todayView.load(todayRevision(), true);
   if (action === "connection-form") return connectionForm(id);
   if (action === "clear-drive-form") return clearDriveForm();
   if (action === "clear-drive-records" && !mutationCount) return post("clear_drive_records", { confirm: true });
@@ -2336,6 +2346,7 @@ function routeChanged() {
   inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
   if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
+  if (routeFromHash() === "today") void todayView.load(todayRevision());
   render();
   if (view === "vault" && searchText.trim() && !searchResults) $("#vault-search").requestSubmit();
   if (previous !== view) focusMain();
@@ -2378,6 +2389,7 @@ export async function initialize() {
   sessionResponse = state.response;
   promptText = "";
   if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
+  if (routeFromHash() === "today") void todayView.load(todayRevision());
   render();
   schedule();
 }

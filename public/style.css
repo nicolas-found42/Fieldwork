@@ -896,6 +896,7 @@ summary {
 }
 .decision-fields dd { margin: 3px 0 8px; }
 #decision-message:empty, #decision-error:empty { margin: 0; padding: 0; border: 0; }
+.today-content { display: grid; gap: 16px; margin-block-start: 16px; }
 .settings-form {
   display: grid;
   max-width: 480px;
@@ -1309,7 +1310,7 @@ details > summary::marker { color: #76556f; }
   main { margin-block-start: 24px; }
   .shell nav {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 3px;
   }
   .shell nav a {

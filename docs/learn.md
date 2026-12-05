@@ -10,6 +10,8 @@ Your workspace holds the records and settings you use in Fieldwork. The laptop a
 
 Open **Decisions** to save a proposal or record an approval without selecting an account. Link the approval and any prerequisites to the notes that support them. Each saved revision keeps its own evidence. If a source changes, inspect it in Vault before choosing **Capture the current versions of linked sources**. **Prepare decision brief** adds a draft to the [Review queue](#review-queue).
 
+Open **Today** to check upcoming meetings, due or blocked tasks, and recent requests from the records available locally. Expand an item to see why it appears, inspect its sources, and compare conflicting dates or owners. **Source coverage** shows which connectors have synced and which are still catching up.
+
 ## Vault
 
 When you need to confirm what a buyer said, open **Vault**. The vault holds your source records and the notes you save during work. On the laptop it is a folder of linked Markdown notes that you can also open in a Markdown editor such as Obsidian. Imported notes retain their source IDs, which identify the original record.

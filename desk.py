@@ -13,6 +13,8 @@ from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import decisions
+from attention import SOURCES as ATTENTION_SOURCES
+from attention import build as attention_items
 import followup_edit
 import workflow_entries
 from context_excerpt import block_fingerprints, changed_passage, excerpt
@@ -961,6 +963,25 @@ class Desk:
                     decisions.available_version(version, sources) for version in versions
                 ],
             }
+
+    def attention(self, timezone):
+        with self.tx() as db:
+            records = self.vault.evidence(db)
+            coverage = [
+                {key: row[key] for key in ("name", "count", "status", "last_sync", "catching_up")}
+                for row in self.vault.sources(db)
+                if row["name"] in ATTENTION_SOURCES
+            ]
+            online = bool(get(db, "online"))
+        moment = datetime.now(timezone)
+        items = attention_items(records, moment)
+        return {
+            "day": moment.date().isoformat(),
+            "online": online,
+            "coverage": coverage,
+            "items": items[:100],
+            "total": len(items),
+        }
 
     def decision_action(self, args):
         identity, revision = args.get("id", ""), args.get("revision")
