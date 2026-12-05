@@ -86,6 +86,24 @@ try {
   await button("Save conversation").click();
   await page.getByRole("heading", { name: "Understanding the handoff", exact: true }).waitFor();
   const chatHash = new URL(page.url()).hash;
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  const chatEntry = navigation.getByRole("link", { name: "Chat", exact: true });
+  const visitChat = async () => {
+    await navigation.locator("#workflow-nav > summary").click();
+    await chatEntry.click();
+  };
+  await navigation.getByRole("link", { name: "Vault", exact: true }).click();
+  await page.locator("#main[data-view=vault]").waitFor();
+  await visitChat();
+  assert.equal(new URL(page.url()).hash, chatHash);
+  await page.getByRole("heading", { name: "Understanding the handoff", exact: true }).waitFor();
+  assert.equal(await navigation.locator(`a[href="${chatHash}"]`).getAttribute("aria-current"), "page");
+  await page.getByRole("link", { name: "All conversations", exact: true }).click();
+  await page.getByRole("heading", { name: "Saved conversations", exact: true }).waitFor();
+  await navigation.getByRole("link", { name: "Review queue", exact: true }).click();
+  await visitChat();
+  assert.equal(new URL(page.url()).hash, "#chat");
+  await page.getByRole("link", { name: "Understanding the handoff", exact: true }).click();
   await field("User statement to pin").fill("I think ownership changed.");
   await button("Pin statement").click();
   await exact("Pinned statement saved.").waitFor();
@@ -186,7 +204,7 @@ try {
   assert.deepEqual(state.accounts, {});
   assert.deepEqual(state.outbox, []);
   assert.deepEqual(errors, []);
-  console.log("Chat verified conflicting offline quotes, scheduled and metadata-only context, pins, and redacted export. Cross-tab Journal withdrawal and edits cleared scoped Chat, Ideas and Collaborators passages while preserving unsaved text. History, 320 px and axe passed.");
+  console.log("Chat verified saved conversation return from Vault, explicit list return from Review, conflicting offline quotes, scheduled and metadata-only context, pins, and redacted export. Cross-tab Journal withdrawal and edits cleared scoped Chat, Ideas and Collaborators passages while preserving unsaved text. History, 320 px and axe passed.");
 } finally {
   await browser?.close();
   lines.close();

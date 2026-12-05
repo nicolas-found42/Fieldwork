@@ -1109,9 +1109,16 @@ function render() {
   view = routeFromHash();
   if (selected === undefined) selected = state.session_account;
   if (!Object.hasOwn(state.accounts, selected)) selected = "";
+  const [, workflowRecord] = location.hash.split("/");
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
+    if (routeFromHash(link.hash) !== view) {
+      link.removeAttribute("aria-current");
+      continue;
+    }
+    link.setAttribute("aria-current", "page");
+    if (link.closest("#workflow-nav")) {
+      link.setAttribute("href", workflowRecord && workflowRecord !== "new" ? location.hash : "#" + view);
+    }
   }
   const currentTab = document.querySelector('nav a[aria-current="page"]');
   if (currentTab) document.title = `Fieldwork · ${currentTab.getAttribute("aria-label") || currentTab.textContent}`;

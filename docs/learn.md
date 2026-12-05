@@ -4,7 +4,7 @@ A customer asks for a recap after your laptop loses its connection. You still ne
 
 ## Workspace
 
-Open **Home** to enter your workspace. **Sales & Market** is where you work on an account. Vault, Connections, Review queue, and Activity are available from every tab. The vault contains records for the whole workspace. You can visit a shared tool and return to the account and session you had open.
+Open **Home** to enter your workspace. **Sales & Market** is where you work on an account. Vault, Connections, Review queue, and Activity are available from every tab. The vault contains records for the whole workspace. After visiting a shared tool, use the navigation to return to your sales session or the saved workflow record you had open.
 
 Your workspace holds the records and settings you use in Fieldwork. The laptop app keeps its vault and workspace data on the computer running it. Administrators can enroll a separate [managed workspace](managed-pilot.md). See [workspace launch and storage](reference.md#app) for the available locations.
 
