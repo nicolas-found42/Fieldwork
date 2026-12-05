@@ -18,6 +18,7 @@ NOTE_FIELDS = (
     "email",
     "version",
     "identity_review",
+    "authority",
 )
 JOB_FIELDS = (
     "id",
@@ -40,6 +41,7 @@ def fields(row, names):
 def note_card(note):
     return {
         **fields(note, NOTE_FIELDS),
+        **{name: note[name] for name in ("note_kind", "modified_at") if note.get(name)},
         "title": (note.get("title") or "")[:300],
         "body": (note.get("body") or "")[:220],
     }

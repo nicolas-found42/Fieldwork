@@ -177,7 +177,7 @@ button.quiet:where(:not(:disabled, [aria-disabled="true"])) { background: transp
   flex-wrap: wrap;
   gap: 3px 6px;
 }
-.shell nav a {
+.shell nav a, .workflow-nav > summary {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -190,14 +190,31 @@ button.quiet:where(:not(:disabled, [aria-disabled="true"])) { background: transp
   white-space: nowrap;
   transition: color 150ms var(--ease), background-color 150ms var(--ease);
 }
-.shell nav a:hover { background: #3c3043; color: #fffaf3; }
-.shell nav a[aria-current="page"] {
+.shell nav a:hover, .workflow-nav > summary:hover { background: #3c3043; color: #fffaf3; }
+.shell nav a[aria-current="page"], .workflow-nav:has(a[aria-current="page"]) > summary {
   color: #ffe0d0;
   background: #453240;
   border-color: #67515f;
   font-weight: 650;
 }
 .shell nav a[aria-current="page"] .glyph { color: var(--peach); }
+.workflow-nav { position: relative; padding: 0; }
+.workflow-nav > summary { cursor: pointer; list-style: none; }
+.workflow-nav > summary::-webkit-details-marker { display: none; }
+.workflow-links {
+  position: absolute;
+  z-index: 4;
+  inset-inline-start: 0;
+  min-width: 140px;
+  max-height: 60vh;
+  overflow-y: auto;
+  display: grid;
+  background: var(--shell);
+  padding: 5px;
+  border: 1px solid #67515f;
+  border-radius: 7px;
+}
+.shell nav .workflow-links a { flex-direction: row; justify-content: flex-start; padding-inline: 10px; }
 .compact-label { display: none; }
 .shell-status {
   display: flex;
@@ -894,6 +911,66 @@ summary {
 .settings-panel h2 {
   margin-bottom: 10px;
 }
+.decision-fields dd { margin: 3px 0 8px; }
+#decision-message:empty, #decision-error:empty { margin: 0; padding: 0; border: 0; }
+.today-content { display: grid; gap: 16px; margin-block-start: 16px; }
+#lab-status:empty, #lab-error:empty { margin: 0; padding: 0; border: 0; }
+#meeting-status:empty, #meeting-error:empty { margin: 0; padding: 0; border: 0; }
+#knowledge-status:empty, #knowledge-error:empty { margin: 0; padding: 0; border: 0; }
+#experiment-status:empty, #experiment-error:empty { margin: 0; padding: 0; border: 0; }
+.meeting-panel { margin-block: 12px; min-width: 0; }
+.meeting-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.meeting-panel select { max-width: 100%; }
+.knowledge-panel { margin-block-start: 16px; min-width: 0; }
+.knowledge-panel blockquote { margin: 8px 0; }
+.knowledge-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.experiment-panel { margin-block: 12px; min-width: 0; }
+.experiment-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.experiment-panel select { max-width: 100%; }
+.practice-panel { min-width: 0; overflow-wrap: anywhere; }
+.practice-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.practice-panel :is(select, textarea) { max-width: 100%; }
+.paperwork-panel { min-width: 0; overflow-wrap: anywhere; }
+.paperwork-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.paperwork-panel :is(input, select, textarea) { max-width: 100%; }
+.travel-panel { min-width: 0; overflow-wrap: anywhere; }
+.travel-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.travel-panel :is(input, select, textarea) { max-width: 100%; }
+.travel-field-evidence blockquote { margin-block: 6px; }
+.studio-panel { min-width: 0; overflow-wrap: anywhere; }
+.studio-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.studio-panel :is(select, textarea) { max-width: 100%; }
+.journal-panel { min-width: 0; overflow-wrap: anywhere; }
+.journal-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.journal-panel :is(select, textarea) { max-width: 100%; }
+.topic-chat-panel { min-width: 0; overflow-wrap: anywhere; }
+.topic-chat-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.topic-chat-panel :is(input, select, textarea) { max-width: 100%; }
+.ideas-panel { min-width: 0; overflow-wrap: anywhere; }
+.ideas-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.ideas-panel :is(select, textarea) { max-width: 100%; }
+.ideas-panel dt { font-weight: 650; }
+.ideas-panel dd { margin: 2px 0 12px; }
+.collaborators-panel { min-width: 0; overflow-wrap: anywhere; }
+.collaborators-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.collaborators-panel :is(select, textarea) { max-width: 100%; }
+@media (min-width: 840px) {
+  .studio-comparison.is-comparing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+}
+.paperwork-receipt { display: grid; gap: 20px; }
+.paperwork-evidence { min-width: 0; }
+@media (min-width: 840px) {
+  .paperwork-receipt { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+}
+.lab-result { margin-block-start: 16px; min-width: 0; }
+.lab-result .settings-form, .lab-result fieldset { grid-template-columns: minmax(0, 1fr); }
+.lab-result :is(input, select, button) { max-width: 100%; }
+.lab-table-scroll { max-width: 100%; overflow-x: auto; }
+.lab-table.table { table-layout: auto; }
+.lab-table td { overflow-wrap: anywhere; }
+.lab-chart { display: grid; gap: 8px; margin: 16px 0; }
+.lab-bar { display: grid; grid-template-columns: minmax(4em, 1fr) 2fr auto; align-items: center; gap: 8px; }
+.lab-bar meter { width: 100%; }
 .settings-form {
   display: grid;
   max-width: 480px;
@@ -1290,6 +1367,8 @@ details > summary::marker { color: #76556f; }
   .brand { padding: 0 5px; }
   .shell nav { grid-area: auto; display: grid; align-content: start; }
   .shell nav a { gap: 10px; padding-inline: 10px; }
+  .workflow-links { position: static; margin-inline-start: 10px; max-height: min(40dvh, 420px); padding: 0; border: 0; }
+  .shell nav .workflow-links a { min-height: 34px; padding-block: 5px; }
   .shell-status {
     justify-content: flex-start;
     align-self: end;
@@ -1310,7 +1389,7 @@ details > summary::marker { color: #76556f; }
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 3px;
   }
-  .shell nav a {
+  .shell nav a, .workflow-nav > summary {
     justify-content: center;
     padding-inline: 3px;
     white-space: normal;
@@ -1328,6 +1407,7 @@ details > summary::marker { color: #76556f; }
   .table td, .table th { padding: 10px 11px; }
   .table { table-layout: fixed; font-size: 13px; }
   .table .desktop-cell, .table thead th:not(:first-child):not(:last-child) { display: none; }
+  .lab-table.table thead th:not(:first-child):not(:last-child) { display: table-cell; }
   .table th:last-child, .table td:last-child { width: clamp(110px, 34%, 156px); }
   .table td:last-child { overflow-wrap: normal; }
   .mobile-cell { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
@@ -1342,7 +1422,7 @@ details > summary::marker { color: #76556f; }
   .brand .mark { width: 28px; }
   .brand .mark::before { width: 20px; }
   .shell-status { font-size: 12px; text-align: right; }
-  .shell nav a { flex-direction: column; gap: 3px; min-height: 43px; padding-block: 3px; font-size: 11px; }
+  .shell nav a, .workflow-nav > summary { flex-direction: column; gap: 3px; min-height: 43px; padding-block: 3px; font-size: 11px; }
   .shell nav a .glyph { font-size: 15px; }
   .home-hero { grid-template-columns: minmax(0, 1fr); border-radius: 13px; }
   .hero-copy { padding: 23px 20px 24px; }

@@ -400,6 +400,7 @@ def read_fireflies(request, settings, sync):
                 url=details.get("transcript_url") or item.get("transcript_url") or "",
                 stamp=details.get("date") or item.get("date"),
                 participants=participants,
+                transcript_available=bool(transcript),
             )
         )
         latest[identity] = {"key": fingerprint, "at": clock.timestamp()}

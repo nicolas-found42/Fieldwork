@@ -16,7 +16,7 @@ Add local documents or prepare provider connections for later authorization. The
 Start a [session](learn.md#session), save a decision, and create a [draft](learn.md#draft) from evidence already available on this laptop.
 
 1. Before travel, check **Connections** for source sync and **Settings → Check local models** for model availability. In **Vault**, confirm that the source records you expect to use are present.
-2. Open **gtm-agent**, select the account, and choose **Start session**. Use **Add account** if the account does not appear yet.
+2. Open **Sales & Market**, select the account, and choose **Start session**. Use **Add account** if the account does not appear yet.
 3. Enter a decision and choose [**Save as note**](reference.md#session-note). Then request an [internal brief](reference.md#output-brief) about the evaluation and choose **Run request**.
 4. Open the draft in **Review queue**. Review the copy against its sources. Use an available download format if you need a file while disconnected. [Downloads](reference.md#downloads)
 
@@ -59,7 +59,7 @@ python3.12 -m venv .voice
 ```
 
 1. Start the laptop workspace. If you use a custom installation, see [speech model location](reference.md#fieldwork-whisper-model) and [speech executable](reference.md#fieldwork-voice-cli).
-2. Select an account in **gtm-agent** and choose **Start voice session**. Grant microphone access when prompted.
+2. Select an account in **Sales & Market** and choose **Start voice session**. Grant microphone access when prompted.
 3. Speak your request. Fieldwork submits the transcription as a session request. Check the text and any resulting draft. Choose **Stop dictation** to keep typing or **End session** when you finish.
 
 ## Install a managed workspace
@@ -80,6 +80,8 @@ sh tests/check_development.sh
 ```
 
 The script runs the Python and JavaScript suites, the eight fictional drafting examples with a temporary configuration directory, and the recorded [development citation audit](prototype-research.md#jev-for-development-reviews). Use [`harness --data`](reference.md#harness-data) to evaluate a specific workspace configuration. See the [offline acceptance report](workspace-review/offline-acceptance.md) for the measured field-acceptance criteria.
+
+Run `python3 tests/practice_walkthrough.py` from the checkout for a fictional troubleshooting exercise. Open the loopback URL from the terminal and choose **Practice**. The walkthrough uses typed answers and discards its temporary workspace when the server exits.
 
 <a name="build-the-documentation-and-browser-demo"></a>
 

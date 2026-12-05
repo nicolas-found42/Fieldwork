@@ -10,9 +10,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
 from time import monotonic
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import chat
+import collaborators
+import data_lab
+import decisions
+import experiments
 import followup_edit
+import ideas
+import journal
+import knowledge
+import meetings
+import paperwork
+import practice
+import projects
+import studio
+import travel
+import workflow_entries
+import workflow_files
+from attention import SOURCES as ATTENTION_SOURCES
+from attention import build as attention_items
 from context_excerpt import block_fingerprints, changed_passage, excerpt
 from evaluation import approved_edit_pairs, readout
 from followup_writer import verified_sources
@@ -28,7 +46,7 @@ from judgments import (
     replay,
     verify_request,
 )
-from local_writer import fixture_draft, generate
+from local_writer import WRITER_DIGEST, WRITER_MODEL, fixture_draft, generate
 from local_writer import payload as writer_payload
 from outputs import (
     OUTPUTS,
@@ -41,7 +59,9 @@ from outputs import (
 from scenarios import CASES, KINDS, REQUESTS, heading, writer
 from vault import Vault, digest, frontmatter, now
 from vault_index import apply_dense_updates, prepare_search, rank_search
+from vault_index import search as vault_search
 from vault_sources import SHARING_FIELDS
+from workflow_evidence import source_records as workflow_sources
 
 SCHEMA = """
 create table if not exists settings(key text primary key,value text not null);
@@ -184,7 +204,11 @@ class Desk:
         self.last_sync = monotonic()
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
-            db.executescript(SCHEMA)
+            db.executescript(
+                SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA
+                + practice.SCHEMA + chat.SCHEMA
+            )
+            workflow_files.prepare(db)
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -558,7 +582,11 @@ class Desk:
                 records = self.vault.evidence(db) if records is None else records
                 review_sources = self.review_sources(records)
             current, grouped, position, digests, inactive = review_sources
-            relevant = grouped.get(row["account"], set()) | grouped.get("all", set())
+            relevant = (
+                set()
+                if data.get("workflow_entry")
+                else grouped.get(row["account"], set()) | grouped.get("all", set())
+            )
             snapshot = data.get("source_snapshot", {})
             previous = {r["id"]: r for r in data.get("pack", [])}
             if not previous and not snapshot:
@@ -634,6 +662,8 @@ class Desk:
         return changes
 
     def title(self, row, data):
+        if data.get("workflow_entry"):
+            return data["workflow_title"]
         account, kind = row["account"], row["kind"]
         if data.get("title"):
             return data["title"]
@@ -672,17 +702,22 @@ class Desk:
         )
 
     def delivery_metadata(self, db, row, data, profiles=None):
-        return output_metadata(
+        output = output_metadata(
             row["kind"],
             self.delivery_profile(db, row, data, profiles),
             self.title(row, data),
             data.get("body", ""),
             data.get("pack", []),
-            send_email=bool(get(db, "send_on_approve")),
+            send_email=bool(get(db, "send_on_approve")) and not data.get("gmail_draft_only"),
             headers=data.get("email_headers"),
             delivery_provider=data.get("delivery_provider"),
             verified_source_ids=self.followup_sources(row, data),
         )
+        if data.get("workflow_type") == "meeting" and row["kind"] == "task":
+            output["delivery_options"] = [
+                option for option in output["delivery_options"] if option["provider"] != "hubspot"
+            ]
+        return output
 
     def visible_job(
         self,
@@ -937,6 +972,1073 @@ class Desk:
             if not job.get("body"):
                 raise ValueError("This job has no draft to export.")
             return export_artifact(job, format)
+
+    def decision_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "decision", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            versions = workflow_entries.versions(db, "decision", identity)
+            if not versions:
+                raise ValueError("This decision could not be found.")
+            sources = workflow_sources(self.vault, db)
+            return {
+                "id": identity,
+                "versions": [
+                    decisions.available_version(version, sources) for version in versions
+                ],
+            }
+
+    def attention(self, timezone):
+        with self.tx() as db:
+            records = self.vault.evidence(db)
+            coverage = [
+                {key: row[key] for key in ("name", "count", "status", "last_sync", "catching_up")}
+                for row in self.vault.sources(db)
+                if row["name"] in ATTENTION_SOURCES
+            ]
+            online = bool(get(db, "online"))
+        moment = datetime.now(timezone)
+        items = attention_items(records, moment)
+        return {
+            "day": moment.date().isoformat(),
+            "online": online,
+            "coverage": coverage,
+            "items": items[:100],
+            "total": len(items),
+        }
+
+    def analysis_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "analysis", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            saved = workflow_entries.version(db, "analysis", identity, revision)
+        return {
+            "id": identity,
+            "revision": saved["revision"],
+            "saved": saved["saved"],
+            **data_lab.analyze(saved),
+        }
+
+    def analysis_action(self, args):
+        action = args["action"]
+        analysis = data_lab.analyze(args["data"], preview=action == "preview")
+        if action in ("preview", "run"):
+            return analysis
+        if action != "save":
+            raise ValueError("Choose an analysis action.")
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved analysis before continuing.")
+        with self.tx(write=True) as db:
+            identity = workflow_entries.save(db, "analysis", identity, revision, analysis["entry"])
+            saved = workflow_entries.version(db, "analysis", identity)
+        return {
+            "id": identity, "revision": saved["revision"], "saved": saved["saved"], **analysis,
+        }
+
+    def experiment_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "experiment", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            saved = workflow_entries.version(db, "experiment", identity, revision)
+            versions = workflow_entries.revision_index(db, "experiment", identity)
+            sources = workflow_sources(self.vault, db)
+            return {"id": identity, "versions": versions, **experiments.display(saved, sources)}
+
+    def experiment_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest experiment version before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "experiment", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("This experiment changed. Open the latest version.")
+            sources = workflow_sources(self.vault, db)
+            data = experiments.apply(args["action"], args.get("data", {}), previous, sources)
+            return {"id": workflow_entries.save(db, "experiment", identity, revision, data)}
+
+    def project_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = workflow_sources(self.vault, db)
+            sources = self.vault.sources(db)
+            catalog = projects.read_catalog(records, sources, self.vault.adapters)
+            coverage = [
+                {key: source[key] for key in ("name", "status", "last_sync", "catching_up")}
+                for source in sources
+                if source["name"] in projects.SUPPORT | {projects.ASANA, projects.DRAGON}
+            ]
+            online = bool(get(db, "online"))
+            if not identity:
+                saved = {
+                    row["project"]: row["title"]
+                    for row in db.execute(
+                        """select p.project,e.title from project_workspaces p
+                           join workflow_entries e on e.id=p.entry"""
+                    )
+                }
+                rows = [
+                    {**project, "available": True, "saved": key in saved}
+                    for key, project in catalog.items()
+                ]
+                rows.extend(
+                    {"id": key, "title": title, "available": False, "saved": True}
+                    for key, title in saved.items()
+                    if key not in catalog
+                )
+                rows = sorted(
+                    (row for row in rows if query.casefold() in row["title"].casefold()),
+                    key=lambda row: (not row["saved"], row["title"].casefold(), row["id"]),
+                )
+                return {"records": rows[:100], "more": len(rows) > 100, "coverage": coverage, "online": online}
+            entry = projects.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "project", entry) if entry else None
+            project = catalog.get(identity)
+            if not project and not saved:
+                raise ValueError("This project is unavailable in the local cache.")
+            if project:
+                result = projects.summarize(project, saved, records, catalog)
+                result.pop("state")
+            else:
+                result = {
+                    "project": saved["project"], "tasks": [], "milestones": [],
+                    "related": projects.related_sources(saved, records),
+                    "changes": [], "issue": "The project is unavailable in the current cache.",
+                    "baseline_at": saved["update_baseline"]["at"] if saved["update_baseline"] else None,
+                }
+            drafts = [
+                dict(row)
+                for row in db.execute(
+                    """select id,stage,created from jobs
+                       where json_extract(data,'$.workflow_entry')=?
+                       order by rowid desc limit 50""",
+                    (entry,),
+                )
+            ] if entry else []
+            return {
+                **result, "available": bool(project), "online": online, "coverage": coverage,
+                "revision": saved["revision"] if saved else None,
+                "notes": saved["notes"] if saved else "",
+                "last_draft": saved["last_draft"] if saved else None,
+                "drafts": drafts,
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items() if row["source"] in projects.SUPPORT
+                ],
+            }
+
+    def project_action(self, args):
+        identity, revision = args.get("id"), args.get("revision")
+        if not isinstance(identity, str) or (revision is not None and type(revision) is not int):
+            raise ValueError("Open a project before continuing.")
+        with self.lock, self.tx(write=True) as db:
+            records = workflow_sources(self.vault, db)
+            catalog = projects.read_catalog(records, self.vault.sources(db), self.vault.adapters)
+            project = catalog.get(identity)
+            if not project:
+                raise ValueError("This project is unavailable in the local cache.")
+            entry = projects.saved_identity(db, identity)
+            previous = workflow_entries.version(db, "project", entry) if entry else None
+            if revision != (previous["revision"] if previous else None):
+                raise ValueError("The project record changed. Open it again before continuing.")
+            action = args["action"]
+            if action == "save_project":
+                data = projects.normalize(project, args.get("data"), records, previous)
+                saved = workflow_entries.save(db, "project", entry or "", revision, data)
+                if not entry:
+                    db.execute("insert into project_workspaces values (?,?)", (identity, saved))
+                return {"id": identity}
+            if action != "draft_project_update":
+                raise ValueError("Choose a project action.")
+            if not previous:
+                raise ValueError("Save the project evidence before preparing an update.")
+            review = projects.summarize(project, previous, records, catalog)
+            body, pack = projects.weekly_draft(review, records, self.harness.budget("brief").tokens)
+            identity_hash = digest(json.dumps({
+                "project": project,
+                "state": review["state"],
+                "related": [source["digest"] for source in previous["related"]],
+                "week": list(datetime.now(UTC).isocalendar()[:2]),
+            }, sort_keys=True))
+            last = previous["last_draft"]
+            if last and last["digest"] == identity_hash:
+                return {"id": identity, "job": last["job"]}
+            job = self.queue_workflow_output(
+                db, entry, revision, f"Weekly project update · {project['title']}", pack,
+                label="project-update", workflow_type="project", body=body,
+            )
+            previous.pop("revision")
+            previous.pop("saved")
+            previous.update(
+                update_baseline={"at": now(), "tasks": review["state"]},
+                last_draft={"job": job, "digest": identity_hash, "changes": review["changes"]},
+            )
+            workflow_entries.save(db, "project", entry, revision, previous)
+            return {"id": identity, "job": job}
+
+    def practice_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = workflow_sources(self.vault, db)
+            choices = [
+                {"id": key, "title": row["title"], "source": row["source"]}
+                for key, row in records.items() if row["source"] in practice.SOURCES
+            ]
+            if not identity:
+                entries = workflow_entries.summaries(db, "practice", query)
+                return {"records": entries[:100], "more": len(entries) > 100, "choices": choices}
+            versions = workflow_entries.versions(db, "practice", identity)
+            if not versions:
+                raise ValueError("This exercise could not be found.")
+            return {
+                "id": identity, "choices": choices,
+                "versions": practice.display(db, identity, versions, records),
+            }
+
+    def practice_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open a saved exercise version before continuing.")
+        action = args["action"]
+        fields = args.get("data")
+        with self.tx(write=action != "preview_practice") as db:
+            records = workflow_sources(self.vault, db)
+            if action == "preview_practice":
+                return practice.propose(fields, records)
+            if action == "save_practice":
+                saved = practice.save_rubric(fields, records)
+                return {"id": workflow_entries.save(db, "practice", identity, revision, saved)}
+            if action != "assess_practice" or not identity:
+                raise ValueError("Save the reviewed rubric before evaluating an answer.")
+            exercise = workflow_entries.version(db, "practice", identity, revision)
+            position = practice.assess_attempt(db, identity, exercise, fields, records)
+            return {"id": identity, "attempt": position}
+
+    def practice_transcription(self, identity, revision):
+        with self.tx() as db:
+            exercise = workflow_entries.version(db, "practice", identity, revision)
+            practice.require_available(exercise, workflow_sources(self.vault, db))
+
+    def paperwork_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "paperwork", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "template": paperwork.TEMPLATE}
+            packet = workflow_entries.version(db, "paperwork", identity, revision)
+            versions = workflow_entries.revision_index(db, "paperwork", identity)
+            return {
+                **packet, "id": identity, "versions": versions, "checks": paperwork.summary(packet),
+                "template_metadata": paperwork.TEMPLATE,
+            }
+
+    def paperwork_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest packet revision before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "paperwork", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The packet changed. Open the latest revision before continuing.")
+            if action == "remove_paperwork_attachment":
+                if not previous:
+                    raise ValueError("Open a packet before removing an attachment.")
+                lines = [row for row in previous["lines"] if row["id"] != args.get("attachment")]
+                if len(lines) == len(previous["lines"]):
+                    raise ValueError("This attachment is unavailable in the current packet.")
+                data = {
+                    key: value for key, value in previous.items() if key not in {"revision", "saved"}
+                }
+                data.update(lines=lines, reviewed="", mixed_reviewed=False)
+            else:
+                data = paperwork.normalize(args.get("data"), previous)
+                if action == "review_paperwork":
+                    data = paperwork.review(data)
+                elif action != "save_paperwork":
+                    raise ValueError("Choose a reimbursement action.")
+            saved = workflow_entries.save(db, "paperwork", identity, revision, data)
+            return {"id": saved}
+
+    def attach_paperwork(self, identity, revision, filename, content):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "paperwork", identity)
+            if packet["revision"] != revision:
+                raise ValueError("The packet changed. Open the latest revision before attaching receipts.")
+        item = paperwork.capture(filename, content)
+        data = paperwork.add_attachment(
+            {key: value for key, value in packet.items() if key not in {"revision", "saved"}},
+            item,
+        )
+        with self.tx(write=True) as db:
+            workflow_files.store(db, item["digest"], content)
+            workflow_entries.save(db, "paperwork", identity, revision, data)
+            saved = workflow_entries.version(db, "paperwork", identity)
+            return {"id": identity, "revision": saved["revision"]}
+
+    def paperwork_export(self, identity, revision, attachment=""):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "paperwork", identity, revision)
+
+            if attachment:
+                receipt = next((row for row in packet["lines"] if row["id"] == attachment), None)
+                if receipt is None:
+                    raise ValueError("This receipt is unavailable in the selected packet revision.")
+                return workflow_files.read(db, receipt["digest"]), workflow_files.safe_filename(receipt["name"]), "application/octet-stream"
+            return paperwork.bundle(packet, lambda key: workflow_files.read(db, key)), "reimbursement.zip", "application/zip"
+
+    def travel_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "travel", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            packet = workflow_entries.version(db, "travel", identity, revision)
+            records = workflow_sources(self.vault, db)
+            view = travel.display(packet, records, lambda key: workflow_files.available(db, key))
+            return {
+                **view, "id": identity, "field_labels": travel.FIELDS,
+                "arrival": travel.arrival_lines(view),
+                "versions": workflow_entries.revision_index(db, "travel", identity),
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items() if row["source"] in travel.SOURCES
+                ],
+            }
+
+    def travel_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest trip revision before continuing.")
+        with self.tx(write=True) as db:
+            raw = workflow_entries.version(db, "travel", identity) if identity else None
+            if raw and raw["revision"] != revision:
+                raise ValueError("The trip changed. Open its latest revision.")
+            records = workflow_sources(self.vault, db)
+            if raw:
+                view = travel.display(raw, records, lambda key: workflow_files.available(db, key))
+                packet = {key: value for key, value in raw.items() if key not in {"revision", "saved"}}
+            elif action != "save_trip":
+                raise ValueError("Save the trip before continuing.")
+            else:
+                view, packet = {"sources": []}, None
+            if action == "save_trip":
+                unavailable = {row["id"] for row in view["sources"] if row["availability"] == "unavailable"}
+                data = travel.normalize(args.get("data"), packet, unavailable)
+            elif action == "attach_trip_source":
+                key = args.get("source")
+                note = records.get(key) if isinstance(key, str) else None
+                if not note or note["source"] not in travel.SOURCES:
+                    raise ValueError("Choose a cached confirmation from the Vault.")
+                if any(source["id"] == key for source in packet["sources"]):
+                    raise ValueError("Remove the existing confirmation before capturing another copy.")
+                data = travel.attach(packet, travel.note_capture(note))
+            elif action == "add_trip_entry":
+                data = travel.manual(packet, args.get("kind"))
+            elif action == "remove_trip_source":
+                key = args.get("source")
+                if not any(row["id"] == key for row in packet["sources"]):
+                    raise ValueError("Choose an attached trip confirmation.")
+                data = {
+                    **packet, "sources": [row for row in packet["sources"] if row["id"] != key],
+                    "entries": [row for row in packet["entries"] if row["source"] != key],
+                    "prepared": "", "checked": "",
+                }
+            elif action == "check_trip":
+                data = {**packet, "checked": now()}
+            elif action == "prepare_trip":
+                if view["issues"] or not packet["entries"]:
+                    raise ValueError("Check the unavailable confirmations and add an itinerary entry before preparing the offline pack.")
+                for row in view["sources"]:
+                    if row["kind"] == "file":
+                        workflow_files.read(db, row["digest"])
+                data = {**packet, "checked": now(), "prepared": now()}
+            else:
+                raise ValueError("Choose a trip action.")
+            return {"id": workflow_entries.save(db, "travel", identity, revision, data)}
+
+    def attach_travel(self, identity, revision, filename, content):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "travel", identity)
+            if packet["revision"] != revision:
+                raise ValueError("The trip changed. Open its latest revision before attaching documents.")
+        item = travel.file_capture(filename, content)
+        data = travel.attach(
+            {key: value for key, value in packet.items() if key not in {"revision", "saved"}}, item
+        )
+        with self.tx(write=True) as db:
+            workflow_files.store(db, item["digest"], content)
+            workflow_entries.save(db, "travel", identity, revision, data)
+            return {"id": identity, "revision": workflow_entries.version(db, "travel", identity)["revision"]}
+
+    def travel_export(self, identity, revision, attachment=""):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "travel", identity, revision)
+            records = workflow_sources(self.vault, db)
+            view = travel.display(packet, records, lambda key: workflow_files.available(db, key))
+            if attachment:
+                source = next((
+                    row for row in view["sources"] if row["id"] == attachment and row["availability"] != "unavailable"
+                ), None)
+                if source is None:
+                    raise ValueError("This confirmation is unavailable in the selected trip revision.")
+                if source["kind"] == "file":
+                    return workflow_files.read(db, source["digest"]), workflow_files.safe_filename(source["title"]), "application/octet-stream"
+                title = workflow_files.safe_filename(source["title"]) + ".txt"
+                return source["body"].encode(), title, "text/plain"
+            return travel.archive(view, lambda key: workflow_files.read(db, key)), "travel-pack.zip", "application/zip"
+
+    def studio_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "studio", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            story = workflow_entries.version(db, "studio", identity)
+            return {
+                **studio.annotated(story), "id": identity,
+                "formats": studio.FORMATS, "reference_kinds": studio.KINDS,
+            }
+
+    def studio_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action, fields = args["action"], args.get("data", {})
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest story revision before continuing.")
+        if action in {"generate_scene", "review_scene_model"}:
+            return self.studio_local_action(identity, revision, action, fields)
+        with self.tx(write=True) as db:
+            raw = workflow_entries.version(db, "studio", identity) if identity else None
+            if raw and raw["revision"] != revision:
+                raise ValueError("The story changed. Open its latest revision before continuing.")
+            story = {key: value for key, value in raw.items() if key not in {"revision", "saved"}} if raw else None
+            result = studio.apply(story, action, fields)
+            saved = workflow_entries.save(db, "studio", identity, revision, result)
+            if action == "add_scene":
+                scene = result["scenes"][-1]
+                return {"id": saved, "scene": scene["id"], "branch": scene["chosen"]}
+            if action == "fork_scene":
+                scene, _ = studio.scene_and_branch(result, fields.get("scene"), fields.get("branch"))
+                return {"id": saved, "scene": scene["id"], "branch": scene["branches"][-1]["id"]}
+            return {"id": saved}
+
+    def studio_local_action(self, identity, revision, action, fields):
+        if not isinstance(fields, dict) or not identity:
+            raise ValueError("Open a saved scene branch before using the local writer.")
+        with self.tx() as db:
+            raw = workflow_entries.version(db, "studio", identity)
+            if raw["revision"] != revision:
+                raise ValueError("The story changed. Open its latest revision.")
+            story = {key: value for key, value in raw.items() if key not in {"revision", "saved"}}
+        model, pin = self.workspace_writer()
+        if action == "generate_scene":
+            request, branch_fields = studio.generation(story, fields, model)
+        else:
+            request = studio.review_request(story, fields, model)
+        try:
+            output = generate(request, timeout=45, expected_digest=pin)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Local writer unavailable. {error}") from error
+        if action == "generate_scene":
+            studio.apply(story, "generated_scene", {**branch_fields, "body": output})
+            scene, _ = studio.scene_and_branch(story, fields.get("scene"), fields.get("branch"))
+            response = {"scene": scene["id"], "branch": scene["branches"][-1]["id"]}
+        else:
+            _, branch = studio.scene_and_branch(story, fields.get("scene"), fields.get("branch"))
+            studio.save_review(story, branch, output)
+            response = {}
+        with self.tx(write=True) as db:
+            saved = workflow_entries.save(db, "studio", identity, revision, story)
+            return {"id": saved, **response}
+
+    def studio_transcription(self, identity, revision):
+        with self.tx() as db:
+            workflow_entries.version(db, "studio", identity, revision)
+
+    def workspace_writer(self):
+        configured = self.harness.roles.get("writer", "")
+        model = configured.removeprefix("ollama:") if configured.startswith("ollama:") else WRITER_MODEL
+        pin = self.harness.config.get("model_digests", {}).get(model, WRITER_DIGEST if model == WRITER_MODEL else None)
+        return model, pin
+
+    def studio_export(self, identity, revision):
+        with self.tx() as db:
+            story = workflow_entries.version(db, "studio", identity, revision)
+        return studio.export(story).encode()
+
+    def journal_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "journal", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "sources": list(journal.SOURCES)}
+            entry = workflow_entries.version(db, "journal", identity)
+            records = workflow_sources(self.vault, db)
+            grants = journal.sharing_grants(entry)
+            entry.pop("sharing")
+            entry.pop("secondary_sharing", None)
+            entry["shared"] = "chat" in grants
+            entry["additional_access"] = sorted(grants - {"chat"})
+            return {
+                **entry, "id": identity, "included": journal.using(entry, records),
+                "candidate_evidence": journal.timeline(entry, records),
+                "sources": list(journal.SOURCES), "coverage": self.workflow_coverage(db, entry["providers"]),
+            }
+
+    def workflow_coverage(self, db, providers):
+        return [
+            {key: row[key] for key in ("name", "status", "count", "last_sync", "catching_up")}
+            for row in self.vault.sources(db) if row["name"] in providers
+        ]
+
+    def journal_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest journal revision before continuing.")
+        with self.tx(write=action not in {"preview_journal", "suggest_journal_themes"}) as db:
+            records = workflow_sources(self.vault, db)
+            if action == "preview_journal":
+                filters = journal.scope(args.get("data"))
+                return {
+                    **journal.timeline(filters, records),
+                    "coverage": self.workflow_coverage(db, filters["providers"]),
+                }
+            previous = workflow_entries.version(db, "journal", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The journal entry changed. Open its latest revision.")
+            entry = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if action == "save_journal":
+                result = journal.normalize(args.get("data"), entry, records)
+            elif not entry:
+                raise ValueError("Save the journal entry before continuing.")
+            elif action == "refresh_journal":
+                result = journal.refresh(entry, records)
+            elif action == "suggest_journal_themes":
+                return {"proposals": journal.suggestions(entry, records)}
+            elif action == "approve_journal_theme":
+                result = journal.approve_theme(entry, args.get("label"), records)
+            elif action == "share_journal":
+                result = journal.share(entry, args.get("allowed"), args.get("scope", "chat"))
+            elif action == "review_journal":
+                result = journal.review(entry, args.get("include_evidence"))
+            else:
+                raise ValueError("Choose a journal action.")
+            saved = workflow_entries.save(db, "journal", identity, revision, result)
+            revoked = sorted(journal.sharing_grants(entry) - journal.sharing_grants(result))
+            return {"id": saved, **({"revoked": revoked} if revoked else {})}
+
+    def journal_export(self, identity, revision):
+        with self.tx() as db:
+            entry = workflow_entries.version(db, "journal", identity, revision)
+            return journal.export(entry, workflow_sources(self.vault, db)).encode()
+
+    def chat_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if row["source"] in chat.SOURCES},
+            **journal.shared_records(db),
+        }
+
+    def chat_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = self.chat_sources(db)
+            available = {
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items()
+                ],
+            }
+            if not identity:
+                rows = workflow_entries.summaries(db, "chat", query)
+                return {**available, "records": rows[:100], "more": len(rows) > 100}
+            thread = workflow_entries.version(db, "chat", identity)
+            return {
+                **chat.display(db, identity, thread, records), **available, "id": identity,
+                "coverage": self.workflow_coverage(db, {row["source"] for row in thread["packet"]}),
+            }
+
+    def chat_action(self, args):
+        action = args["action"]
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest conversation revision before continuing.")
+        if action == "send_topic_chat":
+            return self.chat_send(identity, revision, args)
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "chat", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The conversation changed. Open its latest revision.")
+            thread = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if action == "save_topic_chat":
+                updated = chat.save_thread(args.get("data"), thread, self.chat_sources(db))
+            elif not thread:
+                raise ValueError("Save the conversation before continuing.")
+            elif action == "refresh_topic_chat":
+                updated = chat.refresh(thread, self.chat_sources(db))
+            elif action in {"pin_topic_chat", "remove_topic_chat_pin"}:
+                updated = chat.pin(thread, args.get("data"), remove=action == "remove_topic_chat_pin")
+            elif action == "review_topic_chat":
+                updated = chat.review(thread)
+            else:
+                raise ValueError("Choose a conversation action.")
+            return {"id": workflow_entries.save(db, "chat", identity, revision, updated)}
+
+    def chat_send(self, identity, revision, args):
+        with self.tx() as db:
+            saved = workflow_entries.version(db, "chat", identity)
+            if saved["revision"] != revision:
+                raise ValueError("The conversation changed. Open its latest revision.")
+            thread = {key: value for key, value in saved.items() if key not in {"revision", "saved"}}
+            coverage = self.workflow_coverage(db, {row["source"] for row in thread["packet"]})
+            turn = chat.prepare_turn(thread, self.chat_sources(db), args.get("message"), coverage)
+        if args.get("local_suggestions") is True:
+            model, pin = self.workspace_writer()
+            try:
+                turn["suggestion"] = generate(chat.model_request(turn, model), timeout=30, expected_digest=pin)[:3000]
+            except (OSError, ValueError):
+                turn["suggestion_issue"] = "The configured local model is unavailable. The evidence passages are available below."
+        used = {item["source"] for item in turn["observations"]}
+        with self.tx(write=True) as db:
+            current = self.chat_sources(db)
+            if any(
+                row["id"] in used and chat.availability(row, current) == "unavailable"
+                for row in turn["packet"]
+            ):
+                raise ValueError("Evidence access changed while answering. Check the packet and try again.")
+            thread["turn_count"] += 1
+            thread["review"] = None
+            workflow_entries.save(db, "chat", identity, revision, thread)
+            chat.append(db, identity, turn, thread["turn_count"])
+        return {"id": identity, "turn": thread["turn_count"]}
+
+    def chat_export(self, identity, revision):
+        with self.tx() as db:
+            saved = workflow_entries.version(db, "chat", identity)
+            if saved["revision"] != revision or not saved["review"]:
+                raise ValueError("Review the current conversation before exporting its transcript.")
+            view = chat.display(db, identity, saved, self.chat_sources(db))
+            return chat.transcript(view).encode()
+
+    def idea_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if row["source"] in ideas.SOURCES},
+            **journal.shared_records(db, "ideas"),
+        }
+
+    def idea_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            records = self.idea_sources(db)
+            choices = [
+                {"id": key, "title": row["title"], "source": row["source"]}
+                for key, row in records.items()
+            ]
+            if not identity:
+                rows = workflow_entries.summaries(db, "idea", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "choices": choices}
+            entry = workflow_entries.version(db, "idea", identity, revision)
+            return {
+                **entry, "id": identity, "choices": choices, "roles": ideas.ROLES, "fields": ideas.CONCEPT,
+                "evidence": [ideas.source_view(row, records) for row in entry["evidence"]],
+                "concepts": [ideas.concept_view(row, records) for row in entry["concepts"]],
+                "link_candidates": ideas.candidate_links(entry, records),
+                "versions": workflow_entries.revision_index(db, "idea", identity),
+                "coverage": self.workflow_coverage(db, {row["source"] for row in entry["evidence"]}),
+            }
+
+    def idea_action(self, args):
+        action = args["action"]
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest idea revision before continuing.")
+        if action == "generate_idea_options":
+            return self.idea_local_action(identity, revision)
+        with self.tx(write=True) as db:
+            prior = workflow_entries.version(db, "idea", identity) if identity else None
+            if prior and prior["revision"] != revision:
+                raise ValueError("The idea changed. Open its latest revision.")
+            entry = {key: value for key, value in prior.items() if key not in {"revision", "saved"}} if prior else None
+            records = self.idea_sources(db)
+            fields = args.get("data")
+            if action == "save_idea":
+                result = ideas.save(fields, entry, records)
+            elif not entry:
+                raise ValueError("Save the idea topic before continuing.")
+            elif action == "confirm_idea_link":
+                result = ideas.confirm_link(entry, fields)
+            elif action == "propose_idea_options":
+                result = ideas.add_proposals(entry, ideas.proposals(entry, records))
+            elif action == "save_idea_concept":
+                result = ideas.save_concept(entry, fields, records)
+            elif action == "choose_idea_concept":
+                result = ideas.choose(entry, args.get("concept"))
+            elif action == "review_idea":
+                result = ideas.review(entry)
+            elif action == "recapture_idea_sources":
+                result = ideas.recapture(entry, records)
+            elif action == "queue_idea_brief":
+                title, body, pack, proposal_lines = ideas.shared_brief(
+                    entry, records, self.harness.budget("brief").tokens
+                )
+                job = self.queue_workflow_output(
+                    db, identity, revision, f"Idea brief · {title}", pack,
+                    label="idea-brief", workflow_type="idea", body=body, proposal_lines=proposal_lines,
+                )
+                return {"id": identity, "job": job}
+            else:
+                raise ValueError("Choose an idea action.")
+            return {"id": workflow_entries.save(db, "idea", identity, revision, result)}
+
+    def idea_local_action(self, identity, revision):
+        with self.tx() as db:
+            prior = workflow_entries.version(db, "idea", identity)
+            if prior["revision"] != revision:
+                raise ValueError("The idea changed. Open its latest revision.")
+            entry = {key: value for key, value in prior.items() if key not in {"revision", "saved"}}
+            records = self.idea_sources(db)
+        model, pin = self.workspace_writer()
+        request = ideas.model_request(entry, records, model)
+        try:
+            output = generate(request, timeout=40, expected_digest=pin)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Local writer unavailable. {error}") from error
+        proposals = ideas.model_proposals(output, entry, records)
+        if not proposals:
+            raise ValueError("The local model did not return a usable concept. Try the starter proposals or revise the topic.")
+        with self.tx(write=True) as db:
+            current = self.idea_sources(db)
+            if any(
+                row["confirmed"] and ideas.available(row, records) != "unavailable"
+                and ideas.available(row, current) == "unavailable"
+                for row in entry["evidence"]
+            ):
+                raise ValueError("Source access changed while drafting. Review the evidence and try again.")
+            result = ideas.add_proposals(entry, proposals)
+            return {"id": workflow_entries.save(db, "idea", identity, revision, result)}
+
+    def idea_export(self, identity, revision):
+        with self.tx() as db:
+            entry = workflow_entries.version(db, "idea", identity, revision)
+            return ideas.export(entry, self.idea_sources(db)).encode()
+
+    def collaborator_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if collaborators.eligible(row)},
+            **journal.shared_records(db, "collaborators"),
+        }
+
+    def collaborator_index(self, db, query=""):
+        return [
+            dict(row) for row in db.execute(
+                """select e.id,e.title,e.revision,e.updated,json_extract(v.data,'$.merged_into') as merged_into
+                   from workflow_entries e join workflow_versions v on v.entry=e.id and v.revision=e.revision
+                   where e.kind='collaborator' and instr(lower(e.title),lower(?))>0
+                   order by e.title collate nocase,e.id limit 101""", (query,),
+            )
+        ]
+
+    def collaborator_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            records = self.collaborator_sources(db)
+            shared = [{"id": key, "title": row["title"]} for key, row in records.items() if row["source"] == "Shared journal"]
+            available = {"sources": sorted(collaborators.SOURCES - {"Shared journal"}), "shared": shared}
+            if not identity:
+                rows = self.collaborator_index(db, query)
+                return {**available, "records": rows[:100], "more": len(rows) > 100}
+            profile = workflow_entries.version(db, "collaborator", identity, revision)
+            return {
+                **profile, **available, "id": identity,
+                "contributions": [collaborators.visible(row, records) for row in profile["contributions"]],
+                "versions": workflow_entries.revision_index(db, "collaborator", identity),
+                "coverage": self.workflow_coverage(db, {row["source"] for row in profile["contributions"]}),
+                "profiles": self.collaborator_index(db)[:100],
+            }
+
+    def collaborator_action(self, args):
+        action, fields = args["action"], args.get("data", {})
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(fields, dict) or not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest collaborator revision before continuing.")
+        with self.tx(write=action != "find_collaborators") as db:
+            if action == "find_collaborators":
+                providers, query, shared = collaborators.filters(fields)
+                profiles = self.collaborator_sources(db)
+                return {
+                    **collaborators.candidates(profiles, providers, query, shared),
+                    "coverage": self.workflow_coverage(db, providers),
+                }
+            previous = workflow_entries.version(db, "collaborator", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The profile changed. Open its latest revision.")
+            profile = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if profile and profile["merged_into"]:
+                raise ValueError("Open the active profile before making changes.")
+            if action == "save_collaborator":
+                providers, _, shared = collaborators.filters(fields.get("scope", {}))
+                wanted = fields.get("contributions", [])
+                if not isinstance(wanted, list) or any(not isinstance(key, str) for key in wanted):
+                    raise ValueError("Choose saved contribution identifiers.")
+                new_ids = set(wanted) - {row["id"] for row in (profile or {}).get("contributions", [])}
+                sources = self.collaborator_sources(db) if new_ids else {}
+                results = collaborators.candidates(sources, providers, "", shared, wanted=new_ids)
+                contexts = fields.get("contexts", {})
+                if not isinstance(contexts, dict):
+                    raise TypeError("Supply exact supporting passages for the chosen contributions.")
+                allowed = {}
+                for row in results["contributions"]:
+                    context = contexts.get(row["id"], "")
+                    record = sources[row["source_id"]]
+                    if context and (
+                        not isinstance(context, str) or len(context) > 450 or row["metadata_only"]
+                        or row["source"] == "HubSpot" or context not in record["body"]
+                    ):
+                        raise ValueError("A supporting passage changed. Search the source again before saving.")
+                    allowed[row["id"]] = {**row, "context": context}
+                result = collaborators.save(fields, profile, allowed)
+                return {"id": workflow_entries.save(db, "collaborator", identity, revision, result)}
+            if not profile:
+                raise ValueError("Save a collaborator profile before continuing.")
+            if action == "merge_collaborators":
+                source_id, source_revision = fields.get("source"), fields.get("revision")
+                if (
+                    not isinstance(source_id, str) or source_id == identity or type(source_revision) is not int
+                    or fields.get("confirmed") is not True
+                ):
+                    raise ValueError("Confirm the two active profiles identify the same person before merging.")
+                old = workflow_entries.version(db, "collaborator", source_id)
+                if source_revision != old["revision"]:
+                    raise ValueError("The other profile changed. Review the latest revision before merging.")
+                source = {key: value for key, value in old.items() if key not in {"revision", "saved"}}
+                target, alias = collaborators.merge(profile, source, source_id, identity)
+                workflow_entries.save(db, "collaborator", source_id, source_revision, alias)
+                workflow_entries.save(db, "collaborator", identity, revision, target)
+                return {"id": identity}
+            if action == "split_collaborator":
+                remaining, moved = collaborators.split(profile, fields.get("contributions"), fields.get("title"))
+                child = workflow_entries.save(db, "collaborator", "", None, {**moved, "related": [identity]})
+                workflow_entries.save(
+                    db, "collaborator", identity, revision, {**remaining, "related": [*remaining["related"], child]}
+                )
+                return {"id": identity, "split": child}
+            raise ValueError("Choose a collaborator action.")
+
+    def knowledge_records(self, identity="", query=""):
+        with self.tx() as db:
+            coverage = [
+                {key: row[key] for key in ("name", "status", "count", "last_sync")}
+                for row in self.vault.sources(db)
+                if row["name"] in knowledge.SOURCES
+            ]
+            if not identity:
+                rows = workflow_entries.summaries(db, "knowledge", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "coverage": coverage}
+            entry = workflow_entries.version(db, "knowledge", identity)
+            sources = knowledge.eligible(workflow_sources(self.vault, db))
+            return {"id": identity, "coverage": coverage, **knowledge.display(entry, sources)}
+
+    def knowledge_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved answer before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "knowledge", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("This answer changed. Reopen the current version.")
+            sources = knowledge.eligible(workflow_sources(self.vault, db))
+            if action == "ask_knowledge":
+                question = args.get("question", "")
+                providers = args.get("providers", sorted(knowledge.SOURCES))
+                if not isinstance(question, str) or not 0 < len(question.strip()) <= 400:
+                    raise ValueError("Enter a question of up to 400 characters.")
+                if (
+                    not isinstance(providers, list) or not providers or len(providers) > len(knowledge.SOURCES)
+                    or any(not isinstance(provider, str) or provider not in knowledge.SOURCES for provider in providers)
+                ):
+                    raise ValueError("Choose at least one available source type.")
+                question = question.strip()
+                filtered = [row for row in sources.values() if row["source"] in providers]
+                candidates = vault_search(db, filtered, question, 8, self.vault.embeddings)
+                data = knowledge.build(question, candidates)
+                data["providers"] = list(dict.fromkeys(providers))
+                if previous and previous["question"] == question:
+                    updated = {source["id"]: source["digest"] for source in data["sources"] if source["content_available"]}
+                    data["governing"] = [
+                        source["id"] for source in previous["sources"]
+                        if source["id"] in previous["governing"] and updated.get(source["id"]) == source["digest"]
+                    ]
+                elif previous:
+                    identity, revision = "", None
+                return {"id": workflow_entries.save(db, "knowledge", identity, revision, data)}
+            if previous is None:
+                raise ValueError("Ask a question before continuing.")
+            if action == "designate_knowledge_policy":
+                data = knowledge.designate(previous, args.get("governing"))
+                # A designation applies to the reviewed source version.
+                for source in data["sources"]:
+                    if source["id"] not in data["governing"]:
+                        continue
+                    current = sources.get(source["id"])
+                    if not current or digest(current["body"]) != source["digest"]:
+                        raise ValueError("Refresh the answer before designating changed or unavailable policy.")
+                data["providers"] = previous["providers"]
+                return {"id": workflow_entries.save(db, "knowledge", identity, revision, data)}
+            if action != "draft_handbook":
+                raise ValueError("Choose a Knowledge action.")
+            pack = knowledge.handbook_pack(previous, sources)
+            job = self.queue_workflow_output(
+                db, identity, revision, f"Handbook draft · {previous['title']}", pack,
+                label="handbook", workflow_type="knowledge",
+            )
+            return {"id": identity, "job": job}
+
+    def meeting_records(self, identity="", query=""):
+        with self.tx() as db:
+            evidence = workflow_sources(self.vault, db)
+            calendars = {
+                key: note for key, note in evidence.items() if note["source"] == meetings.CALENDAR
+            }
+            coverage = [
+                {key: row[key] for key in ("name", "status", "count", "last_sync")}
+                for row in self.vault.sources(db)
+                if row["name"] in {meetings.CALENDAR, meetings.TRANSCRIPTS}
+            ]
+            if not identity:
+                saved = {
+                    row["event"]: json.loads(row["data"])["event"]
+                    for row in db.execute(
+                        """select m.event,v.data from meeting_workspaces m
+                           join workflow_entries e on e.id=m.entry
+                           join workflow_versions v on v.entry=e.id and v.revision=e.revision"""
+                    )
+                }
+                profiles = {
+                    **saved,
+                    **{key: meetings.calendar_event(note) for key, note in calendars.items()},
+                }
+                ordered = sorted(
+                    (
+                        {**profile, "availability": "cached" if key in calendars else "unavailable"}
+                        for key, profile in profiles.items()
+                        if query.casefold() in profile["title"].casefold()
+                    ),
+                    key=lambda row: (row["starts"], row["id"]),
+                    reverse=True,
+                )
+                return {"meetings": ordered[:100], "more": len(ordered) > 100, "coverage": coverage}
+            saved_id = meetings.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "meeting", saved_id) if saved_id else None
+            calendar = calendars.get(identity)
+            if not calendar and not saved:
+                raise ValueError("This calendar event is no longer available.")
+            return meetings.detail(calendar, saved, evidence, coverage)
+
+    def meeting_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        if not isinstance(identity, str) or not identity or len(identity) > 128:
+            raise ValueError("Open a calendar event before continuing.")
+        with self.tx(write=True) as db:
+            saved_id = meetings.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "meeting", saved_id) if saved_id else None
+            if saved and (type(revision) is not int or revision != saved["revision"]):
+                raise ValueError("This meeting workspace changed. Reopen the current version.")
+            evidence = workflow_sources(self.vault, db)
+            calendar = evidence.get(identity)
+            if calendar and calendar["source"] != meetings.CALENDAR:
+                raise ValueError("Open a Google Calendar event.")
+            if args["action"] == "save_meeting":
+                if not calendar:
+                    raise ValueError("The calendar event is unavailable. Inspect the saved meeting instead.")
+                data = meetings.normalize(calendar, args["data"], evidence, saved)
+                entry = workflow_entries.save(db, "meeting", saved_id, revision, data)
+                if not saved_id:
+                    db.execute("insert into meeting_workspaces values (?,?)", (identity, entry))
+                return {"id": identity}
+            if not saved:
+                raise ValueError("Save the meeting workspace before preparing drafts.")
+            proposal = meetings.prepare(saved, calendar, evidence, args)
+            job = self.queue_workflow_output(
+                db, saved_id, revision, proposal["title"], proposal["pack"],
+                kind=proposal["kind"], label=proposal["label"], profile=proposal.get("profile"),
+                workflow_type="meeting",
+            )
+            return {"id": identity, "job": job}
+
+    def decision_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved decision before continuing.")
+        with self.lock, self.tx(write=True) as db:
+            history = workflow_entries.versions(db, "decision", identity) if identity else []
+            previous = history[0] if history else None
+            if identity and (not previous or previous["revision"] != revision):
+                raise ValueError("This record changed. Open the latest version before saving.")
+            sources = workflow_sources(self.vault, db)
+            if args["action"] == "save_decision":
+                data = decisions.normalize(args["data"], sources, previous)
+                return {"id": workflow_entries.save(db, "decision", identity, revision, data)}
+            if args["action"] != "draft_decision" or not previous:
+                raise ValueError("Save the decision before preparing a brief.")
+            pack = []
+            for role in ("approval", "condition", "discussion", "support", "task"):
+                evidence = previous["evidence"].get(role)
+                if not evidence:
+                    continue
+                note = sources.get(evidence["id"])
+                if not note or digest(note["body"]) != evidence["digest"]:
+                    raise ValueError("Review updated or unavailable sources before preparing a brief.")
+                if evidence["content_available"] and note not in pack:
+                    pack.append(note)
+            if not pack:
+                raise ValueError("Cite at least one source before preparing a brief.")
+            status = decisions.STATUS[previous["status"]].lower()
+            job = self.queue_workflow_output(
+                db,
+                identity,
+                revision,
+                f"Decision brief · {previous['title']} ({status}, revision {revision})",
+                pack,
+            )
+            return {"id": identity, "job": job}
+
+    def queue_workflow_output(
+        self, db, identity, revision, title, pack, *, kind="brief", label="brief",
+        profile=None, workflow_type="decision", body=None, proposal_lines=(),
+    ):
+        reference = f"fieldwork:{label}:{identity}:{revision}"
+        if profile and profile.get("email"):
+            reference += ":" + profile["email"]
+        job = uuid5(NAMESPACE_URL, reference).hex
+        if db.execute("select 1 from jobs where id=?", (job,)).fetchone():
+            return job
+        data = {
+            "workflow_entry": identity,
+            "workflow_title": title,
+            "workflow_type": workflow_type,
+            "gmail_draft_only": workflow_type == "meeting" and kind == "email",
+            "prompt": title,
+            "task_prompt": title,
+            "profile": profile or {"org": "Local workspace", "person": "", "email": "", "deal": "", "topic": ""},
+            "priority": "normal",
+            "legacy": False,
+            "pack": pack,
+            "trace": [{"stage": "Workflow draft requested", "time": now()}],
+            **self.offline_flags(db),
+        }
+        if proposal_lines:
+            data["proposal_lines"] = proposal_lines
+        stage = "drafting"
+        if kind == "brief":
+            data["body"] = body if body is not None else self.harness.extractive(
+                None, kind, data, self.harness.budget(kind, data)
+            )
+            data["reviewer_verification"] = True
+            stage = "verifying"
+        db.execute(
+            "insert into jobs values (?,?,?,?,?,?,?)",
+            (job, None, None, kind, stage, now(), json.dumps(data)),
+        )
+        return job
 
     def action(self, action, args, *, compact=False):
         with self.lock:
@@ -1265,7 +2367,10 @@ class Desk:
             raise ValueError("Select up to 100 drafts for one destination.")
         rows = [self.job(db, i) for i in ids]
         send = bool(get(db, "send_on_approve"))
-        destinations = {destination(row["kind"], send_email=send) for row in rows}
+        destinations = {
+            destination(row["kind"], send_email=send and not json.loads(row["data"]).get("gmail_draft_only"))
+            for row in rows
+        }
         if len(destinations) != 1:
             raise ValueError("Bulk approval is limited to one destination.")
         for row in rows:
@@ -1643,7 +2748,7 @@ class Desk:
         )
         try:
             if manual_verification:
-                if row["kind"] == "email":
+                if row["kind"] == "email" and data.get("workflow_type") != "meeting":
                     self.verify_followup_edit(row, data)
                 else:
                     self.harness.verify_narrative_edit(
@@ -2037,7 +3142,7 @@ class Desk:
             stage, data = self.edit_email_headers(db, row, data, args)
         elif action == "regenerate":
             data = self.regenerate(db, row["kind"], data, args)
-            stage = "queued"
+            stage = "drafting" if data.get("workflow_entry") else "queued"
         self.save_review(db, row, data, stage, action)
 
     def save_review(self, db, row, data, stage, action):
@@ -2146,8 +3251,13 @@ class Desk:
                         raise ValueError(
                             "A cited file has changed and could not be read. Refresh it before approval."
                         )
-            if args.get("delivery_provider"):
-                data["delivery_provider"] = args["delivery_provider"]
+            selected_provider = args.get("delivery_provider")
+            if data.get("workflow_type") == "meeting" and row["kind"] == "task":
+                if selected_provider not in (None, "", "asana"):
+                    raise ValueError("Choose Asana or Taming the Dragon for meeting tasks.")
+                data.pop("delivery_provider", None)
+            if selected_provider:
+                data["delivery_provider"] = selected_provider
         if data.get("warnings") and args.get("acknowledged") is not True:
             raise ValueError(
                 "Review and acknowledge the unresolved critic findings first."
@@ -2168,7 +3278,7 @@ class Desk:
             self.verify(account, kind, data)
         else:
             self.harness.verify(account, kind, data, trace=False)
-        send = bool(get(db, "send_on_approve"))
+        send = bool(get(db, "send_on_approve")) and not data.get("gmail_draft_only")
         output = self.delivery_metadata(db, row, data)
         job = {**data, "id": row["id"], "kind": kind, "title": name, "output": output}
         stamp = now()
@@ -2178,6 +3288,8 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
+            if data.get("workflow_type") in {"meeting", "knowledge", "project", "idea"} and target != output["destination"]:
+                continue
             if self.deliveries:
                 payload.update(
                     mode="live",
@@ -2344,9 +3456,18 @@ class Desk:
             "offline_uninterrupted",
             "offline_completed",
             "first_review_body",
+            "proposal_lines",
         ):
             if name in data:
                 fresh[name] = data[name]
+        if data.get("workflow_entry"):
+            fresh.update(
+                workflow_entry=data["workflow_entry"],
+                workflow_title=data["workflow_title"],
+                pack=data["pack"],
+                workflow_type=data.get("workflow_type", "decision"),
+                gmail_draft_only=data.get("gmail_draft_only", False),
+            )
         if not legacy:
             fresh["budget"] = asdict(self.harness.budget(kind))
         fresh["trace"].append(

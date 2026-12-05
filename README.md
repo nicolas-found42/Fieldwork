@@ -47,7 +47,7 @@ The [macOS instructions](https://nicolas-found42.github.io/Fieldwork/docs/quick-
 
 **Home** opens the work session, review queue, and vault.
 
-![Fieldwork Home with navigation to gtm-agent, Review queue, and Vault](docs/screenshots/fieldwork-home.png)
+![Fieldwork Home with navigation to the account workspace, Review queue, and Vault](docs/screenshots/fieldwork-home.png)
 
 **Draft review** shows draft copy beside its evidence and review controls. The account and records in this capture are fictional.
 

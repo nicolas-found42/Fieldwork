@@ -147,12 +147,13 @@ def office_text(path):
         return "\n".join(part for part in parts if part.strip())
 
 
-def pdf_text(path):
+def pdf_text(path, *, max_pages=None):
     binary = shutil.which("pdftotext")
     if not binary:
         raise ValueError("Install Poppler to read PDF documents.")
+    pages_option = ["-l", str(max_pages)] if max_pages is not None else []
     result = subprocess.run(
-        [binary, "-q", "-enc", "UTF-8", str(path), "-"],
+        [binary, "-q", *pages_option, "-enc", "UTF-8", str(path), "-"],
         capture_output=True,
         check=True,
         timeout=30,

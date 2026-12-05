@@ -63,7 +63,7 @@ If you see **Address already in use**, open [http://127.0.0.1:8741/](http://127.
 
 ### 4. Save your first note
 
-1. From **Home**, choose **Open gtm-agent**, then **Start session**.
+1. From **Home**, choose **Open Sales & Market**, then **Start session**.
 2. In **Request**, type a line such as **Send the updated checklist after review**.
 3. Choose [**Save as note**](reference.md#session-note). The note appears in the **Session notebook** on the same page.
 

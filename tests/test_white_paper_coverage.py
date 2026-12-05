@@ -108,11 +108,15 @@ class WhitePaperCoverageTests(unittest.TestCase):
         valid = (
             "For a historical comparison, use the same archived January and February records at Elm and Terrace.",
             "For a historical comparison, use forms, notes, and receipts.",
+            "To provision a test terminal, open the sandbox console and select Reset.",
+            "To provision a test terminal, use a login, checklist, and console.",
             "The metrics are, first, whether both totals agree and, separately, time spent by intake, triage, and review staff.",
         )
         invalid = (
             "For a historical comparison, use forms, notes and receipts.",
             "Use forms, notes and receipts.",
+            "To provision a test terminal, use a login, checklist and console.",
+            "To validate invoices, schedules and receipts, open the review console.",
             "The metrics are, first, whether both totals agree and, separately, time spent by intake, triage and review staff.",
         )
         for sentence in valid:

@@ -71,7 +71,7 @@ const audit = async (page, title) => {
 };
 
 const accessibilityStates =
-  /^(?:01-|02-|06-home-(?:320|390)$|07-|08-|09-|10-|11-|12-|13-|14-|15-|16-|17-|18-|19-|20-|21-|22-|23-|24-|25-|26-|27-|28-|29-|30-|31-)/;
+  /^(?:01-|02-|06-home-(?:320|390)$|07-|08-|09-|10-|11-|12-|13-|14-|15-|16-|17-|18-|19-|20-|21-|22-|23-|24-|25-|26-|27-|28-|29-|30-|31-|32-)/;
 const screenshot = async (page, title, fullPage = false) => {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -87,7 +87,13 @@ const screenshot = async (page, title, fullPage = false) => {
 };
 const resize = (page, width, height = 900) => page.setViewportSize({ width, height });
 const nav = page => page.getByRole("navigation", { name: "Main navigation" });
-const go = (page, name) => nav(page).getByRole("link", { name, exact: true }).click();
+async function go(page, name) {
+  const target = nav(page).getByRole("link", { name, exact: true });
+  if (!await target.isVisible() && ["Today", "Meetings", "Decisions", "Data Lab"].includes(name)) {
+    await nav(page).locator("#workflow-nav > summary").click();
+  }
+  await target.click();
+}
 async function widthCheck(page, label) {
   const size = await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth]);
   console.log(label, "viewport/document", ...size);
@@ -171,7 +177,7 @@ desk.sync_workspace(False)
     assert.deepEqual(fonts, [["Newsreader", ["loaded"]], ["Figtree", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
     console.log("Local cover and workspace fonts loaded from the laptop service");
   }
-  const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
+  const open = page.getByRole("link", { name: "Open Sales & Market", exact: true });
   await open.hover();
   await page.waitForTimeout(170);
   await screenshot(page, "03-home-hover");
@@ -203,7 +209,7 @@ desk.sync_workspace(False)
   await resize(page, 1440);
   await go(page, "Review queue");
   await screenshot(page, "07-queue-empty");
-  await go(page, "gtm-agent");
+  await go(page, "Sales & Market");
   await screenshot(page, "08-session-closed");
   await page.locator("#account").selectOption({ label: "Fenwick Supply" });
   const startSession = page.getByRole("button", { name: "Start session", exact: true });
@@ -262,7 +268,7 @@ desk.sync_workspace(False)
   await go(page, "Connections");
   await page.getByRole("button", { name: "Pause sync", exact: true }).click();
   await page.getByRole("button", { name: "Resume sync", exact: true }).waitFor();
-  await go(page, "gtm-agent");
+  await go(page, "Sales & Market");
   const composer = page.locator("#composer");
   await composer.fill("Create a sales deck for the partner meeting.");
   await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
@@ -411,6 +417,14 @@ desk.sync_workspace(False)
   await screenshot(page, "20-connections");
   await go(page, "Activity");
   await screenshot(page, "21-activity");
+  await go(page, "Today");
+  await page.getByText("No attention items found in the available sources.", { exact: true }).waitFor();
+  await page.getByText("Source coverage", { exact: true }).click();
+  await page.getByText("Google Calendar", { exact: true }).waitFor();
+  await screenshot(page, "32-today-1440");
+  await resize(page, 320, 844);
+  await widthCheck(page, "Today 320");
+  await screenshot(page, "32-today-320", true);
 
   const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce", bypassCSP: accessibility });
   listen(laptop);
@@ -432,7 +446,7 @@ desk.sync_workspace(False)
     assert.equal(new Set(names).size, names.length);
     console.log("Connector setup buttons have distinct accessible names", names.length);
   }
-  await go(laptop, "gtm-agent");
+  await go(laptop, "Sales & Market");
   await screenshot(laptop, "26-laptop-empty-session");
   await laptop.getByRole("button", { name: "Start session", exact: true }).click();
   await laptop.getByRole("button", { name: "Run request", exact: true }).waitFor();

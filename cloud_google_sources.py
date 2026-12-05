@@ -30,6 +30,17 @@ DRIVE = "https://www.googleapis.com/drive/v3"
 DRIVE_IMPORT_BATCH = 10
 DRIVE_EXPORT_TIMEOUT = 60
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+GMAIL_TRAVEL_QUERY = (
+    '{subject:confirmation subject:confirmed subject:booking subject:reservation '
+    'subject:itinerary subject:"e-ticket"}'
+)
+BOOKING_SUBJECT = re.compile(
+    r"\b(?:confirmation|confirmed|booking|reservation|itinerary|e-ticket)\b", re.IGNORECASE
+)
+TRAVEL_CONTENT = re.compile(
+    r"\b(?:flight|hotel|airline|boarding pass|passenger|departure airport|arrival airport|check-in)\b",
+    re.IGNORECASE,
+)
 
 
 DRIVE_FIELDS = (
@@ -112,8 +123,7 @@ def gmail_thread(request, identity, own_email):
     )
     content, contacts, times = [], [], []
     title = "Email thread"
-    classification = "correspondence"
-    noise_only = True
+    travel_confirmation = False
     for message in rows(thread, "messages"):
         part = message.get("payload") or {}
         headers = {
@@ -121,7 +131,8 @@ def gmail_thread(request, identity, own_email):
             for header in part.get("headers", [])
             if isinstance(header, dict) and "name" in header
         }
-        if set(message.get("labelIds", [])) & {"DRAFT", "SPAM", "TRASH"}:
+        labels = set(message.get("labelIds", []))
+        if labels & {"DRAFT", "SPAM", "TRASH"}:
             continue
         groups = getaddresses([headers.get(name, "") for name in ("from", "to", "cc")])
         sender = groups[0][1].casefold() if groups else ""
@@ -137,15 +148,10 @@ def gmail_thread(request, identity, own_email):
             ("no-reply@", "noreply@", "mailer-daemon@", "notifications@")
         ):
             category = "automation"
-        if category:
-            if noise_only:
-                classification = category
+        subject = headers.get("subject", "")
+        maybe_travel = BOOKING_SUBJECT.search(subject) and "CATEGORY_PROMOTIONS" not in labels
+        if category == "newsletter" or (category and not maybe_travel):
             continue
-        classification = "correspondence"
-        noise_only = False
-        contacts.extend({"name": name, "email": email} for name, email in groups)
-        times.append(normalized_stamp(message.get("internalDate")))
-        title = headers.get("subject") or title
 
         def attachment(attachment_id, message_id=message["id"]):
             return data(
@@ -155,13 +161,20 @@ def gmail_thread(request, identity, own_email):
             ).get("data")
 
         body = gmail_body(part, attachment) or message.get("snippet", "")
+        booking = bool(maybe_travel and TRAVEL_CONTENT.search(subject + "\n" + body))
+        if category and not booking:
+            continue
+        travel_confirmation |= booking
+        contacts.extend({"name": name, "email": email} for name, email in groups)
+        times.append(normalized_stamp(message.get("internalDate")))
+        title = subject or title
         section = [f"From: {headers.get('from', '')}", f"To: {headers.get('to', '')}"]
         if headers.get("cc"):
             section.append(f"Cc: {headers['cc']}")
         if times[-1]:
             section.append(f"Date: {times[-1]}")
         content.append("\n".join(section) + "\n\n" + body)
-    if noise_only:
+    if not content:
         return None
     return record(
         identity,
@@ -169,9 +182,9 @@ def gmail_thread(request, identity, own_email):
         title,
         "\n\n---\n\n".join(content),
         stamp=max(times, default=""),
-        participants=people(contacts, excluded=own_email),
+        participants=() if travel_confirmation else people(contacts, excluded=own_email),
         url=f"https://mail.google.com/mail/?authuser={escaped(own_email)}#all/{escaped(identity)}",
-        classification=classification,
+        classification="travel_confirmation" if travel_confirmation else "correspondence",
     )
 
 
@@ -193,6 +206,8 @@ def read_gmail(request, settings, sync):
             cursor = ""
             sync.state.pop("history", None)
             sync.state.pop("gmail_history_pages", None)
+    if cursor and not sync.state.get("travel_confirmations"):
+        identities.update(gmail_confirmation_page(request, sync.state))
     if not cursor:
         full_sync = sync.state.get("gmail_backfill") or {
             "baseline": profile.get("historyId"),
@@ -252,6 +267,8 @@ def read_gmail(request, settings, sync):
         sync.reconcile(seen)
         sync.state.pop("gmail_backfill", None)
         sync.state["gmail_initial_delta"] = True
+        sync.state["travel_confirmations"] = 1
+        sync.state.pop("travel_confirmation_page", None)
     elif pending_history:
         sync.state["gmail_history_pages"] = pending_history
         return
@@ -259,6 +276,27 @@ def read_gmail(request, settings, sync):
         sync.state.pop("gmail_initial_delta", None)
         sync.state.pop("gmail_history_pages", None)
     sync.state["history"] = high_water
+
+
+def gmail_confirmation_page(request, state):
+    options = {"q": GMAIL_TRAVEL_QUERY, "maxResults": 50}
+    token = state.get("travel_confirmation_page")
+    if token:
+        options["pageToken"] = token
+    try:
+        page = data(request(f"{GMAIL}/threads", query=options))
+    except ProviderError as error:
+        if not token or error.status not in (400, 404, 410):
+            raise
+        state.pop("travel_confirmation_page")
+        return gmail_confirmation_page(request, state)
+    next_page = continuation(page.get("nextPageToken"), {token} if token else set())
+    if next_page:
+        state["travel_confirmation_page"] = next_page
+    else:
+        state["travel_confirmations"] = 1
+        state.pop("travel_confirmation_page", None)
+    return {item["id"] for item in rows(page, "threads") if item.get("id")}
 
 
 def gmail_history_page(request, cursor, pending):
@@ -657,6 +695,9 @@ def office_text(raw, kind):
         ) from None
 
 
+DRIVE_CONTENT_UNAVAILABLE = "[The provider did not make this document's contents available for download.]"
+
+
 def drive_record(request, file):
     identity = file["id"]
     endpoint = f"{DRIVE}/files/{escaped(identity)}"
@@ -691,7 +732,7 @@ def drive_record(request, file):
             return tombstone(identity)
         if error.status != 403 and "download" not in str(error).lower():
             raise
-        body = "[The provider did not make this document's contents available for download.]"
+        body = DRIVE_CONTENT_UNAVAILABLE
     if file.get("description"):
         body = f"{file['description']}\n\n{body}"
     return record(

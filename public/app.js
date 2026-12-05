@@ -2,6 +2,21 @@
 
 import { VoiceSession } from "./voice-session.js";
 import { drawSurvey } from "./survey.js";
+import { createDecisions } from "./decisions.js";
+import { createToday } from "./today.js";
+import { createDataLab } from "./data-lab.js";
+import { createMeetings } from "./meetings.js";
+import { createKnowledge } from "./knowledge.js";
+import { createExperiments } from "./experiments.js";
+import { createProjects } from "./projects.js";
+import { createPractice } from "./practice.js";
+import { createPaperwork } from "./paperwork.js";
+import { createTravel } from "./travel.js";
+import { createStudio } from "./studio.js";
+import { createJournal } from "./journal.js";
+import { createTopicChat } from "./topic-chat.js";
+import { createIdeas } from "./ideas.js";
+import { createCollaborators } from "./collaborators.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -9,9 +24,22 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => escapeC
 const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
-const gtmRoute = "gtm-agent";
-const views = { home, [gtmRoute]: desk, vault, connections, queue, activity, settings };
-const routeAliases = { desk: gtmRoute };
+const salesRoute = "sales";
+const views = { home, [salesRoute]: sales, today: () => todayView.render(), decisions: () => decisionView.render(),
+  meetings: () => meetingsView.render(), knowledge: () => knowledgeView.render(),
+  experiments: () => experimentsView.render(),
+  projects: () => projectsView.render(),
+  practice: () => practiceView.render(),
+  paperwork: () => paperworkView.render(),
+  travel: () => travelView.render(),
+  studio: () => studioView.render(),
+  journal: () => journalView.render(),
+  chat: () => topicChatView.render(),
+  ideas: () => ideasView.render(),
+  collaborators: () => collaboratorsView.render(),
+  "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
+const wideNavigation = matchMedia("(min-width: 1030px)");
+const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
   "authorize-source", "reject-form"]);
@@ -104,6 +132,76 @@ const warnings = (job) => job.warnings || [];
 const changeCount = (job) => job.change_count ?? changes(job).length;
 const warningCount = (job) => job.warning_count ?? warnings(job).length;
 const records = () => state.records || [];
+const decisionView = createDecisions({
+  esc, top, stamp, button: btn, externalURL, records, navigate, repaint: render,
+  active: () => view === "decisions", refresh: () => schedule(0),
+});
+const todayView = createToday({
+  esc, top, stamp, button: btn, update: updateRegion, active: () => view === "today",
+});
+const dataLabView = createDataLab({
+  esc, top, stamp, navigate, repaint: render, active: () => view === "data-lab",
+});
+const meetingsView = createMeetings({
+  esc, top, stamp, button: btn, records, repaint: render,
+  active: () => view === "meetings", refresh: () => schedule(0),
+});
+const knowledgeView = createKnowledge({
+  esc, top, stamp, button: btn, active: () => view === "knowledge",
+  repaint: render, navigate, refresh: () => schedule(0),
+});
+const experimentsView = createExperiments({
+  esc, top, stamp, button: btn, records, active: () => view === "experiments", repaint: render, navigate,
+});
+const projectsView = createProjects({
+  esc, top, stamp, button: btn, active: () => view === "projects",
+  repaint: render, refresh: () => schedule(0),
+});
+const practiceView = createPractice({
+  esc, top, stamp, active: () => view === "practice", repaint: render, navigate,
+  canDictate: voiceAvailable, microphoneBusy: () => voiceStatus !== "idle",
+});
+const paperworkView = createPaperwork({
+  esc, top, stamp, active: () => view === "paperwork", repaint: render, navigate,
+});
+const travelView = createTravel({
+  esc, top, stamp, button: btn, active: () => view === "travel", repaint: render, navigate,
+});
+const studioView = createStudio({
+  esc, top, stamp, active: () => view === "studio", repaint: render, navigate,
+  canDictate: voiceAvailable, microphoneBusy: () => voiceStatus !== "idle",
+});
+const journalAccess = typeof BroadcastChannel === "function"
+  ? new BroadcastChannel("fieldwork-journal-access") : null;
+const journalView = createJournal({
+  esc, top, stamp, button: btn, active: () => view === "journal", repaint: render, navigate,
+  revoke: (id, scopes) => {
+    applyJournalRevocation({ id, scopes });
+    journalAccess?.postMessage({ id, scopes });
+  },
+});
+const topicChatView = createTopicChat({
+  esc, top, stamp, button: btn, active: () => view === "chat", repaint: render, navigate,
+});
+const ideasView = createIdeas({
+  esc, top, stamp, button: btn, active: () => view === "ideas", repaint: render, navigate,
+  refresh: () => schedule(0),
+});
+const collaboratorsView = createCollaborators({
+  esc, top, stamp, button: btn, externalURL, active: () => view === "collaborators", repaint: render, navigate,
+});
+journalAccess?.addEventListener("message", event => applyJournalRevocation(event.data));
+
+function applyJournalRevocation(message) {
+  if (typeof message?.id !== "string" || !/^[0-9a-f]{32}$/.test(message.id) || !Array.isArray(message.scopes)) return;
+  const source = "journal-" + message.id;
+  if (view === "chat" && message.scopes.includes("chat")) topicChatView.revokeReflection(source);
+  if (view === "ideas" && message.scopes.includes("ideas")) ideasView.revokeReflection(source);
+  if (view === "collaborators" && message.scopes.includes("collaborators")) collaboratorsView.revokeReflection(source);
+}
+const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
+  (state.sources || []).map(({ name, status, count }) => [name, status, count]),
+  new Date().toDateString(), new Date().getHours(), new Date().getMinutes()]);
 const entities = () => state.entities || [];
 const listedJob = (id) => state.jobs.find((job) => job.id === id);
 const currentJob = () => loadedJob?.id === openJob ? loadedJob : listedJob(openJob);
@@ -397,7 +495,7 @@ function homeWorkflow() {
   const detail = active && selected ? `Pick up your session for ${account(selected).org}.`
     : "Turn meeting notes and account records into follow-ups, briefs, and sales decks you can check against the source.";
   return `<p>${esc(detail)}</p>
-    <a class="action primary" href="#gtm-agent">${active ? "Resume session" : "Open gtm-agent"}${glyph("arrow")}</a>`;
+    <a class="action primary" href="#sales">${active ? "Resume session" : "Open Sales & Market"}${glyph("arrow")}</a>`;
 }
 
 function homeReview() {
@@ -423,9 +521,9 @@ function home() {
     </div>`;
 }
 
-function desk() {
+function sales() {
   const requestLabels = ["Follow-up", "Account brief", "Both drafts", "Queue status"];
-  return top("gtm-agent", "Draft from your local vault. Review the work when you reconnect.")
+  return top("Sales & Market", "Draft from your local vault. Review the work when you reconnect.")
     + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
       <span id="session-state" role="status">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
@@ -464,7 +562,7 @@ function filteredJobs() {
 function queueContent(jobs = filteredJobs()) {
   if (!jobs.length) {
     if (!state.jobs.length) return emptyState("No drafts here yet", "Start a work session to create your first draft.",
-      '<a class="home-link" href="#gtm-agent">Open gtm-agent</a>', "review");
+      '<a class="home-link" href="#sales">Open Sales & Market</a>', "review");
     return emptyState("No matching drafts", "Show all drafts or choose another status.",
       btn("Show all drafts", "clear-filter", "small"), "review");
   }
@@ -1011,9 +1109,16 @@ function render() {
   view = routeFromHash();
   if (selected === undefined) selected = state.session_account;
   if (!Object.hasOwn(state.accounts, selected)) selected = "";
+  const [, workflowRecord] = location.hash.split("/");
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
+    if (routeFromHash(link.hash) !== view) {
+      link.removeAttribute("aria-current");
+      continue;
+    }
+    link.setAttribute("aria-current", "page");
+    if (link.closest("#workflow-nav")) {
+      link.setAttribute("href", workflowRecord && workflowRecord !== "new" ? location.hash : "#" + view);
+    }
   }
   const currentTab = document.querySelector('nav a[aria-current="page"]');
   if (currentTab) document.title = `Fieldwork · ${currentTab.getAttribute("aria-label") || currentTab.textContent}`;
@@ -1039,7 +1144,7 @@ function refreshLiveRegions() {
   if (view === "home") {
     updateRegion("home-workflow", homeWorkflow());
     updateRegion("home-review", homeReview());
-  } else if (view === gtmRoute) {
+  } else if (view === salesRoute) {
     updateRegion("desk-accounts", deskAccountControls());
     updateRegion("recent-drafts", table(state.jobs.slice(0, 5)));
     updateRegion("notebook", notebook());
@@ -1053,6 +1158,8 @@ function refreshLiveRegions() {
   } else if (view === "connections") {
     updateRegion("sync-summary", syncSummary());
     updateRegion("connection-cards", connectionCards());
+  } else if (view === "today") {
+    void todayView.load(todayRevision());
   } else if (view === "activity") {
     updateRegion("activity-content", activityContent());
     updateRegion("metrics", metricsMarkup());
@@ -1696,7 +1803,7 @@ function applyMutation(action, previous, args, origin) {
       if (state.session) voiceError = "";
     }
     render();
-    if (enterComposer && view === gtmRoute && !$("#modal").open) $("#composer").focus();
+    if (enterComposer && view === salesRoute && !$("#modal").open) $("#composer").focus();
     return;
   }
   if (action === "select_session_account") return;
@@ -1776,7 +1883,7 @@ function post(action, args = {}, onError = reportError) {
   return operation;
 }
 
-function schedule() {
+function schedule(delay) {
   clearTimeout(pollTimer);
   const waitingForDelivery = state.outbox?.some((row) => ["pending", "delivering"].includes(row.status));
   const wait = state.jobs.some(isRunning) ? 600 : state.syncing || waitingForDelivery || view === "connections" ? 2500 : 8000;
@@ -1806,13 +1913,13 @@ function schedule() {
       }
       schedule();
     }
-  }, wait);
+  }, delay ?? wait);
 }
 
 function updateMicIndicator() {
   const indicator = $("#mic-indicator");
   const stop = $("#mic-stop");
-  const visible = view !== gtmRoute && (voiceStatus === "starting" || (microphoneActive && voiceStatus !== "stopping"));
+  const visible = view !== salesRoute && (voiceStatus === "starting" || (microphoneActive && voiceStatus !== "stopping"));
   setText(indicator, microphoneActive ? "Mic on" : "");
   indicator.classList.toggle("visually-hidden", visible);
   if (!visible && document.activeElement === stop) $("#main").focus({ preventScroll: true });
@@ -1833,7 +1940,7 @@ function updateVoiceStatus(status) {
 function reportVoiceError(message) {
   voiceError = message;
   setText($("#voice-error"), message);
-  if (message && (view !== gtmRoute || $("#modal").open)) toast(message);
+  if (message && (view !== salesRoute || $("#modal").open)) toast(message);
 }
 
 async function toggleVoice() {
@@ -1888,7 +1995,7 @@ function toggleSession(useVoice = false, active = !state.session) {
 window.fieldworkToggleSession = async (active) => {
   if (!state) return "closed";
   if (active ?? !state.session) {
-    if (view !== gtmRoute) navigate("#" + gtmRoute);
+    if (view !== salesRoute) navigate("#" + salesRoute);
   }
   return toggleSession(voiceAvailable(), active);
 };
@@ -1970,7 +2077,7 @@ async function runRequest({ note = false, researchPrompt } = {}) {
   updateRegion("request-feedback", requestFeedback());
   const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
     requestError = error.message;
-    if (view !== gtmRoute) toast(error.message);
+    if (view !== salesRoute) toast(error.message);
   });
   pendingRequest = null;
   if (!updated && !promptText && !researchPrompt) {
@@ -1979,7 +2086,7 @@ async function runRequest({ note = false, researchPrompt } = {}) {
   }
   updateRequestControls();
   updateRegion("request-feedback", requestFeedback());
-  if (researchPrompt && view === gtmRoute && document.activeElement?.dataset.action === "research-account") {
+  if (researchPrompt && view === salesRoute && document.activeElement?.dataset.action === "research-account") {
     $(updated?.response?.kind === "research" ? "#research-heading" : "#request-feedback")?.focus();
   }
   return updated;
@@ -1994,6 +2101,18 @@ function updateRequestControls() {
 }
 
 document.addEventListener("input", (event) => {
+  if (view === "decisions") decisionView.filter(event.target);
+  if (view === "meetings") meetingsView.filter(event.target);
+  if (view === "experiments") experimentsView.filter(event.target);
+  if (view === "projects") projectsView.input(event.target);
+  if (view === "practice") practiceView.input(event.target);
+  if (view === "paperwork") paperworkView.input(event.target);
+  if (view === "travel") travelView.input(event.target);
+  if (view === "studio") studioView.input(event.target);
+  if (view === "journal") journalView.input(event.target);
+  if (view === "chat") topicChatView.input(event.target);
+  if (view === "ideas") ideasView.input(event.target);
+  if (view === "collaborators") collaboratorsView.input(event.target);
   if (event.target.id === "composer") {
     promptText = event.target.value;
     updateRequestControls();
@@ -2013,6 +2132,20 @@ document.addEventListener("toggle", (event) => {
 }, true);
 
 document.addEventListener("submit", (event) => {
+  if (view === "decisions" && decisionView.submit(event)) return;
+  if (view === "meetings" && meetingsView.submit(event)) return;
+  if (view === "knowledge" && knowledgeView.submit(event)) return;
+  if (view === "experiments" && experimentsView.submit(event)) return;
+  if (view === "projects" && projectsView.submit(event)) return;
+  if (view === "practice" && practiceView.submit(event)) return;
+  if (view === "paperwork" && paperworkView.submit(event)) return;
+  if (view === "travel" && travelView.submit(event)) return;
+  if (view === "studio" && studioView.submit(event)) return;
+  if (view === "journal" && journalView.submit(event)) return;
+  if (view === "chat" && topicChatView.submit(event)) return;
+  if (view === "ideas" && ideasView.submit(event)) return;
+  if (view === "collaborators" && collaboratorsView.submit(event)) return;
+  if (view === "data-lab" && dataLabView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
     event.preventDefault();
@@ -2076,6 +2209,13 @@ document.addEventListener("submit", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (view === "practice") practiceView.change(event.target);
+  if (view === "paperwork") paperworkView.change(event.target);
+  if (view === "travel") travelView.change(event.target);
+  if (view === "studio") studioView.change(event.target);
+  if (view === "ideas") ideasView.change(event.target);
+  if (view === "collaborators") collaboratorsView.change(event.target);
+  if (view === "data-lab") void dataLabView.change(event);
   const target = event.target;
   if (target.id === "email-to") {
     for (const field of target.form.querySelectorAll('input[name="cc"]')) {
@@ -2165,10 +2305,41 @@ const draftActions = {
 };
 
 document.addEventListener("click", (event) => {
+  const meetingAction = event.target.closest("[data-meeting-action], [data-meeting-choice]");
+  if (meetingAction && view === "meetings") return meetingsView.click(meetingAction);
+  if (view === "knowledge" && event.target.closest("[data-knowledge-action]")) return void knowledgeView.draft();
+  const experimentAction = event.target.closest("[data-experiment-action]");
+  if (view === "experiments" && experimentAction) return experimentsView.click(experimentAction);
+  const projectAction = event.target.closest("[data-project-action]");
+  if (view === "projects" && projectAction) return projectsView.click(projectAction);
+  const practiceAction = event.target.closest("[data-practice-action]");
+  if (view === "practice" && practiceAction) return practiceView.click(practiceAction);
+  const paperworkAction = event.target.closest("[data-paperwork-action]");
+  if (view === "paperwork" && paperworkAction) return paperworkView.click(paperworkAction);
+  const travelAction = event.target.closest("[data-travel-action]");
+  if (view === "travel" && travelAction) return travelView.click(travelAction);
+  const studioAction = event.target.closest("[data-studio-action]");
+  if (view === "studio" && studioAction) return studioView.click(studioAction);
+  const journalAction = event.target.closest("[data-journal-action]");
+  if (view === "journal" && journalAction) return journalView.click(journalAction);
+  const topicChatAction = event.target.closest("[data-topic-chat]");
+  if (view === "chat" && topicChatAction) return topicChatView.click(topicChatAction);
+  const ideasAction = event.target.closest("[data-ideas-action]");
+  if (view === "ideas" && ideasAction) return ideasView.click(ideasAction);
+  const collaboratorAction = event.target.closest("[data-collaborator-action]");
+  if (view === "collaborators" && collaboratorAction) return collaboratorsView.click(collaboratorAction);
+  const analysisAction = event.target.closest("[data-lab-action]")?.dataset.labAction;
+  if (analysisAction && view === "data-lab") return dataLabView.click(analysisAction);
+  const decisionAction = event.target.closest('[data-decision-action="draft"]');
+  if (decisionAction && view === "decisions") {
+    void decisionView.draft(decisionAction);
+    return;
+  }
   const button = event.target.closest("button[data-action]");
   if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   const { action, id, returnJob, preset, example, ids, kind, primary, duplicate, destination } = button.dataset;
   if (dialogActions.has(action)) button.focus({ preventScroll: true });
+  if (action === "refresh-today") return void todayView.load(todayRevision(), true);
   if (action === "connection-form") return connectionForm(id);
   if (action === "clear-drive-form") return clearDriveForm();
   if (action === "clear-drive-records" && !mutationCount) return post("clear_drive_records", { confirm: true });
@@ -2313,7 +2484,7 @@ $("#modal").addEventListener("close", () => {
   modalTrigger = null;
 });
 function routeFromHash(hash = location.hash) {
-  const name = hash.slice(1);
+  const [name] = hash.slice(1).split("/", 1);
   const route = Object.hasOwn(routeAliases, name) ? routeAliases[name] : name;
   return Object.hasOwn(views, route) ? route : "home";
 }
@@ -2323,9 +2494,35 @@ function routeChanged() {
   const previous = view;
   inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
+  openWorkflowRoute();
   render();
   if (view === "vault" && searchText.trim() && !searchResults) $("#vault-search").requestSubmit();
   if (previous !== view) focusMain();
+}
+
+function openWorkflowRoute() {
+  const route = routeFromHash();
+  const [, detail, revision] = location.hash.split("/");
+  if (route === "decisions") void decisionView.enter(detail);
+  if (route === "today") void todayView.load(todayRevision());
+  if (route === "meetings") void meetingsView.enter(detail);
+  if (route === "knowledge") void knowledgeView.enter(detail);
+  if (route === "experiments") void experimentsView.enter(detail && revision ? detail + "/" + revision : detail);
+  if (route === "projects") void projectsView.enter(detail);
+  if (route === "practice") void practiceView.enter(detail);
+  else practiceView.leave();
+  if (route === "paperwork") void paperworkView.enter(detail && revision ? detail + "/" + revision : detail);
+  if (route === "travel") void travelView.enter(detail && revision ? detail + "/" + revision : detail);
+  if (route === "studio") void studioView.enter(detail);
+  else studioView.leave();
+  if (route === "journal") void journalView.enter(detail);
+  if (route === "chat") void topicChatView.enter(detail);
+  else topicChatView.leave();
+  if (route === "ideas") void ideasView.enter(detail && revision ? detail + "/" + revision : detail);
+  else ideasView.leave();
+  if (route === "collaborators") void collaboratorsView.enter(detail && revision ? detail + "/" + revision : detail);
+  else collaboratorsView.leave();
+  if (route === "data-lab") void dataLabView.enter(detail);
 }
 
 function navigate(hash) {
@@ -2341,6 +2538,8 @@ function focusMain() {
 
 // Commit in-app navigation before a rapid second activation can open a dialog on the old view.
 document.addEventListener("click", (event) => {
+  const menu = $("#workflow-nav");
+  if (!wideNavigation.matches && menu.open && !menu.contains(event.target)) menu.open = false;
   const link = event.target.closest('a[href^="#"]');
   if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
       || event.altKey || event.shiftKey || link.target || link.hasAttribute("download")) return;
@@ -2349,11 +2548,20 @@ document.addEventListener("click", (event) => {
     $("#main").focus();
     return;
   }
-  if (!Object.hasOwn(views, link.hash.slice(1))) return;
+  if (!Object.hasOwn(views, link.hash.slice(1).split("/", 1)[0])) return;
   event.preventDefault();
+  if (!wideNavigation.matches && menu.contains(link)) menu.open = false;
   navigate(link.hash);
 });
 window.addEventListener("hashchange", routeChanged);
+wideNavigation.addEventListener("change", (event) => { $("#workflow-nav").open = event.matches; });
+document.addEventListener("keydown", (event) => {
+  const menu = $("#workflow-nav");
+  if (event.key !== "Escape" || wideNavigation.matches || !menu.open || !menu.contains(event.target)) return;
+  event.preventDefault();
+  menu.open = false;
+  menu.querySelector("summary").focus();
+});
 
 function focusReviewSection(target) {
   target.focus({ preventScroll: true });
@@ -2362,8 +2570,10 @@ function focusReviewSection(target) {
 
 export async function initialize() {
   state = await exchange();
+  $("#workflow-nav").open = wideNavigation.matches;
   sessionResponse = state.response;
   promptText = "";
+  openWorkflowRoute();
   render();
   schedule();
 }

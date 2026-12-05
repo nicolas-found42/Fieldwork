@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 from app import Handler, LocalServer
 from desk import Desk
+from desk_views import note_card
 from state_delta import FILE_CHECK_INTERVAL, WorkspaceRevision
 
 
@@ -66,6 +67,22 @@ class DesktopPollTest(unittest.TestCase):
             self.assertEqual(json.loads(body)["mode"], "workspace")
             self.assertEqual(self.snapshot(tag), (304, tag, b""))
             self.assertEqual(build.call_count, 1)
+
+    def test_compact_note_keeps_populated_workflow_metadata(self):
+        note = {
+            "authority": "human",
+            "title": "Example",
+            "note_kind": "",
+            "modified_at": "",
+        }
+        compact = note_card(note)
+        self.assertEqual(compact["authority"], "human")
+        self.assertNotIn("note_kind", compact)
+        self.assertNotIn("modified_at", compact)
+        when = "2026-12-05T12:30:00Z"
+        decision = note_card({**note, "note_kind": "decision", "modified_at": when})
+        self.assertEqual(decision["note_kind"], "decision")
+        self.assertEqual(decision["modified_at"], when)
 
     def test_compact_state_and_explicit_inspections(self):
         root = self.desk.vault.root / "docs"

@@ -15,6 +15,7 @@ import voice
 from desk import Desk, event, get, put
 from scenarios import ROOT
 from state_delta import WorkspaceRevision
+from workflow_files import MAX_FILE
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -134,6 +135,118 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(desk.vault.embeddings, "model", None),
                 ),
             )
+        if path in {
+            "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
+            "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio", "/api/journal", "/api/topic-chat",
+            "/api/ideas", "/api/collaborators",
+        }:
+            try:
+                versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel", "/api/ideas", "/api/collaborators"}
+                params = parse_qs(url.query, max_num_fields=3 if versioned else 2)
+                [identity] = params.get("id", [""])
+                [query] = params.get("query", [""])
+                if len(identity) > 128 or len(query) > 160:
+                    raise ValueError("This search is too long.")
+                load = {
+                    "/api/decisions": self.server.desk.decision_records,
+                    "/api/meetings": self.server.desk.meeting_records,
+                    "/api/knowledge": self.server.desk.knowledge_records,
+                    "/api/experiments": self.server.desk.experiment_records,
+                    "/api/projects": self.server.desk.project_records,
+                    "/api/practice": self.server.desk.practice_records,
+                    "/api/paperwork": self.server.desk.paperwork_records,
+                    "/api/travel": self.server.desk.travel_records,
+                    "/api/studio": self.server.desk.studio_records,
+                    "/api/journal": self.server.desk.journal_records,
+                    "/api/topic-chat": self.server.desk.chat_records,
+                    "/api/ideas": self.server.desk.idea_records,
+                    "/api/collaborators": self.server.desk.collaborator_records,
+                }[path]
+                if versioned and "revision" in params:
+                    [revision] = params["revision"]
+                    if not identity or len(revision) > 10:
+                        raise ValueError("Choose a saved record revision.")
+                    result = load(identity, query.strip(), revision=int(revision))
+                else:
+                    result = load(identity, query.strip())
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a workspace record."})
+            return self.respond(200, result)
+        if path in {"/api/paperwork-export", "/api/travel-export"}:
+            try:
+                params = parse_qs(url.query, max_num_fields=3)
+                [identity], [revision] = params.get("id", []), params.get("revision", [])
+                [attachment] = params.get("attachment", [""])
+                if len(identity) != 32 or len(revision) > 10 or len(attachment) > 128:
+                    raise ValueError("Choose a saved workspace revision.")
+                export = self.server.desk.travel_export if path == "/api/travel-export" else self.server.desk.paperwork_export
+                data, filename, mime = export(identity, int(revision), attachment)
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
+            return self.respond(200, data, mime, filename=filename)
+        if path in {"/api/studio-export", "/api/journal-export", "/api/topic-chat-export", "/api/idea-export"}:
+            try:
+                params = parse_qs(url.query, max_num_fields=2)
+                [identity], [revision] = params.get("id", []), params.get("revision", [])
+                if len(identity) != 32 or len(revision) > 10:
+                    raise ValueError("Choose a saved workspace revision.")
+                export, filename = {
+                    "/api/studio-export": (self.server.desk.studio_export, "story.md"),
+                    "/api/journal-export": (self.server.desk.journal_export, "journal.md"),
+                    "/api/topic-chat-export": (self.server.desk.chat_export, "conversation.md"),
+                    "/api/idea-export": (self.server.desk.idea_export, "concept.md"),
+                }[path]
+                data = export(identity, int(revision))
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
+            return self.respond(200, data, "text/markdown", filename=filename)
+        if path == "/api/experiment-export":
+            try:
+                params = parse_qs(url.query, max_num_fields=2)
+                [identity], [revision] = params["id"], params["revision"]
+                if len(identity) > 32 or len(revision) > 10:
+                    raise ValueError("Choose a saved experiment assessment.")
+                result = self.server.desk.experiment_records(identity, revision=int(revision))
+                if not result.get("reviewed"):
+                    raise ValueError("Review the assessment before exporting it.")
+            except (KeyError, ValueError) as exc:
+                message = str(exc) if isinstance(exc, ValueError) else "Choose a saved experiment assessment."
+                return self.respond(400, {"error": message or "Choose a saved experiment assessment."})
+            content = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
+            return self.respond(200, content, "application/json", filename="experiment.json")
+        if path == "/api/today":
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+            try:
+                params = parse_qs(url.query, max_num_fields=1)
+                [timezone] = params.get("timezone", ["UTC"])
+                if len(timezone) > 100:
+                    raise ValueError("Timezone is too long.")
+                result = self.server.desk.attention(ZoneInfo(timezone))
+            except (ValueError, ZoneInfoNotFoundError):
+                return self.respond(400, {"error": "Choose a valid timezone."})
+            return self.respond(200, result)
+        if path in ("/api/data-lab", "/api/data-lab-export"):
+            try:
+                params = parse_qs(url.query, max_num_fields=3)
+                [identity] = params.get("id", [""])
+                [query] = params.get("query", [""])
+                if len(identity) > 32 or len(query) > 160:
+                    raise ValueError("This analysis search is too long.")
+                if path == "/api/data-lab-export":
+                    from data_lab import export
+
+                    [revision], [kind] = params["revision"], params["format"]
+                    if not identity or len(revision) > 10:
+                        raise ValueError("Select a saved analysis version before exporting.")
+                    result = self.server.desk.analysis_records(identity, revision=int(revision))
+                    filename, mime, content = export(result, kind)
+                    return self.respond(200, content, mime, filename=filename)
+                result = self.server.desk.analysis_records(identity, query.strip())
+            except (KeyError, ValueError) as exc:
+                message = str(exc) if isinstance(exc, ValueError) else "Choose an analysis and a download format."
+                return self.respond(400, {"error": message or "Choose a saved analysis."})
+            return self.respond(200, result)
         if self.server.desk.mode == "workspace" and path in {
             "/api/job",
             "/api/trace",
@@ -159,6 +272,21 @@ class Handler(BaseHTTPRequestHandler):
         routes = {
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
+            "/decisions.js": ("decisions.js", "text/javascript"),
+            "/today.js": ("today.js", "text/javascript"),
+            "/data-lab.js": ("data-lab.js", "text/javascript"),
+            "/meetings.js": ("meetings.js", "text/javascript"),
+            "/knowledge.js": ("knowledge.js", "text/javascript"),
+            "/experiments.js": ("experiments.js", "text/javascript"),
+            "/projects.js": ("projects.js", "text/javascript"),
+            "/practice.js": ("practice.js", "text/javascript"),
+            "/paperwork.js": ("paperwork.js", "text/javascript"),
+            "/travel.js": ("travel.js", "text/javascript"),
+            "/studio.js": ("studio.js", "text/javascript"),
+            "/journal.js": ("journal.js", "text/javascript"),
+            "/topic-chat.js": ("topic-chat.js", "text/javascript"),
+            "/ideas.js": ("ideas.js", "text/javascript"),
+            "/collaborators.js": ("collaborators.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -210,12 +338,41 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.respond(403, {"error": "Local access only."})
         parsed = urlsplit(self.path)
+        if parsed.path in {"/api/paperwork-attachment", "/api/travel-attachment"}:
+            try:
+                params = parse_qs(parsed.query, max_num_fields=3)
+                [identity], [revision], [name] = (
+                    params.get("id", []), params.get("revision", []), params.get("name", []),
+                )
+                size = int(self.headers.get("Content-Length", "0"))
+                if (
+                    len(identity) != 32 or len(revision) > 10 or len(name) > 160
+                    or not 0 < size <= MAX_FILE or self.headers.get_content_type() != "application/octet-stream"
+                ):
+                    raise ValueError("Choose a file of at most 8 MB for a saved record.")
+                content = self.rfile.read(size)
+                if len(content) != size:
+                    raise ValueError("The upload ended early. Choose the file again.")
+                attach = self.server.desk.attach_travel if parsed.path == "/api/travel-attachment" else self.server.desk.attach_paperwork
+                result = attach(identity, int(revision), name, content)
+                return self.respond(200, result)
+            except (ValueError, OSError) as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a file to attach."})
         if parsed.path == "/api/transcribe":
             try:
-                with self.server.desk.tx() as db:
-                    session = get(db, "session")
-                if not session:
-                    raise ValueError("Start a local session first.")
+                if parsed.query:
+                    params = parse_qs(parsed.query, max_num_fields=2)
+                    context = next((key for key in ("exercise", "story") if key in params), "")
+                    [identity], [revision] = params.get(context, []), params.get("revision", [])
+                    if len(identity) != 32 or not identity.isalnum() or not 0 < len(revision) <= 10:
+                        raise ValueError("Choose a saved workspace version before recording.")
+                    check = self.server.desk.practice_transcription if context == "exercise" else self.server.desk.studio_transcription
+                    check(identity, int(revision))
+                else:
+                    with self.server.desk.tx() as db:
+                        session = get(db, "session")
+                    if not session:
+                        raise ValueError("Start a local session first.")
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 8_000_000:
                     raise ValueError("Recording is too large or empty.")
@@ -228,18 +385,71 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc)})
         if (
-            parsed.path != "/api/action"
+            parsed.path not in {"/api/action", "/api/data-lab"}
             or self.headers.get_content_type() != "application/json"
         ):
             return self.respond(400, {"error": "Use a JSON action."})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 100000:
+            limit = 1_600_000 if parsed.path == "/api/data-lab" else 100_000
+            if not 0 < size <= limit:
                 raise ValueError("Invalid request size.")
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
                 raise TypeError("Expected an action.")
+            if parsed.path == "/api/data-lab":
+                return self.respond(200, self.server.desk.analysis_action(args))
             compact = self.compact_view(parsed)
+            if args["action"] in ("save_decision", "draft_decision"):
+                result = self.server.desk.decision_action(args)
+                return self.respond(200, result)
+            if args["action"] in {
+                "save_meeting", "draft_meeting_prep", "draft_meeting_recap",
+                "draft_meeting_email", "draft_meeting_tasks",
+            }:
+                result = self.server.desk.meeting_action(args)
+                return self.respond(200, result)
+            if args["action"] in {"ask_knowledge", "designate_knowledge_policy", "draft_handbook"}:
+                result = self.server.desk.knowledge_action(args)
+                return self.respond(200, result)
+            if args["action"] in {"save_project", "draft_project_update"}:
+                return self.respond(200, self.server.desk.project_action(args))
+            if args["action"] in {"preview_practice", "save_practice", "assess_practice"}:
+                return self.respond(200, self.server.desk.practice_action(args))
+            if args["action"] in {"save_paperwork", "review_paperwork", "remove_paperwork_attachment"}:
+                return self.respond(200, self.server.desk.paperwork_action(args))
+            if args["action"] in {"save_trip", "attach_trip_source", "add_trip_entry", "remove_trip_source", "check_trip", "prepare_trip"}:
+                return self.respond(200, self.server.desk.travel_action(args))
+            if args["action"] in {
+                "save_story", "add_scene", "save_story_fact", "set_story_canon", "rename_scene",
+                "move_scene", "fork_scene", "save_scene_branch", "choose_scene_branch",
+                "review_scene", "review_scene_model", "dismiss_continuity", "generate_scene",
+            }:
+                return self.respond(200, self.server.desk.studio_action(args))
+            if args["action"] in {
+                "preview_journal", "save_journal", "refresh_journal", "suggest_journal_themes",
+                "approve_journal_theme", "share_journal", "review_journal",
+            }:
+                return self.respond(200, self.server.desk.journal_action(args))
+            if args["action"] in {
+                "save_topic_chat", "refresh_topic_chat", "pin_topic_chat",
+                "remove_topic_chat_pin", "send_topic_chat", "review_topic_chat",
+            }:
+                return self.respond(200, self.server.desk.chat_action(args))
+            if args["action"] in {
+                "save_idea", "confirm_idea_link", "propose_idea_options", "generate_idea_options",
+                "save_idea_concept", "choose_idea_concept", "review_idea", "recapture_idea_sources",
+                "queue_idea_brief",
+            }:
+                return self.respond(200, self.server.desk.idea_action(args))
+            if args["action"] in {"find_collaborators", "save_collaborator", "merge_collaborators", "split_collaborator"}:
+                return self.respond(200, self.server.desk.collaborator_action(args))
+            if args["action"] in {
+                "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
+                "save_experiment_assessment", "review_experiment",
+            }:
+                result = self.server.desk.experiment_action(args)
+                return self.respond(200, result)
             if args["action"] == "connect_source" and self.server.desk.connections:
                 source = args["source"]
                 redirect = (

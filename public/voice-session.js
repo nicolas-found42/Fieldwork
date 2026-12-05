@@ -35,10 +35,11 @@ export class VoiceSession {
     );
   }
 
-  constructor({ onText, onStatus, onError }) {
+  constructor({ onText, onStatus, onError, endpoint = () => "/api/transcribe" }) {
     this.onText = onText;
     this.onStatus = onStatus;
     this.onError = onError;
+    this.endpoint = endpoint;
     this.status = "idle";
     this.microphoneActive = false;
     this.capture = null;
@@ -150,7 +151,7 @@ export class VoiceSession {
       this.request = new AbortController();
       const timeout = setTimeout(() => this.request?.abort(), 130000);
       try {
-        const response = await fetch("/api/transcribe", {
+        const response = await fetch(this.endpoint(requestContext), {
           method: "POST",
           headers: { "Content-Type": audio.type },
           body: audio,

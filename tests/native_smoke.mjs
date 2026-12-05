@@ -166,7 +166,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   assert.equal(await invoke(start), "active");
   const firstSession = (await api()).session;
   assert.ok(firstSession);
-  await page.getByRole("heading",{name:"gtm-agent",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"Sales & Market",exact:true}).waitFor();
   assert.equal(await invoke(start), "active", "repeat start keeps the same session");
   assert.equal((await api()).session, firstSession);
   if (initial.voice) {
@@ -224,12 +224,15 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   assert.equal(ready.stage,"ready");
   assert.ok(ready.pack.length);
   assert.equal((await api()).online,false);
-  await page.goto(base + "#desk");
-  await page.reload();
-  await page.getByRole("button",{name:"End session",exact:true}).waitFor();
-  assert.equal((await api()).session,savedSession);
-  assert.equal(await account.inputValue(),harbor);
-  await page.locator("#notebook").getByText("Keep a copy of the inspection checklist.").waitFor();
+  for (const route of ["#desk", "#gtm-agent", "#sales"]) {
+    await page.goto(base + route);
+    await page.reload();
+    await page.getByRole("button",{name:"End session",exact:true}).waitFor();
+    assert.equal(await nav.locator('[aria-current="page"]').getAttribute("href"), "#sales");
+    assert.equal((await api()).session,savedSession);
+    assert.equal(await account.inputValue(),harbor);
+    await page.locator("#notebook").getByText("Keep a copy of the inspection checklist.").waitFor();
+  }
   await gotoTab("Review queue");
   await page.getByRole("button",{name:ready.title,exact:true}).click();
   const dialog = page.getByRole("dialog");
@@ -247,7 +250,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   assert.equal(await approve.isEnabled(),false);
   assert.deepEqual((await api()).outbox,[]);
   await page.keyboard.press("Escape");
-  await gotoTab("gtm-agent");
+  await gotoTab("Sales & Market");
   await composer.fill("Draft an internal brief about the receiving checklist.");
   await page.getByRole("button",{name:"Run request",exact:true}).click();
   const freshRow = page.locator("#recent-drafts tbody tr").filter({
@@ -269,7 +272,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   const delivered = (await api()).outbox;
   assert.ok(delivered.some(row => row.job === fresh.id && row.status === "awaiting_connection"));
 
-  await gotoTab("gtm-agent");
+  await gotoTab("Sales & Market");
   const matchingDraft = current => ({
     ...current, response: { kind: "show", job_id: fresh.id, text: "Matching draft found." },
   });
@@ -292,7 +295,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await dialog.isVisible(), false);
   assert.ok(await search.evaluate(el => el === document.activeElement));
-  await gotoTab("gtm-agent");
+  await gotoTab("Sales & Market");
   await page.getByRole("button", { name: "Open draft", exact: true }).waitFor();
   console.log("Held draft lookup opens in place and remains available without interrupting Vault activity");
 
@@ -302,7 +305,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   await dialog.getByRole("button", { name: "Enable send on approval", exact: true }).click();
   await setting.started;
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await gotoTab("gtm-agent");
+  await gotoTab("Sales & Market");
   await page.getByRole("button", { name: "Add account", exact: true }).first().click();
   const accountName = dialog.getByRole("textbox", { name: "Organization name", exact: true });
   await accountName.fill("Preserve this input");
