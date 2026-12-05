@@ -933,6 +933,10 @@ summary {
 .paperwork-panel { min-width: 0; overflow-wrap: anywhere; }
 .paperwork-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
 .paperwork-panel :is(input, select, textarea) { max-width: 100%; }
+.travel-panel { min-width: 0; overflow-wrap: anywhere; }
+.travel-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.travel-panel :is(input, select, textarea) { max-width: 100%; }
+.travel-field-evidence blockquote { margin-block: 6px; }
 .paperwork-receipt { display: grid; gap: 20px; }
 .paperwork-evidence { min-width: 0; }
 @media (min-width: 840px) {

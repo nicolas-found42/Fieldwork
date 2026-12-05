@@ -320,6 +320,45 @@ class CloudSourceTest(unittest.TestCase):
             switched.changes[1]["source_connection_id"], switched.cursor["epoch"]
         )
 
+    def test_gmail_travel_backfill_keeps_bookings_and_excludes_other_automation(self):
+        queried = []
+
+        def http(url, **kwargs):
+            query = kwargs.get("query", {})
+            if url == GMAIL + "/profile":
+                return {"emailAddress": "taylor@example.test", "historyId": "350"}
+            if url == GMAIL + "/history":
+                return {"historyId": "350", "history": []}
+            if url == GMAIL + "/threads":
+                if "q" not in query:
+                    return {"threads": []}
+                queried.append(query)
+                return {"threads": [{"id": "hotel"}, {"id": "billing"}]}
+            if url.endswith("/hotel"):
+                return {"messages": [gmail_message(
+                    "hotel", "Hotel booking confirmation", "Hotel: Harbor Hotel\nCheck-in: 2026-12-07 15:00 Asia/Tokyo",
+                    **{"Auto-Submitted": "auto-generated"},
+                )]}
+            if url.endswith("/billing"):
+                return {"messages": [gmail_message(
+                    "billing", "Payment confirmation", "A utility payment posted.",
+                    **{"Auto-Submitted": "auto-generated"},
+                )]}
+            self.fail(url)
+
+        _, gmail = self.connection("gmail", http)
+        initial = gmail.pull({}, {})
+        initial.cursor["state"].pop("travel_confirmations")
+        migrated = gmail.pull({}, initial.cursor)
+        self.assertEqual(len(queried), 1)
+        self.assertIn("subject:confirmation", queried[0]["q"])
+        [hotel] = migrated.changes
+        self.assertEqual(hotel["classification"], "travel_confirmation")
+        self.assertIn("Harbor Hotel", hotel["body"])
+        self.assertFalse(hotel.get("participants"))
+        self.assertEqual(gmail.pull({}, migrated.cursor).changes, [])
+        self.assertEqual(len(queried), 1)
+
     def test_calendar_uses_sync_token_and_refreshes_invalid_cursor(self):
         rounds = []
         event = {

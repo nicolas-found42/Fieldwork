@@ -24,6 +24,8 @@ Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to ve
 
 Open **Paperwork** from **Workflows** to create a reimbursement packet. Attach receipts, compare proposed values with their excerpts, and supply missing dates and purposes. Check any potential duplicates and the separate currency totals. Save a draft or mark the packet reviewed before downloading its form, field record, and original attachments in one ZIP.
 
+Open **Travel** from **Workflows** to save a trip and attach cached or uploaded confirmations, or add flights and hotels manually. Check departure and arrival dates and their local zones separately. Review original values beside your corrections, then prepare an offline pack with the itinerary, arrival brief, and available documents. The freshness indicator reports checks against local copies.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault

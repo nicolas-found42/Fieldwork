@@ -3,26 +3,14 @@
 import io
 import json
 import re
-import subprocess
-import tempfile
 import zipfile
 from datetime import date
 from decimal import Decimal
-from hashlib import sha256
 from html import escape
-from pathlib import Path
-from uuid import uuid4
 
-from local_folder_connector import pdf_text
+import workflow_files
 from vault import now
 
-SCHEMA = """
-create table if not exists paperwork_files(
-    digest text primary key, content blob not null
-);
-"""
-MAX_FILE = 8_000_000
-MAX_PACKET_BYTES = 32_000_000
 MAX_ATTACHMENTS = 20
 TEMPLATE = {"id": "reimbursement-v1", "title": "Reimbursement", "version": 1}
 FIELDS = {
@@ -87,46 +75,6 @@ def _empty():
     return {"value": "", "origin": "unresolved", "candidates": []}
 
 
-def _read(name, content):
-    suffix = Path(name).suffix.casefold()
-    if suffix == ".txt":
-        try:
-            return content.decode("utf-8-sig")[:18000], ""
-        except UnicodeError:
-            return (
-                "",
-                "This text receipt is unreadable as UTF-8. Enter its values manually.",
-            )
-    if suffix != ".pdf":
-        return (
-            "",
-            "This format supports attachment only. Enter its receipt values manually.",
-        )
-    if not content.startswith(b"%PDF-"):
-        return (
-            "",
-            "The file could not be read as a PDF. Enter its receipt values manually.",
-        )
-    try:
-        with tempfile.TemporaryDirectory(prefix="fieldwork-receipt-") as directory:
-            receipt = Path(directory) / "receipt.pdf"
-            receipt.write_bytes(content)
-            text = pdf_text(receipt, max_pages=12)[:18000]
-        return (
-            text,
-            ""
-            if text.strip()
-            else "No readable PDF text was found. Enter its values manually.",
-        )
-    except ValueError as error:
-        return "", f"{error} The attachment was retained for manual entry."
-    except (OSError, subprocess.SubprocessError):
-        return (
-            "",
-            "Local PDF extraction failed. The attachment was retained for manual entry.",
-        )
-
-
 def _candidates(text):
     candidates = {key: [] for key in FIELDS}
     section = "Receipt text"
@@ -180,22 +128,12 @@ def _candidates(text):
 
 
 def capture(name, content):
-    name = text_value(name, "attachment name", 160)
-    if not name or any(mark in name for mark in ("/", "\\", "\x00", "\r", "\n")):
-        raise ValueError("Choose an attachment with a simple file name.")
-    if not 0 < len(content) <= MAX_FILE:
-        raise ValueError("Choose an attachment of at most 8 MB.")
-    text, issue = _read(name, content)
+    attachment = workflow_files.capture(name, content)
     return {
-        "id": uuid4().hex,
-        "name": name,
-        "size": len(content),
-        "digest": sha256(content).hexdigest(),
-        "extracted": text,
-        "extraction_issue": issue,
+        **attachment,
         "included": True,
         "keep_duplicate": False,
-        "fields": _candidates(text),
+        "fields": _candidates(attachment["extracted"]),
     }
 
 
@@ -203,7 +141,7 @@ def add_attachment(packet, item):
     lines = packet["lines"]
     if (
         len(lines) >= MAX_ATTACHMENTS
-        or sum(row["size"] for row in lines) + item["size"] > MAX_PACKET_BYTES
+        or sum(row["size"] for row in lines) + item["size"] > workflow_files.MAX_TOTAL
     ):
         raise ValueError(
             "A packet can hold up to 20 attachments and 32 MB of receipts."
@@ -415,7 +353,7 @@ def _form(packet, checked, files):
 
 def bundle(packet, get_blob):
     files = {
-        row["id"]: f"receipts/{index:02d}-{safe_filename(row['name'])}"
+        row["id"]: f"receipts/{index:02d}-{workflow_files.safe_filename(row['name'])}"
         for index, row in enumerate(packet["lines"], 1)
     }
     checked = summary(packet)
@@ -427,12 +365,5 @@ def bundle(packet, get_blob):
             "packet.json", json.dumps(manifest, ensure_ascii=False, indent=2)
         )
         for row in packet["lines"]:
-            content = get_blob(row["digest"])
-            if sha256(content).hexdigest() != row["digest"]:
-                raise ValueError("A receipt attachment failed its integrity check.")
-            archive.writestr(files[row["id"]], content)
+            archive.writestr(files[row["id"]], get_blob(row["digest"]))
     return result.getvalue()
-
-
-def safe_filename(name):
-    return re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".") or "receipt"

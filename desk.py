@@ -21,7 +21,9 @@ import meetings
 import paperwork
 import practice
 import projects
+import travel
 import workflow_entries
+import workflow_files
 from attention import SOURCES as ATTENTION_SOURCES
 from attention import build as attention_items
 from context_excerpt import block_fingerprints, changed_passage, excerpt
@@ -199,8 +201,9 @@ class Desk:
         with self.tx() as db:
             db.executescript(
                 SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA
-                + practice.SCHEMA + paperwork.SCHEMA
+                + practice.SCHEMA
             )
+            workflow_files.prepare(db)
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -1264,9 +1267,7 @@ class Desk:
             item,
         )
         with self.tx(write=True) as db:
-            db.execute(
-                "insert or ignore into paperwork_files values (?,?)", (item["digest"], content)
-            )
+            workflow_files.store(db, item["digest"], content)
             workflow_entries.save(db, "paperwork", identity, revision, data)
             saved = workflow_entries.version(db, "paperwork", identity)
             return {"id": identity, "revision": saved["revision"]}
@@ -1275,18 +1276,113 @@ class Desk:
         with self.tx() as db:
             packet = workflow_entries.version(db, "paperwork", identity, revision)
 
-            def content(key):
-                row = db.execute("select content from paperwork_files where digest=?", (key,)).fetchone()
-                if not row:
-                    raise ValueError("A receipt attachment is unavailable.")
-                return row["content"]
-
             if attachment:
                 receipt = next((row for row in packet["lines"] if row["id"] == attachment), None)
                 if receipt is None:
                     raise ValueError("This receipt is unavailable in the selected packet revision.")
-                return content(receipt["digest"]), paperwork.safe_filename(receipt["name"]), "application/octet-stream"
-            return paperwork.bundle(packet, content), "reimbursement.zip", "application/zip"
+                return workflow_files.read(db, receipt["digest"]), workflow_files.safe_filename(receipt["name"]), "application/octet-stream"
+            return paperwork.bundle(packet, lambda key: workflow_files.read(db, key)), "reimbursement.zip", "application/zip"
+
+    def travel_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "travel", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            packet = workflow_entries.version(db, "travel", identity, revision)
+            records = workflow_sources(self.vault, db)
+            view = travel.display(packet, records, lambda key: workflow_files.available(db, key))
+            return {
+                **view, "id": identity, "field_labels": travel.FIELDS,
+                "arrival": travel.arrival_lines(view),
+                "versions": workflow_entries.revision_index(db, "travel", identity),
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items() if row["source"] in travel.SOURCES
+                ],
+            }
+
+    def travel_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest trip revision before continuing.")
+        with self.tx(write=True) as db:
+            raw = workflow_entries.version(db, "travel", identity) if identity else None
+            if raw and raw["revision"] != revision:
+                raise ValueError("The trip changed. Open its latest revision.")
+            records = workflow_sources(self.vault, db)
+            if raw:
+                view = travel.display(raw, records, lambda key: workflow_files.available(db, key))
+                packet = {key: value for key, value in raw.items() if key not in {"revision", "saved"}}
+            elif action != "save_trip":
+                raise ValueError("Save the trip before continuing.")
+            else:
+                view, packet = {"sources": []}, None
+            if action == "save_trip":
+                unavailable = {row["id"] for row in view["sources"] if row["availability"] == "unavailable"}
+                data = travel.normalize(args.get("data"), packet, unavailable)
+            elif action == "attach_trip_source":
+                key = args.get("source")
+                note = records.get(key) if isinstance(key, str) else None
+                if not note or note["source"] not in travel.SOURCES:
+                    raise ValueError("Choose a cached confirmation from the Vault.")
+                if any(source["id"] == key for source in packet["sources"]):
+                    raise ValueError("Remove the existing confirmation before capturing another copy.")
+                data = travel.attach(packet, travel.note_capture(note))
+            elif action == "add_trip_entry":
+                data = travel.manual(packet, args.get("kind"))
+            elif action == "remove_trip_source":
+                key = args.get("source")
+                if not any(row["id"] == key for row in packet["sources"]):
+                    raise ValueError("Choose an attached trip confirmation.")
+                data = {
+                    **packet, "sources": [row for row in packet["sources"] if row["id"] != key],
+                    "entries": [row for row in packet["entries"] if row["source"] != key],
+                    "prepared": "", "checked": "",
+                }
+            elif action == "check_trip":
+                data = {**packet, "checked": now()}
+            elif action == "prepare_trip":
+                if view["issues"] or not packet["entries"]:
+                    raise ValueError("Check the unavailable confirmations and add an itinerary entry before preparing the offline pack.")
+                for row in view["sources"]:
+                    if row["kind"] == "file":
+                        workflow_files.read(db, row["digest"])
+                data = {**packet, "checked": now(), "prepared": now()}
+            else:
+                raise ValueError("Choose a trip action.")
+            return {"id": workflow_entries.save(db, "travel", identity, revision, data)}
+
+    def attach_travel(self, identity, revision, filename, content):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "travel", identity)
+            if packet["revision"] != revision:
+                raise ValueError("The trip changed. Open its latest revision before attaching documents.")
+        item = travel.file_capture(filename, content)
+        data = travel.attach(
+            {key: value for key, value in packet.items() if key not in {"revision", "saved"}}, item
+        )
+        with self.tx(write=True) as db:
+            workflow_files.store(db, item["digest"], content)
+            workflow_entries.save(db, "travel", identity, revision, data)
+            return {"id": identity, "revision": workflow_entries.version(db, "travel", identity)["revision"]}
+
+    def travel_export(self, identity, revision, attachment=""):
+        with self.tx() as db:
+            packet = workflow_entries.version(db, "travel", identity, revision)
+            records = workflow_sources(self.vault, db)
+            view = travel.display(packet, records, lambda key: workflow_files.available(db, key))
+            if attachment:
+                source = next((
+                    row for row in view["sources"] if row["id"] == attachment and row["availability"] != "unavailable"
+                ), None)
+                if source is None:
+                    raise ValueError("This confirmation is unavailable in the selected trip revision.")
+                if source["kind"] == "file":
+                    return workflow_files.read(db, source["digest"]), workflow_files.safe_filename(source["title"]), "application/octet-stream"
+                title = workflow_files.safe_filename(source["title"]) + ".txt"
+                return source["body"].encode(), title, "text/plain"
+            return travel.archive(view, lambda key: workflow_files.read(db, key)), "travel-pack.zip", "application/zip"
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

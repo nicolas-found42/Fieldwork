@@ -2129,6 +2129,7 @@ class Vault:
                 row
                 for row in rows
                 if (row["folder"] != "sessions" or row.get("note_kind") == "decision")
+                and row.get("classification") != "travel_confirmation"
                 and (
                     row["folder"] != "outputs"
                     or (purpose == "draft" and row.get("approval") == "approved")
