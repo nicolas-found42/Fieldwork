@@ -18,6 +18,8 @@ NOTE_FIELDS = (
     "email",
     "version",
     "identity_review",
+    "authority",
+    "note_kind",
 )
 JOB_FIELDS = (
     "id",

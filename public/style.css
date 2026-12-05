@@ -894,6 +894,8 @@ summary {
 .settings-panel h2 {
   margin-bottom: 10px;
 }
+.decision-fields dd { margin: 3px 0 8px; }
+#decision-message:empty, #decision-error:empty { margin: 0; padding: 0; border: 0; }
 .settings-form {
   display: grid;
   max-width: 480px;

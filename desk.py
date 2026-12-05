@@ -10,9 +10,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from textwrap import shorten
 from time import monotonic
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import decisions
 import followup_edit
+import workflow_entries
 from context_excerpt import block_fingerprints, changed_passage, excerpt
 from evaluation import approved_edit_pairs, readout
 from followup_writer import verified_sources
@@ -184,7 +186,7 @@ class Desk:
         self.last_sync = monotonic()
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + workflow_entries.SCHEMA)
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -558,7 +560,11 @@ class Desk:
                 records = self.vault.evidence(db) if records is None else records
                 review_sources = self.review_sources(records)
             current, grouped, position, digests, inactive = review_sources
-            relevant = grouped.get(row["account"], set()) | grouped.get("all", set())
+            relevant = (
+                set()
+                if data.get("workflow_entry")
+                else grouped.get(row["account"], set()) | grouped.get("all", set())
+            )
             snapshot = data.get("source_snapshot", {})
             previous = {r["id"]: r for r in data.get("pack", [])}
             if not previous and not snapshot:
@@ -634,6 +640,8 @@ class Desk:
         return changes
 
     def title(self, row, data):
+        if data.get("workflow_entry"):
+            return data["workflow_title"]
         account, kind = row["account"], row["kind"]
         if data.get("title"):
             return data["title"]
@@ -937,6 +945,85 @@ class Desk:
             if not job.get("body"):
                 raise ValueError("This job has no draft to export.")
             return export_artifact(job, format)
+
+    def decision_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "decision", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            versions = workflow_entries.versions(db, "decision", identity)
+            if not versions:
+                raise ValueError("This decision could not be found.")
+            sources = decisions.sources(self.vault, db)
+            return {
+                "id": identity,
+                "versions": [
+                    decisions.available_version(version, sources) for version in versions
+                ],
+            }
+
+    def decision_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved decision before continuing.")
+        with self.lock, self.tx(write=True) as db:
+            history = workflow_entries.versions(db, "decision", identity) if identity else []
+            previous = history[0] if history else None
+            if identity and (not previous or previous["revision"] != revision):
+                raise ValueError("This record changed. Open the latest version before saving.")
+            sources = decisions.sources(self.vault, db)
+            if args["action"] == "save_decision":
+                data = decisions.normalize(args["data"], sources, previous)
+                return {"id": workflow_entries.save(db, "decision", identity, revision, data)}
+            if args["action"] != "draft_decision" or not previous:
+                raise ValueError("Save the decision before preparing a brief.")
+            pack = []
+            for role in ("approval", "condition", "discussion", "support", "task"):
+                evidence = previous["evidence"].get(role)
+                if not evidence:
+                    continue
+                note = sources.get(evidence["id"])
+                if not note or digest(note["body"]) != evidence["digest"]:
+                    raise ValueError("Review updated or unavailable sources before preparing a brief.")
+                if evidence["content_available"] and note not in pack:
+                    pack.append(note)
+            if not pack:
+                raise ValueError("Cite at least one source before preparing a brief.")
+            status = decisions.STATUS[previous["status"]].lower()
+            job = self.queue_workflow_brief(
+                db,
+                identity,
+                revision,
+                f"Decision brief · {previous['title']} ({status}, revision {revision})",
+                pack,
+            )
+            return {"id": identity, "job": job}
+
+    def queue_workflow_brief(self, db, identity, revision, title, pack):
+        job = uuid5(NAMESPACE_URL, f"fieldwork:brief:{identity}:{revision}").hex
+        if db.execute("select 1 from jobs where id=?", (job,)).fetchone():
+            return job
+        data = {
+            "workflow_entry": identity,
+            "workflow_title": title,
+            "prompt": title,
+            "task_prompt": title,
+            "profile": {"org": "Local workspace", "person": "", "email": "", "deal": "", "topic": ""},
+            "priority": "normal",
+            "legacy": False,
+            "pack": pack,
+            "reviewer_verification": True,
+            "trace": [{"stage": "Workflow brief prepared", "time": now()}],
+            **self.offline_flags(db),
+        }
+        data["body"] = self.harness.extractive(
+            None, "brief", data, self.harness.budget("brief", data)
+        )
+        db.execute(
+            "insert into jobs values (?,?,?,?,?,?,?)",
+            (job, None, None, "brief", "verifying", now(), json.dumps(data)),
+        )
+        return job
 
     def action(self, action, args, *, compact=False):
         with self.lock:
@@ -2037,7 +2124,7 @@ class Desk:
             stage, data = self.edit_email_headers(db, row, data, args)
         elif action == "regenerate":
             data = self.regenerate(db, row["kind"], data, args)
-            stage = "queued"
+            stage = "drafting" if data.get("workflow_entry") else "queued"
         self.save_review(db, row, data, stage, action)
 
     def save_review(self, db, row, data, stage, action):
@@ -2347,6 +2434,12 @@ class Desk:
         ):
             if name in data:
                 fresh[name] = data[name]
+        if data.get("workflow_entry"):
+            fresh.update(
+                workflow_entry=data["workflow_entry"],
+                workflow_title=data["workflow_title"],
+                pack=data["pack"],
+            )
         if not legacy:
             fresh["budget"] = asdict(self.harness.budget(kind))
         fresh["trace"].append(

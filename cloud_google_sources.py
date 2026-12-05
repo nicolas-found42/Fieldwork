@@ -657,6 +657,9 @@ def office_text(raw, kind):
         ) from None
 
 
+DRIVE_CONTENT_UNAVAILABLE = "[The provider did not make this document's contents available for download.]"
+
+
 def drive_record(request, file):
     identity = file["id"]
     endpoint = f"{DRIVE}/files/{escaped(identity)}"
@@ -691,7 +694,7 @@ def drive_record(request, file):
             return tombstone(identity)
         if error.status != 403 and "download" not in str(error).lower():
             raise
-        body = "[The provider did not make this document's contents available for download.]"
+        body = DRIVE_CONTENT_UNAVAILABLE
     if file.get("description"):
         body = f"{file['description']}\n\n{body}"
     return record(

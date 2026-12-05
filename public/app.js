@@ -2,6 +2,7 @@
 
 import { VoiceSession } from "./voice-session.js";
 import { drawSurvey } from "./survey.js";
+import { createDecisions } from "./decisions.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -10,7 +11,7 @@ const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
 const salesRoute = "sales";
-const views = { home, [salesRoute]: sales, vault, connections, queue, activity, settings };
+const views = { home, [salesRoute]: sales, decisions: () => decisionView.render(), vault, connections, queue, activity, settings };
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
@@ -104,6 +105,10 @@ const warnings = (job) => job.warnings || [];
 const changeCount = (job) => job.change_count ?? changes(job).length;
 const warningCount = (job) => job.warning_count ?? warnings(job).length;
 const records = () => state.records || [];
+const decisionView = createDecisions({
+  esc, top, stamp, button: btn, externalURL, records, navigate, repaint: render,
+  active: () => view === "decisions", refresh: () => schedule(0),
+});
 const entities = () => state.entities || [];
 const listedJob = (id) => state.jobs.find((job) => job.id === id);
 const currentJob = () => loadedJob?.id === openJob ? loadedJob : listedJob(openJob);
@@ -1776,7 +1781,7 @@ function post(action, args = {}, onError = reportError) {
   return operation;
 }
 
-function schedule() {
+function schedule(delay) {
   clearTimeout(pollTimer);
   const waitingForDelivery = state.outbox?.some((row) => ["pending", "delivering"].includes(row.status));
   const wait = state.jobs.some(isRunning) ? 600 : state.syncing || waitingForDelivery || view === "connections" ? 2500 : 8000;
@@ -1806,7 +1811,7 @@ function schedule() {
       }
       schedule();
     }
-  }, wait);
+  }, delay ?? wait);
 }
 
 function updateMicIndicator() {
@@ -1994,6 +1999,7 @@ function updateRequestControls() {
 }
 
 document.addEventListener("input", (event) => {
+  if (view === "decisions") decisionView.filter(event.target);
   if (event.target.id === "composer") {
     promptText = event.target.value;
     updateRequestControls();
@@ -2013,6 +2019,7 @@ document.addEventListener("toggle", (event) => {
 }, true);
 
 document.addEventListener("submit", (event) => {
+  if (view === "decisions" && decisionView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
     event.preventDefault();
@@ -2165,6 +2172,11 @@ const draftActions = {
 };
 
 document.addEventListener("click", (event) => {
+  const decisionAction = event.target.closest('[data-decision-action="draft"]');
+  if (decisionAction && view === "decisions") {
+    void decisionView.draft(decisionAction);
+    return;
+  }
   const button = event.target.closest("button[data-action]");
   if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   const { action, id, returnJob, preset, example, ids, kind, primary, duplicate, destination } = button.dataset;
@@ -2313,7 +2325,7 @@ $("#modal").addEventListener("close", () => {
   modalTrigger = null;
 });
 function routeFromHash(hash = location.hash) {
-  const name = hash.slice(1);
+  const [name] = hash.slice(1).split("/", 1);
   const route = Object.hasOwn(routeAliases, name) ? routeAliases[name] : name;
   return Object.hasOwn(views, route) ? route : "home";
 }
@@ -2323,6 +2335,7 @@ function routeChanged() {
   const previous = view;
   inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
+  if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
   render();
   if (view === "vault" && searchText.trim() && !searchResults) $("#vault-search").requestSubmit();
   if (previous !== view) focusMain();
@@ -2349,7 +2362,7 @@ document.addEventListener("click", (event) => {
     $("#main").focus();
     return;
   }
-  if (!Object.hasOwn(views, link.hash.slice(1))) return;
+  if (!Object.hasOwn(views, link.hash.slice(1).split("/", 1)[0])) return;
   event.preventDefault();
   navigate(link.hash);
 });
@@ -2364,6 +2377,7 @@ export async function initialize() {
   state = await exchange();
   sessionResponse = state.response;
   promptText = "";
+  if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
   render();
   schedule();
 }
