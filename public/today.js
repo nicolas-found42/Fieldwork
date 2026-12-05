@@ -38,6 +38,7 @@ export function createToday({ esc, top, stamp, button, update, active }) {
     return `<details class="box-row" data-focus-key="${esc(item.id)}">
       <summary>${esc(item.title)}${date ? ` <span class="meta">· ${esc(date)}</span>` : ""}</summary>
       <p class="sub">${esc(item.reason)}</p>
+      ${item.kind === "meeting" ? `<a class="home-link" href="#meetings/${encodeURIComponent(item.id)}">Open meeting workspace</a>` : ""}
       ${item.match?.length ? `<p class="meta">${esc(item.match.join(" · "))}</p>` : ""}
       ${conflicts.length ? `<p class="callout">${esc(conflicts.join(" "))}</p>` : ""}
       <ul class="listbox">${item.sources.map(citation).join("")}</ul>

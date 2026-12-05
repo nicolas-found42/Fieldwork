@@ -20,6 +20,7 @@ NOTE_FIELDS = (
     "identity_review",
     "authority",
     "note_kind",
+    "modified_at",
 )
 JOB_FIELDS = (
     "id",

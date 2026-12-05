@@ -5,6 +5,7 @@ import { drawSurvey } from "./survey.js";
 import { createDecisions } from "./decisions.js";
 import { createToday } from "./today.js";
 import { createDataLab } from "./data-lab.js";
+import { createMeetings } from "./meetings.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -14,7 +15,8 @@ const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
 const salesRoute = "sales";
 const views = { home, [salesRoute]: sales, today: () => todayView.render(), decisions: () => decisionView.render(),
-  "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
+  meetings: () => meetingsView.render(), "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
+const wideNavigation = matchMedia("(min-width: 1030px)");
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
@@ -117,6 +119,10 @@ const todayView = createToday({
 });
 const dataLabView = createDataLab({
   esc, top, stamp, navigate, repaint: render, active: () => view === "data-lab",
+});
+const meetingsView = createMeetings({
+  esc, top, stamp, button: btn, records, repaint: render,
+  active: () => view === "meetings", refresh: () => schedule(0),
 });
 const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
   (state.sources || []).map(({ name, status, count }) => [name, status, count]),
@@ -2014,6 +2020,7 @@ function updateRequestControls() {
 
 document.addEventListener("input", (event) => {
   if (view === "decisions") decisionView.filter(event.target);
+  if (view === "meetings") meetingsView.filter(event.target);
   if (event.target.id === "composer") {
     promptText = event.target.value;
     updateRequestControls();
@@ -2034,6 +2041,7 @@ document.addEventListener("toggle", (event) => {
 
 document.addEventListener("submit", (event) => {
   if (view === "decisions" && decisionView.submit(event)) return;
+  if (view === "meetings" && meetingsView.submit(event)) return;
   if (view === "data-lab" && dataLabView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
@@ -2188,6 +2196,8 @@ const draftActions = {
 };
 
 document.addEventListener("click", (event) => {
+  const meetingAction = event.target.closest("[data-meeting-action], [data-meeting-choice]");
+  if (meetingAction && view === "meetings") return meetingsView.click(meetingAction);
   const analysisAction = event.target.closest("[data-lab-action]")?.dataset.labAction;
   if (analysisAction && view === "data-lab") return dataLabView.click(analysisAction);
   const decisionAction = event.target.closest('[data-decision-action="draft"]');
@@ -2365,6 +2375,7 @@ function openWorkflowRoute() {
   const detail = location.hash.split("/")[1];
   if (route === "decisions") void decisionView.enter(detail);
   if (route === "today") void todayView.load(todayRevision());
+  if (route === "meetings") void meetingsView.enter(detail);
   if (route === "data-lab") void dataLabView.enter(detail);
 }
 
@@ -2381,6 +2392,8 @@ function focusMain() {
 
 // Commit in-app navigation before a rapid second activation can open a dialog on the old view.
 document.addEventListener("click", (event) => {
+  const menu = $("#workflow-nav");
+  if (!wideNavigation.matches && menu.open && !menu.contains(event.target)) menu.open = false;
   const link = event.target.closest('a[href^="#"]');
   if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
       || event.altKey || event.shiftKey || link.target || link.hasAttribute("download")) return;
@@ -2391,9 +2404,18 @@ document.addEventListener("click", (event) => {
   }
   if (!Object.hasOwn(views, link.hash.slice(1).split("/", 1)[0])) return;
   event.preventDefault();
+  if (!wideNavigation.matches && menu.contains(link)) menu.open = false;
   navigate(link.hash);
 });
 window.addEventListener("hashchange", routeChanged);
+wideNavigation.addEventListener("change", (event) => { $("#workflow-nav").open = event.matches; });
+document.addEventListener("keydown", (event) => {
+  const menu = $("#workflow-nav");
+  if (event.key !== "Escape" || wideNavigation.matches || !menu.open || !menu.contains(event.target)) return;
+  event.preventDefault();
+  menu.open = false;
+  menu.querySelector("summary").focus();
+});
 
 function focusReviewSection(target) {
   target.focus({ preventScroll: true });
@@ -2402,6 +2424,7 @@ function focusReviewSection(target) {
 
 export async function initialize() {
   state = await exchange();
+  $("#workflow-nav").open = wideNavigation.matches;
   sessionResponse = state.response;
   promptText = "";
   openWorkflowRoute();

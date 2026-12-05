@@ -134,16 +134,20 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(desk.vault.embeddings, "model", None),
                 ),
             )
-        if path == "/api/decisions":
+        if path in {"/api/decisions", "/api/meetings"}:
             try:
                 params = parse_qs(url.query, max_num_fields=2)
                 [identity] = params.get("id", [""])
                 [query] = params.get("query", [""])
-                if len(identity) > 32 or len(query) > 160:
-                    raise ValueError("This decision search is too long.")
-                result = self.server.desk.decision_records(identity, query.strip())
+                if len(identity) > 128 or len(query) > 160:
+                    raise ValueError("This search is too long.")
+                load = (
+                    self.server.desk.decision_records if path == "/api/decisions"
+                    else self.server.desk.meeting_records
+                )
+                result = load(identity, query.strip())
             except ValueError as exc:
-                return self.respond(400, {"error": str(exc) or "Choose a decision."})
+                return self.respond(400, {"error": str(exc) or "Choose a workspace record."})
             return self.respond(200, result)
         if path == "/api/today":
             from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -206,6 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             "/decisions.js": ("decisions.js", "text/javascript"),
             "/today.js": ("today.js", "text/javascript"),
             "/data-lab.js": ("data-lab.js", "text/javascript"),
+            "/meetings.js": ("meetings.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -292,6 +297,12 @@ class Handler(BaseHTTPRequestHandler):
             compact = self.compact_view(parsed)
             if args["action"] in ("save_decision", "draft_decision"):
                 result = self.server.desk.decision_action(args)
+                return self.respond(200, result)
+            if args["action"] in {
+                "save_meeting", "draft_meeting_prep", "draft_meeting_recap",
+                "draft_meeting_email", "draft_meeting_tasks",
+            }:
+                result = self.server.desk.meeting_action(args)
                 return self.respond(200, result)
             if args["action"] == "connect_source" and self.server.desk.connections:
                 source = args["source"]

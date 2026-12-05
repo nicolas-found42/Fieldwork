@@ -87,7 +87,13 @@ const screenshot = async (page, title, fullPage = false) => {
 };
 const resize = (page, width, height = 900) => page.setViewportSize({ width, height });
 const nav = page => page.getByRole("navigation", { name: "Main navigation" });
-const go = (page, name) => nav(page).getByRole("link", { name, exact: true }).click();
+async function go(page, name) {
+  const target = nav(page).getByRole("link", { name, exact: true });
+  if (!await target.isVisible() && ["Today", "Meetings", "Decisions", "Data Lab"].includes(name)) {
+    await nav(page).locator("#workflow-nav > summary").click();
+  }
+  await target.click();
+}
 async function widthCheck(page, label) {
   const size = await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth]);
   console.log(label, "viewport/document", ...size);

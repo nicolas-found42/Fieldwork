@@ -17,6 +17,7 @@ import decisions
 from attention import SOURCES as ATTENTION_SOURCES
 from attention import build as attention_items
 import followup_edit
+import meetings
 import workflow_entries
 from context_excerpt import block_fingerprints, changed_passage, excerpt
 from evaluation import approved_edit_pairs, readout
@@ -47,6 +48,7 @@ from scenarios import CASES, KINDS, REQUESTS, heading, writer
 from vault import Vault, digest, frontmatter, now
 from vault_index import apply_dense_updates, prepare_search, rank_search
 from vault_sources import SHARING_FIELDS
+from workflow_evidence import source_records as workflow_sources
 
 SCHEMA = """
 create table if not exists settings(key text primary key,value text not null);
@@ -189,7 +191,7 @@ class Desk:
         self.last_sync = monotonic()
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
-            db.executescript(SCHEMA + workflow_entries.SCHEMA)
+            db.executescript(SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA)
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -683,17 +685,22 @@ class Desk:
         )
 
     def delivery_metadata(self, db, row, data, profiles=None):
-        return output_metadata(
+        output = output_metadata(
             row["kind"],
             self.delivery_profile(db, row, data, profiles),
             self.title(row, data),
             data.get("body", ""),
             data.get("pack", []),
-            send_email=bool(get(db, "send_on_approve")),
+            send_email=bool(get(db, "send_on_approve")) and not data.get("gmail_draft_only"),
             headers=data.get("email_headers"),
             delivery_provider=data.get("delivery_provider"),
             verified_source_ids=self.followup_sources(row, data),
         )
+        if data.get("workflow_type") == "meeting" and row["kind"] == "task":
+            output["delivery_options"] = [
+                option for option in output["delivery_options"] if option["provider"] != "hubspot"
+            ]
+        return output
 
     def visible_job(
         self,
@@ -957,7 +964,7 @@ class Desk:
             versions = workflow_entries.versions(db, "decision", identity)
             if not versions:
                 raise ValueError("This decision could not be found.")
-            sources = decisions.sources(self.vault, db)
+            sources = workflow_sources(self.vault, db)
             return {
                 "id": identity,
                 "versions": [
@@ -1014,6 +1021,79 @@ class Desk:
             "id": identity, "revision": saved["revision"], "saved": saved["saved"], **analysis,
         }
 
+    def meeting_records(self, identity="", query=""):
+        with self.tx() as db:
+            evidence = workflow_sources(self.vault, db)
+            calendars = {
+                key: note for key, note in evidence.items() if note["source"] == meetings.CALENDAR
+            }
+            coverage = [
+                {key: row[key] for key in ("name", "status", "count", "last_sync")}
+                for row in self.vault.sources(db)
+                if row["name"] in {meetings.CALENDAR, meetings.TRANSCRIPTS}
+            ]
+            if not identity:
+                saved = {
+                    row["event"]: json.loads(row["data"])["event"]
+                    for row in db.execute(
+                        """select m.event,v.data from meeting_workspaces m
+                           join workflow_entries e on e.id=m.entry
+                           join workflow_versions v on v.entry=e.id and v.revision=e.revision"""
+                    )
+                }
+                profiles = {
+                    **saved,
+                    **{key: meetings.calendar_event(note) for key, note in calendars.items()},
+                }
+                ordered = sorted(
+                    (
+                        {**profile, "availability": "cached" if key in calendars else "unavailable"}
+                        for key, profile in profiles.items()
+                        if query.casefold() in profile["title"].casefold()
+                    ),
+                    key=lambda row: (row["starts"], row["id"]),
+                    reverse=True,
+                )
+                return {"meetings": ordered[:100], "more": len(ordered) > 100, "coverage": coverage}
+            saved_id = meetings.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "meeting", saved_id) if saved_id else None
+            calendar = calendars.get(identity)
+            if not calendar and not saved:
+                raise ValueError("This calendar event is no longer available.")
+            return meetings.detail(calendar, saved, evidence, coverage)
+
+    def meeting_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        if not isinstance(identity, str) or not identity or len(identity) > 128:
+            raise ValueError("Open a calendar event before continuing.")
+        with self.tx(write=True) as db:
+            saved_id = meetings.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "meeting", saved_id) if saved_id else None
+            if saved and (type(revision) is not int or revision != saved["revision"]):
+                raise ValueError("This meeting workspace changed. Reopen the current version.")
+            evidence = workflow_sources(self.vault, db)
+            calendar = evidence.get(identity)
+            if calendar and calendar["source"] != meetings.CALENDAR:
+                raise ValueError("Open a Google Calendar event.")
+            if args["action"] == "save_meeting":
+                if not calendar:
+                    raise ValueError("The calendar event is unavailable. Inspect the saved meeting instead.")
+                data = meetings.normalize(calendar, args["data"], evidence, saved)
+                entry = workflow_entries.save(db, "meeting", saved_id, revision, data)
+                if not saved_id:
+                    db.execute("insert into meeting_workspaces values (?,?)", (identity, entry))
+                return {"id": identity}
+            if not saved:
+                raise ValueError("Save the meeting workspace before preparing drafts.")
+            proposal = meetings.prepare(saved, calendar, evidence, args)
+            job = self.queue_workflow_output(
+                db, saved_id, revision, proposal["title"], proposal["pack"],
+                kind=proposal["kind"], label=proposal["label"], profile=proposal.get("profile"),
+                workflow_type="meeting",
+            )
+            return {"id": identity, "job": job}
+
     def decision_action(self, args):
         identity, revision = args.get("id", ""), args.get("revision")
         if not isinstance(identity, str) or (identity and type(revision) is not int):
@@ -1023,7 +1103,7 @@ class Desk:
             previous = history[0] if history else None
             if identity and (not previous or previous["revision"] != revision):
                 raise ValueError("This record changed. Open the latest version before saving.")
-            sources = decisions.sources(self.vault, db)
+            sources = workflow_sources(self.vault, db)
             if args["action"] == "save_decision":
                 data = decisions.normalize(args["data"], sources, previous)
                 return {"id": workflow_entries.save(db, "decision", identity, revision, data)}
@@ -1042,7 +1122,7 @@ class Desk:
             if not pack:
                 raise ValueError("Cite at least one source before preparing a brief.")
             status = decisions.STATUS[previous["status"]].lower()
-            job = self.queue_workflow_brief(
+            job = self.queue_workflow_output(
                 db,
                 identity,
                 revision,
@@ -1051,29 +1131,38 @@ class Desk:
             )
             return {"id": identity, "job": job}
 
-    def queue_workflow_brief(self, db, identity, revision, title, pack):
-        job = uuid5(NAMESPACE_URL, f"fieldwork:brief:{identity}:{revision}").hex
+    def queue_workflow_output(
+        self, db, identity, revision, title, pack, *, kind="brief", label="brief",
+        profile=None, workflow_type="decision",
+    ):
+        reference = f"fieldwork:{label}:{identity}:{revision}"
+        if profile and profile.get("email"):
+            reference += ":" + profile["email"]
+        job = uuid5(NAMESPACE_URL, reference).hex
         if db.execute("select 1 from jobs where id=?", (job,)).fetchone():
             return job
         data = {
             "workflow_entry": identity,
             "workflow_title": title,
+            "workflow_type": workflow_type,
+            "gmail_draft_only": workflow_type == "meeting" and kind == "email",
             "prompt": title,
             "task_prompt": title,
-            "profile": {"org": "Local workspace", "person": "", "email": "", "deal": "", "topic": ""},
+            "profile": profile or {"org": "Local workspace", "person": "", "email": "", "deal": "", "topic": ""},
             "priority": "normal",
             "legacy": False,
             "pack": pack,
-            "reviewer_verification": True,
-            "trace": [{"stage": "Workflow brief prepared", "time": now()}],
+            "trace": [{"stage": "Workflow draft requested", "time": now()}],
             **self.offline_flags(db),
         }
-        data["body"] = self.harness.extractive(
-            None, "brief", data, self.harness.budget("brief", data)
-        )
+        stage = "drafting"
+        if kind == "brief":
+            data["body"] = self.harness.extractive(None, kind, data, self.harness.budget(kind, data))
+            data["reviewer_verification"] = True
+            stage = "verifying"
         db.execute(
             "insert into jobs values (?,?,?,?,?,?,?)",
-            (job, None, None, "brief", "verifying", now(), json.dumps(data)),
+            (job, None, None, kind, stage, now(), json.dumps(data)),
         )
         return job
 
@@ -1404,7 +1493,10 @@ class Desk:
             raise ValueError("Select up to 100 drafts for one destination.")
         rows = [self.job(db, i) for i in ids]
         send = bool(get(db, "send_on_approve"))
-        destinations = {destination(row["kind"], send_email=send) for row in rows}
+        destinations = {
+            destination(row["kind"], send_email=send and not json.loads(row["data"]).get("gmail_draft_only"))
+            for row in rows
+        }
         if len(destinations) != 1:
             raise ValueError("Bulk approval is limited to one destination.")
         for row in rows:
@@ -1782,7 +1874,7 @@ class Desk:
         )
         try:
             if manual_verification:
-                if row["kind"] == "email":
+                if row["kind"] == "email" and data.get("workflow_type") != "meeting":
                     self.verify_followup_edit(row, data)
                 else:
                     self.harness.verify_narrative_edit(
@@ -2285,8 +2377,13 @@ class Desk:
                         raise ValueError(
                             "A cited file has changed and could not be read. Refresh it before approval."
                         )
-            if args.get("delivery_provider"):
-                data["delivery_provider"] = args["delivery_provider"]
+            selected_provider = args.get("delivery_provider")
+            if data.get("workflow_type") == "meeting" and row["kind"] == "task":
+                if selected_provider not in (None, "", "asana"):
+                    raise ValueError("Choose Asana or Taming the Dragon for meeting tasks.")
+                data.pop("delivery_provider", None)
+            if selected_provider:
+                data["delivery_provider"] = selected_provider
         if data.get("warnings") and args.get("acknowledged") is not True:
             raise ValueError(
                 "Review and acknowledge the unresolved critic findings first."
@@ -2307,7 +2404,7 @@ class Desk:
             self.verify(account, kind, data)
         else:
             self.harness.verify(account, kind, data, trace=False)
-        send = bool(get(db, "send_on_approve"))
+        send = bool(get(db, "send_on_approve")) and not data.get("gmail_draft_only")
         output = self.delivery_metadata(db, row, data)
         job = {**data, "id": row["id"], "kind": kind, "title": name, "output": output}
         stamp = now()
@@ -2317,6 +2414,8 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
+            if data.get("workflow_type") == "meeting" and target != output["destination"]:
+                continue
             if self.deliveries:
                 payload.update(
                     mode="live",
@@ -2491,6 +2590,8 @@ class Desk:
                 workflow_entry=data["workflow_entry"],
                 workflow_title=data["workflow_title"],
                 pack=data["pack"],
+                workflow_type=data.get("workflow_type", "decision"),
+                gmail_draft_only=data.get("gmail_draft_only", False),
             )
         if not legacy:
             fresh["budget"] = asdict(self.harness.budget(kind))

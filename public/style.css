@@ -177,7 +177,7 @@ button.quiet:where(:not(:disabled, [aria-disabled="true"])) { background: transp
   flex-wrap: wrap;
   gap: 3px 6px;
 }
-.shell nav a {
+.shell nav a, .workflow-nav > summary {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -190,14 +190,31 @@ button.quiet:where(:not(:disabled, [aria-disabled="true"])) { background: transp
   white-space: nowrap;
   transition: color 150ms var(--ease), background-color 150ms var(--ease);
 }
-.shell nav a:hover { background: #3c3043; color: #fffaf3; }
-.shell nav a[aria-current="page"] {
+.shell nav a:hover, .workflow-nav > summary:hover { background: #3c3043; color: #fffaf3; }
+.shell nav a[aria-current="page"], .workflow-nav:has(a[aria-current="page"]) > summary {
   color: #ffe0d0;
   background: #453240;
   border-color: #67515f;
   font-weight: 650;
 }
 .shell nav a[aria-current="page"] .glyph { color: var(--peach); }
+.workflow-nav { position: relative; padding: 0; }
+.workflow-nav > summary { cursor: pointer; list-style: none; }
+.workflow-nav > summary::-webkit-details-marker { display: none; }
+.workflow-links {
+  position: absolute;
+  z-index: 4;
+  inset-inline-start: 0;
+  min-width: 140px;
+  max-height: 60vh;
+  overflow-y: auto;
+  display: grid;
+  background: var(--shell);
+  padding: 5px;
+  border: 1px solid #67515f;
+  border-radius: 7px;
+}
+.shell nav .workflow-links a { flex-direction: row; justify-content: flex-start; padding-inline: 10px; }
 .compact-label { display: none; }
 .shell-status {
   display: flex;
@@ -898,6 +915,10 @@ summary {
 #decision-message:empty, #decision-error:empty { margin: 0; padding: 0; border: 0; }
 .today-content { display: grid; gap: 16px; margin-block-start: 16px; }
 #lab-status:empty, #lab-error:empty { margin: 0; padding: 0; border: 0; }
+#meeting-status:empty, #meeting-error:empty { margin: 0; padding: 0; border: 0; }
+.meeting-panel { margin-block: 12px; min-width: 0; }
+.meeting-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.meeting-panel select { max-width: 100%; }
 .lab-result { margin-block-start: 16px; min-width: 0; }
 .lab-result .settings-form, .lab-result fieldset { grid-template-columns: minmax(0, 1fr); }
 .lab-result :is(input, select, button) { max-width: 100%; }
@@ -1303,6 +1324,7 @@ details > summary::marker { color: #76556f; }
   .brand { padding: 0 5px; }
   .shell nav { grid-area: auto; display: grid; align-content: start; }
   .shell nav a { gap: 10px; padding-inline: 10px; }
+  .workflow-links { position: static; margin-inline-start: 10px; max-height: none; padding: 0; border: 0; }
   .shell-status {
     justify-content: flex-start;
     align-self: end;
@@ -1320,10 +1342,10 @@ details > summary::marker { color: #76556f; }
   main { margin-block-start: 24px; }
   .shell nav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 3px;
   }
-  .shell nav a {
+  .shell nav a, .workflow-nav > summary {
     justify-content: center;
     padding-inline: 3px;
     white-space: normal;
@@ -1356,7 +1378,7 @@ details > summary::marker { color: #76556f; }
   .brand .mark { width: 28px; }
   .brand .mark::before { width: 20px; }
   .shell-status { font-size: 12px; text-align: right; }
-  .shell nav a { flex-direction: column; gap: 3px; min-height: 43px; padding-block: 3px; font-size: 11px; }
+  .shell nav a, .workflow-nav > summary { flex-direction: column; gap: 3px; min-height: 43px; padding-block: 3px; font-size: 11px; }
   .shell nav a .glyph { font-size: 15px; }
   .home-hero { grid-template-columns: minmax(0, 1fr); border-radius: 13px; }
   .hero-copy { padding: 23px 20px 24px; }

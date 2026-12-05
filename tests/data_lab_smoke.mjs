@@ -76,6 +76,7 @@ try {
   assert.equal(page.url(), saved);
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await nav.getByRole("link", { name: "Vault", exact: true }).click();
+  await nav.locator("#workflow-nav > summary").click();
   await nav.getByRole("link", { name: "Data Lab", exact: true }).click();
   await result.getByText("25.00", { exact: true }).waitFor();
   await upload(1, "shipments.csv", shipments);
