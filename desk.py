@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import data_lab
 import decisions
+import experiments
 from attention import SOURCES as ATTENTION_SOURCES
 from attention import build as attention_items
 import followup_edit
@@ -1021,6 +1022,28 @@ class Desk:
         return {
             "id": identity, "revision": saved["revision"], "saved": saved["saved"], **analysis,
         }
+
+    def experiment_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "experiment", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            saved = workflow_entries.version(db, "experiment", identity, revision)
+            versions = workflow_entries.revision_index(db, "experiment", identity)
+            sources = workflow_sources(self.vault, db)
+            return {"id": identity, "versions": versions, **experiments.display(saved, sources)}
+
+    def experiment_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest experiment version before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "experiment", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("This experiment changed. Open the latest version.")
+            sources = workflow_sources(self.vault, db)
+            data = experiments.apply(args["action"], args.get("data", {}), previous, sources)
+            return {"id": workflow_entries.save(db, "experiment", identity, revision, data)}
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

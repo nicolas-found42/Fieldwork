@@ -56,6 +56,16 @@ def version(db, kind, identity, revision=None):
     return {"revision": row["revision"], "saved": row["saved"], **json.loads(row["data"])}
 
 
+def revision_index(db, kind, identity):
+    rows = db.execute(
+        """select v.revision,v.saved from workflow_versions v
+           join workflow_entries e on e.id=v.entry
+           where e.kind=? and e.id=? order by v.revision desc limit 100""",
+        (kind, identity),
+    )
+    return [dict(row) for row in rows]
+
+
 def save(db, kind, identity, expected_revision, data):
     title = data["title"]
     saved = now()

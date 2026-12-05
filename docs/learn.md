@@ -18,6 +18,8 @@ Open **Knowledge** to find internal guidance in the vault. Inspect the excerpts 
 
 Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to verify the delimiter and column names, then try an operation such as `sum Amount by Vendor`. Expand a result’s source rows to see how it was calculated. Save the analysis before downloading the CSV results and their transformation record.
 
+Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
+
 ## Vault
 
 When you need to confirm what a buyer said, open **Vault**. The vault holds your source records and the notes you save during work. On the laptop it is a folder of linked Markdown notes that you can also open in a Markdown editor such as Obsidian. Imported notes retain their source IDs, which identify the original record.
