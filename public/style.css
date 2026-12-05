@@ -897,6 +897,16 @@ summary {
 .decision-fields dd { margin: 3px 0 8px; }
 #decision-message:empty, #decision-error:empty { margin: 0; padding: 0; border: 0; }
 .today-content { display: grid; gap: 16px; margin-block-start: 16px; }
+#lab-status:empty, #lab-error:empty { margin: 0; padding: 0; border: 0; }
+.lab-result { margin-block-start: 16px; min-width: 0; }
+.lab-result .settings-form, .lab-result fieldset { grid-template-columns: minmax(0, 1fr); }
+.lab-result :is(input, select, button) { max-width: 100%; }
+.lab-table-scroll { max-width: 100%; overflow-x: auto; }
+.lab-table.table { table-layout: auto; }
+.lab-table td { overflow-wrap: anywhere; }
+.lab-chart { display: grid; gap: 8px; margin: 16px 0; }
+.lab-bar { display: grid; grid-template-columns: minmax(4em, 1fr) 2fr auto; align-items: center; gap: 8px; }
+.lab-bar meter { width: 100%; }
 .settings-form {
   display: grid;
   max-width: 480px;
@@ -1331,6 +1341,7 @@ details > summary::marker { color: #76556f; }
   .table td, .table th { padding: 10px 11px; }
   .table { table-layout: fixed; font-size: 13px; }
   .table .desktop-cell, .table thead th:not(:first-child):not(:last-child) { display: none; }
+  .lab-table.table thead th:not(:first-child):not(:last-child) { display: table-cell; }
   .table th:last-child, .table td:last-child { width: clamp(110px, 34%, 156px); }
   .table td:last-child { overflow-wrap: normal; }
   .mobile-cell { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }

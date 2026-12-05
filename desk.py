@@ -12,6 +12,7 @@ from textwrap import shorten
 from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import data_lab
 import decisions
 from attention import SOURCES as ATTENTION_SOURCES
 from attention import build as attention_items
@@ -981,6 +982,36 @@ class Desk:
             "coverage": coverage,
             "items": items[:100],
             "total": len(items),
+        }
+
+    def analysis_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "analysis", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            saved = workflow_entries.version(db, "analysis", identity, revision)
+        return {
+            "id": identity,
+            "revision": saved["revision"],
+            "saved": saved["saved"],
+            **data_lab.analyze(saved),
+        }
+
+    def analysis_action(self, args):
+        action = args["action"]
+        analysis = data_lab.analyze(args["data"], preview=action == "preview")
+        if action in ("preview", "run"):
+            return analysis
+        if action != "save":
+            raise ValueError("Choose an analysis action.")
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved analysis before continuing.")
+        with self.tx(write=True) as db:
+            identity = workflow_entries.save(db, "analysis", identity, revision, analysis["entry"])
+            saved = workflow_entries.version(db, "analysis", identity)
+        return {
+            "id": identity, "revision": saved["revision"], "saved": saved["saved"], **analysis,
         }
 
     def decision_action(self, args):

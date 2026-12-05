@@ -4,6 +4,7 @@ import { VoiceSession } from "./voice-session.js";
 import { drawSurvey } from "./survey.js";
 import { createDecisions } from "./decisions.js";
 import { createToday } from "./today.js";
+import { createDataLab } from "./data-lab.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -12,7 +13,8 @@ const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
 const salesRoute = "sales";
-const views = { home, [salesRoute]: sales, today: () => todayView.render(), decisions: () => decisionView.render(), vault, connections, queue, activity, settings };
+const views = { home, [salesRoute]: sales, today: () => todayView.render(), decisions: () => decisionView.render(),
+  "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
@@ -112,6 +114,9 @@ const decisionView = createDecisions({
 });
 const todayView = createToday({
   esc, top, stamp, button: btn, update: updateRegion, active: () => view === "today",
+});
+const dataLabView = createDataLab({
+  esc, top, stamp, navigate, repaint: render, active: () => view === "data-lab",
 });
 const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
   (state.sources || []).map(({ name, status, count }) => [name, status, count]),
@@ -2029,6 +2034,7 @@ document.addEventListener("toggle", (event) => {
 
 document.addEventListener("submit", (event) => {
   if (view === "decisions" && decisionView.submit(event)) return;
+  if (view === "data-lab" && dataLabView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
     event.preventDefault();
@@ -2092,6 +2098,7 @@ document.addEventListener("submit", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (view === "data-lab") void dataLabView.change(event);
   const target = event.target;
   if (target.id === "email-to") {
     for (const field of target.form.querySelectorAll('input[name="cc"]')) {
@@ -2181,6 +2188,8 @@ const draftActions = {
 };
 
 document.addEventListener("click", (event) => {
+  const analysisAction = event.target.closest("[data-lab-action]")?.dataset.labAction;
+  if (analysisAction && view === "data-lab") return dataLabView.click(analysisAction);
   const decisionAction = event.target.closest('[data-decision-action="draft"]');
   if (decisionAction && view === "decisions") {
     void decisionView.draft(decisionAction);
@@ -2345,11 +2354,18 @@ function routeChanged() {
   const previous = view;
   inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
-  if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
-  if (routeFromHash() === "today") void todayView.load(todayRevision());
+  openWorkflowRoute();
   render();
   if (view === "vault" && searchText.trim() && !searchResults) $("#vault-search").requestSubmit();
   if (previous !== view) focusMain();
+}
+
+function openWorkflowRoute() {
+  const route = routeFromHash();
+  const detail = location.hash.split("/")[1];
+  if (route === "decisions") void decisionView.enter(detail);
+  if (route === "today") void todayView.load(todayRevision());
+  if (route === "data-lab") void dataLabView.enter(detail);
 }
 
 function navigate(hash) {
@@ -2388,8 +2404,7 @@ export async function initialize() {
   state = await exchange();
   sessionResponse = state.response;
   promptText = "";
-  if (routeFromHash() === "decisions") void decisionView.enter(location.hash.split("/")[1]);
-  if (routeFromHash() === "today") void todayView.load(todayRevision());
+  openWorkflowRoute();
   render();
   schedule();
 }

@@ -157,6 +157,27 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, ZoneInfoNotFoundError):
                 return self.respond(400, {"error": "Choose a valid timezone."})
             return self.respond(200, result)
+        if path in ("/api/data-lab", "/api/data-lab-export"):
+            try:
+                params = parse_qs(url.query, max_num_fields=3)
+                [identity] = params.get("id", [""])
+                [query] = params.get("query", [""])
+                if len(identity) > 32 or len(query) > 160:
+                    raise ValueError("This analysis search is too long.")
+                if path == "/api/data-lab-export":
+                    from data_lab import export
+
+                    [revision], [kind] = params["revision"], params["format"]
+                    if not identity or len(revision) > 10:
+                        raise ValueError("Select a saved analysis version before exporting.")
+                    result = self.server.desk.analysis_records(identity, revision=int(revision))
+                    filename, mime, content = export(result, kind)
+                    return self.respond(200, content, mime, filename=filename)
+                result = self.server.desk.analysis_records(identity, query.strip())
+            except (KeyError, ValueError) as exc:
+                message = str(exc) if isinstance(exc, ValueError) else "Choose an analysis and a download format."
+                return self.respond(400, {"error": message or "Choose a saved analysis."})
+            return self.respond(200, result)
         if self.server.desk.mode == "workspace" and path in {
             "/api/job",
             "/api/trace",
@@ -184,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             "/app.js": ("app.js", "text/javascript"),
             "/decisions.js": ("decisions.js", "text/javascript"),
             "/today.js": ("today.js", "text/javascript"),
+            "/data-lab.js": ("data-lab.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -253,17 +275,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc)})
         if (
-            parsed.path != "/api/action"
+            parsed.path not in {"/api/action", "/api/data-lab"}
             or self.headers.get_content_type() != "application/json"
         ):
             return self.respond(400, {"error": "Use a JSON action."})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 100000:
+            limit = 1_600_000 if parsed.path == "/api/data-lab" else 100_000
+            if not 0 < size <= limit:
                 raise ValueError("Invalid request size.")
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
                 raise TypeError("Expected an action.")
+            if parsed.path == "/api/data-lab":
+                return self.respond(200, self.server.desk.analysis_action(args))
             compact = self.compact_view(parsed)
             if args["action"] in ("save_decision", "draft_decision"):
                 result = self.server.desk.decision_action(args)

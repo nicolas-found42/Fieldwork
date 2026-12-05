@@ -44,6 +44,18 @@ def versions(db, kind, identity):
     ]
 
 
+def version(db, kind, identity, revision=None):
+    row = db.execute(
+        """select v.revision,v.saved,v.data from workflow_versions v
+           join workflow_entries e on e.id=v.entry
+           where e.kind=? and e.id=? and v.revision=coalesce(?,e.revision)""",
+        (kind, identity, revision),
+    ).fetchone()
+    if row is None:
+        raise ValueError("This saved version could not be found.")
+    return {"revision": row["revision"], "saved": row["saved"], **json.loads(row["data"])}
+
+
 def save(db, kind, identity, expected_revision, data):
     title = data["title"]
     saved = now()

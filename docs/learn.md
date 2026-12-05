@@ -12,6 +12,8 @@ Open **Decisions** to save a proposal or record an approval without selecting an
 
 Open **Today** to check upcoming meetings, due or blocked tasks, and recent requests from the records available locally. Expand an item to see why it appears, inspect its sources, and compare conflicting dates or owners. **Source coverage** shows which connectors have synced and which are still catching up.
 
+Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to verify the delimiter and column names, then try an operation such as `sum Amount by Vendor`. Expand a result’s source rows to see how it was calculated. Save the analysis before downloading the CSV results and their transformation record.
+
 ## Vault
 
 When you need to confirm what a buyer said, open **Vault**. The vault holds your source records and the notes you save during work. On the laptop it is a folder of linked Markdown notes that you can also open in a Markdown editor such as Obsidian. Imported notes retain their source IDs, which identify the original record.
