@@ -58,7 +58,7 @@ const audit = async (page, title) => {
   ` });
   const clipped = await page.evaluate(() => {
     const dialog = document.querySelector("dialog[open]");
-    const text = [...document.querySelectorAll(".hero-copy h2, .shell nav a, dialog h2")]
+    const text = [...document.querySelectorAll(".hero-copy h1, .shell nav a, dialog h2")]
       .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 2)
       .map(el => el.textContent.trim());
     if (document.documentElement.scrollWidth > innerWidth) text.push("page overflow");
@@ -144,7 +144,7 @@ desk.sync_workspace(False)
     await route.continue();
   }, { times: 1 });
   await page.goto(base);
-  const home = page.getByRole("heading", { name: "Home", exact: true });
+  const home = page.getByRole("heading", { name: "Your local workspace.", exact: true });
   await home.waitFor({ timeout: 60000 });
   if (accessibility) {
     await page.keyboard.press(useWebKit && process.platform === "darwin" ? "Alt+Tab" : "Tab");
@@ -162,13 +162,13 @@ desk.sync_workspace(False)
   await screenshot(page, "02-home-1440");
   if (!baseline) {
     const fonts = await page.evaluate(async () => {
-      const samples = [["Fraunces", "Fieldwork"], ["Geist", "Fieldwork"], ["Fieldwork icons", "\ue0f5"]];
+      const samples = [["Newsreader", "Fieldwork"], ["Figtree", "Fieldwork"], ["Fieldwork icons", "\ue0f5"]];
       return Promise.all(samples.map(async ([family, sample]) => {
         const faces = await document.fonts.load('400 15px "' + family + '"', sample);
         return [family, faces.map(face => face.status)];
       }));
     });
-    assert.deepEqual(fonts, [["Fraunces", ["loaded"]], ["Geist", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
+    assert.deepEqual(fonts, [["Newsreader", ["loaded"]], ["Figtree", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
     console.log("Local cover and workspace fonts loaded from the laptop service");
   }
   const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
@@ -207,9 +207,11 @@ desk.sync_workspace(False)
   await screenshot(page, "08-session-closed");
   await page.locator("#account").selectOption({ label: "Fenwick Supply" });
   const startSession = page.getByRole("button", { name: "Start session", exact: true });
-  await startSession.focus();
+  // Keep focus off buttons so a native Space activation cannot mask the app shortcut behavior.
+  await page.locator("#main").focus();
   await page.keyboard.press("Control+Alt+Space");
-  assert.ok(await startSession.isVisible(), "VoiceOver's activation chord leaves the session closed");
+  assert.ok(await startSession.isVisible(), "Control+Option+Space is not a global session shortcut");
+  await startSession.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "End session", exact: true }).waitFor();
   if (accessibility) assert.equal(await focused(page.locator("#composer")), true);
@@ -236,6 +238,27 @@ desk.sync_workspace(False)
       "Run request fits in the first phone viewport");
   }
   await resize(page, 1440);
+  if (challenge) {
+    const prepare = page.getByRole("button", { name: "Prepare for this account", exact: true });
+    const composer = page.locator("#composer");
+    const previousPrompt = await composer.inputValue();
+    const pending = await prepare.evaluate(button => {
+      button.click();
+      button.click();
+      return [
+        button.getAttribute("aria-disabled"),
+        document.querySelector('[data-action="run"]').getAttribute("aria-disabled"),
+        document.querySelector("#request-feedback").textContent,
+      ];
+    });
+    assert.deepEqual(pending.slice(0, 2), ["true", "true"]);
+    assert.match(pending[2], /Researching this account/);
+    await page.locator("#research-heading").waitFor();
+    await page.waitForFunction(() => document.activeElement.id === "research-heading");
+    assert.equal(await composer.inputValue(), previousPrompt);
+    assert.match(await page.locator("#notebook summary").first().innerText(), /2 entries/);
+    console.log("Account research processed one request, preserved the composer and focused the result");
+  }
   await go(page, "Connections");
   await page.getByRole("button", { name: "Pause sync", exact: true }).click();
   await page.getByRole("button", { name: "Resume sync", exact: true }).waitFor();
@@ -341,8 +364,19 @@ desk.sync_workspace(False)
     await approve.waitFor();
     if (accessibility) assert.equal(await focused(dialog.getByRole("button", { name: "Edit", exact: true })), true);
     assert.equal(await approve.isEnabled(), false);
+    const reject = dialog.getByRole("button", { name: "Reject", exact: true });
+    await reject.click();
+    await dialog.getByRole("heading", { name: "Reject this draft?" }).waitFor();
+    await screenshot(page, "16-reject-mobile-short");
     await page.keyboard.press("Escape");
-    console.log("320×500 challenge: keyboard filter reset, review jump, edit/cancel and offline approval");
+    await reject.waitFor();
+    assert.equal(await focused(reject), true);
+    await reject.click();
+    await dialog.getByRole("button", { name: "Reject draft", exact: true }).click();
+    await dialog.getByText("Rejected", { exact: true }).waitFor();
+    assert.equal(await approve.count(), 0);
+    await page.keyboard.press("Escape");
+    console.log("320×500 challenge: filter reset, review jump, edit/cancel, offline approval and reject confirmation");
   }
   await resize(page, fresh ? 320 : 768, fresh ? 620 : 900);
   await go(page, "Vault");
@@ -381,7 +415,7 @@ desk.sync_workspace(False)
   const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce", bypassCSP: accessibility });
   listen(laptop);
   await laptop.goto(localURL);
-  await laptop.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await laptop.getByRole("heading", { name: "Your local workspace.", exact: true }).waitFor();
   await screenshot(laptop, "22-laptop-home");
   await go(laptop, "Settings");
   await screenshot(laptop, "23-laptop-settings");
@@ -466,9 +500,32 @@ desk.sync_workspace(False)
       await screenshot(retry, "31-laptop-startup-error");
       await retry.getByRole("button", { name: "Try again", exact: true }).focus();
       await retry.keyboard.press("Enter");
-      await retry.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await retry.getByRole("heading", { name: "Your local workspace.", exact: true }).waitFor();
       if (accessibility) assert.equal(await focused(retry.locator("#main")), true);
     }
+  }
+  if (challenge) {
+    const linked = await browser.newPage({ viewport: { width: 320, height: 500 }, reducedMotion: "reduce" });
+    listen(linked);
+    await linked.route("**/api/state?view=desktop", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.compact = false;
+      data.entities.unshift(
+        { id: "first-note", title: "First long note", body: "A field note. ".repeat(250) + "\n\n[[second-note]]" },
+        { id: "second-note", title: "Second long note", body: "A different field note. ".repeat(250) },
+      );
+      await route.fulfill({ response, json: data });
+    }, { times: 1 });
+    await linked.goto(localURL + "#vault");
+    await linked.getByRole("button", { name: "First long note", exact: true }).click();
+    const note = linked.getByRole("dialog");
+    await note.getByRole("button", { name: "Second long note", exact: true }).click();
+    const title = note.getByRole("heading", { name: "Second long note", exact: true });
+    assert.equal(await focused(title), true);
+    assert.equal(await note.evaluate(el => el.scrollTop), 0);
+    console.log("Opening a related vault note reset the dialog scroll and focused its title");
+    await linked.close();
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(accessibilityFailures, [], JSON.stringify(accessibilityFailures, null, 2));

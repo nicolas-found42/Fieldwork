@@ -150,7 +150,7 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   const expression = (command) => `(async (active) => { ${command.script} })(${JSON.stringify(command.arguments.active)})`;
   const invoke = (command) => page.evaluate(expression(command));
   await page.goto(base);
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Your local workspace.", exact: true }).waitFor();
   assert.equal(await account.count(),0);
   const initial = await api();
   assert.equal(initial.session, null);

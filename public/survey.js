@@ -1,21 +1,26 @@
 // Fieldwork's cover is a small, synthetic contour map. The coordinates are art.
 export function drawSurvey(canvas) {
+  const width = 576;
+  const height = 416;
+  const scale = Math.min(globalThis.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
   const context = canvas.getContext("2d");
   if (!context) return;
-  const { width, height } = canvas;
+  context.scale(canvas.width / width, canvas.height / height);
 
   context.lineWidth = 1;
   context.strokeStyle = "#ad94b435";
+  context.beginPath();
   for (let y = 28; y < height; y += 32) {
     for (let x = 22; x < width; x += 32) {
-      context.beginPath();
       context.moveTo(x - 2, y);
       context.lineTo(x + 2, y);
       context.moveTo(x, y - 2);
       context.lineTo(x, y + 2);
-      context.stroke();
     }
   }
+  context.stroke();
 
   for (let level = 0; level < 24; level++) {
     const radius = 17 + level * 11.5;
@@ -54,14 +59,4 @@ export function drawSurvey(canvas) {
   context.beginPath();
   context.arc(350, 173, 12, 0, 2 * Math.PI);
   context.stroke();
-
-  context.beginPath();
-  context.moveTo(29, 44);
-  context.lineTo(29, 22);
-  context.lineTo(24, 30);
-  context.moveTo(29, 22);
-  context.lineTo(34, 30);
-  context.stroke();
-  context.font = "11px monospace";
-  context.fillText("N", 26, 16);
 }

@@ -5,9 +5,10 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#251c2b" />
     <link rel="icon" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="stylesheet" href="./style.css" />
     <title>Fieldwork · Home</title>
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./startup.js"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to main content</a>
@@ -23,18 +24,34 @@
         <a href="#settings"><span class="glyph i-settings" aria-hidden="true"></span>Settings</a>
       </nav>
       <div class="shell-status">
-        <span class="local"><i aria-hidden="true"></i><span id="storage-label">Local workspace</span></span>
+        <span class="local"><i aria-hidden="true"></i><span id="storage-label" role="status">Local workspace</span></span>
         <span id="mic-indicator" aria-live="polite"></span>
+        <button id="mic-stop" type="button" hidden>Stop dictation</button>
         <span class="visually-hidden" id="sync-status" role="status"></span>
       </div>
     </header>
     <main id="main" tabindex="-1">
       <div class="startup">
+        <h1>Opening Fieldwork…</h1>
+        <noscript><p>Enable JavaScript in this browser before you reload.</p></noscript>
+        <a class="action primary" href="">Reload Fieldwork</a>
+      </div>
+    </main>
+    <template id="workspace-loading">
+      <div class="startup">
         <span class="mark" aria-hidden="true"></span>
         <h1>Opening your local workspace…</h1>
         <span class="loading-track" aria-hidden="true"></span>
+        <button type="button" class="quiet" hidden>Reload Fieldwork</button>
       </div>
-    </main>
+    </template>
+    <template id="workspace-error">
+      <div class="startup">
+        <h1>Could not open Fieldwork</h1>
+        <p role="alert"></p>
+        <button type="button" class="primary">Reload Fieldwork</button>
+      </div>
+    </template>
     <footer id="storage-status"></footer>
     <dialog id="modal" aria-labelledby="modal-label">
       <div class="modalbar">

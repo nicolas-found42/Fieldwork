@@ -1298,6 +1298,11 @@ class Desk:
 
     def submit(self, db, args):
         session = get(db, "session")
+        if "session" in args and args["session"] != session:
+            raise ValueError(
+                "The work session changed before your request was saved. "
+                "Dictate again or type your request in the current session."
+            )
         if not session:
             raise ValueError("Start a session first.")
         default_account, prompt = args.get("account"), args["prompt"].strip()

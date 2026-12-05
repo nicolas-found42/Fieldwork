@@ -14,7 +14,7 @@ const views = { home, [gtmRoute]: desk, vault, connections, queue, activity, set
 const routeAliases = { desk: gtmRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
-  "authorize-source"]);
+  "authorize-source", "reject-form"]);
 const destinationConnections = {
   "Gmail drafts": "gmail", "Gmail sent": "gmail", "Drive documents": "drive", "Drive presentations": "drive",
   "Google Slides": "drive", "HubSpot notes": "hubspot", "HubSpot tasks": "hubspot", "Asana tasks": "asana",
@@ -82,10 +82,13 @@ let mutationCount = 0;
 let writeQueue = Promise.resolve();
 let voice;
 let voiceStatus = "idle";
+let microphoneActive = false;
+let voiceTarget = "";
+let voiceError = "";
 let sessionTransition;
 let localModels;
 let checkingModels = false;
-let pendingRequest = false;
+let pendingRequest = null;
 let requestError = "";
 
 const stamp = (date) => {
@@ -300,23 +303,25 @@ function sessionControls() {
       + (voiceAvailable() ? btn("Start voice session", "voice-session", "quiet") : "");
   }
   const voiceLabel = {
-    idle: "Dictate", listening: "Stop dictation", starting: "Starting microphone…",
-    processing: "Stop dictation", stopping: "Finishing dictation…",
+    idle: "Dictate", listening: "Stop dictation", starting: "Cancel microphone request",
+    processing: microphoneActive ? "Stop dictation" : "Finishing dictation…", stopping: "Finishing dictation…",
   }[voiceStatus] || "Stop dictation";
-  const disabled = pendingRequest || !promptText?.trim();
+  const finishingVoice = voiceStatus === "stopping" || (voiceStatus === "processing" && !microphoneActive);
+  const disabled = !!pendingRequest || !promptText?.trim();
   return btn("Run request", "run", "primary", `aria-disabled="${disabled}"`)
     + btn("Save as note", "note", "", `aria-disabled="${disabled}"`)
-    + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", `aria-disabled="${["starting", "stopping"].includes(voiceStatus)}"`) : "")
+    + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", `aria-disabled="${finishingVoice}" aria-describedby="voice-message voice-error"`) : "")
     + btn("End session", "session", "quiet", `aria-disabled="${!!sessionTransition}"`);
 }
 
 function voiceMessage() {
   if (!voiceAvailable()) return "Local dictation is unavailable on this device. You can type a request instead.";
+  const target = voiceTarget ? ` for ${voiceTarget}` : "";
   return {
-    listening: "Listening on this device. Speak a request or keep typing.",
-    processing: "Transcribing on this device. The microphone is still listening.",
+    listening: `Listening${target}. Speak a request and Fieldwork runs it after transcribing.`,
+    processing: microphoneActive ? `Transcribing${target}. The microphone is still listening.` : `Microphone off. Finishing transcription${target}.`,
     starting: "Waiting for the microphone.",
-    stopping: "Saving the last recording before closing.",
+    stopping: microphoneActive ? "Stopping the microphone…" : `Microphone off. Finishing transcription${target}.`,
   }[voiceStatus] || "";
 }
 
@@ -335,7 +340,7 @@ function accountContext() {
       ${btn(entry.title, "source", "linkbtn", attr("id", entry.id))}
       ${entry.identity_review ? badge("Check identity", "warn") : `<span class="meta">${esc(entry.kind ? titleCase(entry.kind) : entry.source)}</span>`}
     </div>`).join("")}</div>` : '<p class="hint">No notes have been linked to this account.</p>'}
-    <div class="wrap actions">${btn("Prepare for this account", "research-account", "small")}
+    <div class="wrap actions">${btn("Prepare for this account", "research-account", "small", `aria-disabled="${!!pendingRequest}"`)}
     <a class="quiet-link" href="#vault">Browse vault</a></div>`;
 }
 
@@ -355,13 +360,15 @@ function responseMarkup() {
     ${jobId ? btn("Open draft", "detail", "small", attr("id", jobId)) : ""}
   </div>`;
   return `<section class="panel response-card">
-    <h2>${heading}</h2>${markdown(text, { pack: sources, resolveVault: true })}
+    <h2 id="research-heading" tabindex="-1">${heading}</h2>${markdown(text, { pack: sources, resolveVault: true })}
     ${sources?.length ? `<details><summary>Sources · ${sources.length}</summary>${sourceList(sources)}</details>` : ""}
   </section>`;
 }
 
 function requestFeedback() {
-  if (pendingRequest) return `<div class="session-feedback wrap">${badge("Working", "running")}<span>Processing your request…</span></div>`;
+  if (pendingRequest) return `<div class="session-feedback wrap">${badge("Working", "running")}<span>${
+    pendingRequest === "research" ? "Researching this account…" : "Processing your request…"
+  }</span></div>`;
   if (requestError) return `<p class="request-error">${esc(requestError)}</p>`;
   return sessionResponse?.kind === "research" ? "" : responseMarkup();
 }
@@ -389,7 +396,7 @@ function homeWorkflow() {
   const active = !!state.session;
   const detail = active && selected ? `Pick up your session for ${account(selected).org}.`
     : "Turn meeting notes and account records into follow-ups, briefs, and sales decks you can check against the source.";
-  return `<h2>Your local<br class="hero-break"> workspace.</h2><p>${esc(detail)}</p>
+  return `<p>${esc(detail)}</p>
     <a class="action primary" href="#gtm-agent">${active ? "Resume session" : "Open gtm-agent"}${glyph("arrow")}</a>`;
 }
 
@@ -404,7 +411,7 @@ function homeReview() {
 
 function home() {
   return `<section class="home-hero">
-      <div class="hero-copy"><h1>Home</h1><div id="home-workflow">${homeWorkflow()}</div></div>
+      <div class="hero-copy"><h1>Your local<br class="hero-break"> workspace.</h1><div id="home-workflow">${homeWorkflow()}</div></div>
       <div class="hero-map" aria-hidden="true"><canvas width="576" height="416"></canvas></div>
       <div class="wrap connection-actions" id="connection">${connection()}</div>
     </section>
@@ -422,17 +429,17 @@ function desk() {
     + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
       <span id="session-state" role="status">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
-      <div class="composer-shell">
       <div class="between composer-label"><label class="label" for="composer">Request</label>
         ${state.session ? `<span class="shortcut" id="request-shortcut">Run <kbd>${/Mac/.test(navigator.platform) ? "Command" : "Ctrl"}</kbd>+<kbd>Enter</kbd></span>` : ""}</div>
       <textarea class="composer" id="composer" ${state.session ? 'aria-describedby="request-shortcut"' : ""} maxlength="8000" placeholder="Draft a follow-up or ask about this account" spellcheck="true">${esc(promptText)}</textarea>
-      <div class="wrap presets">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div></div>
-      <div id="session-controls" class="wrap actions" aria-busy="${pendingRequest}">${sessionControls()}</div>
-      <div id="request-feedback" class="request-feedback" role="status">${requestFeedback()}</div>
+      <div class="wrap presets" role="group" aria-label="Example requests">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div>
+      <div id="session-controls" class="wrap actions" aria-busy="${!!pendingRequest}">${sessionControls()}</div>
+      <p class="hint" id="voice-message" role="status">${esc(voiceMessage())}</p>
+      <p class="request-error" id="voice-error" role="alert">${esc(voiceError)}</p>
+      <div id="request-feedback" class="request-feedback" role="status" tabindex="-1">${requestFeedback()}</div>
       <details class="draft-examples"><summary>Other draft types</summary>
         <div class="wrap actions">${Object.keys(draftExamples).map((label) => btn(label, "example", "small quiet", attr("example", label))).join("")}</div>
       </details>
-      <p class="hint" id="voice-message" aria-live="polite">${esc(voiceMessage())}</p>
     </section><section class="panel right" id="account-context">${accountContext()}</section></div>
     <div id="session-response" aria-live="polite">${sessionResponse?.kind === "research" ? responseMarkup() : ""}</div>
     <div class="section-title"><h2>Recent drafts</h2><a href="#queue">Review queue →</a></div>
@@ -996,6 +1003,7 @@ function publishShellState() {
   const footer = $("#storage-status");
   if (footer) footer.textContent = state.storage?.description || "";
   setText($("#sync-status"), connectionLabel());
+  updateMicIndicator();
 }
 
 function render() {
@@ -1068,7 +1076,7 @@ function openModal(type, label, html) {
   inspectionSequence += 1;
   const dialog = $("#modal");
   const details = $("#details");
-  const newPanel = !dialog.open || modalType !== type;
+  const newPanel = !dialog.open || modalType !== type || type === "source";
   if (!dialog.open) {
     modalTrigger = document.activeElement;
     modalReturn = { view, focus: focusWithin($("#main")) };
@@ -1261,7 +1269,7 @@ function reviewControls(job) {
       ${btn(approvalLabel(job),
         "approve", "primary", `aria-disabled="${!canApprove(job) || !!warnings(job).length}"`)}
       ${btn("Edit", "edit-form", "", "", !job.body)}
-      ${btn("Reject", "reject", "quiet")}
+      ${btn("Reject", "reject-form", "quiet")}
     </div>
     <div id="review-status" class="hint" role="status">${esc(reviewAvailability(job))}</div>
     <details><summary>Regenerate with notes</summary>
@@ -1276,7 +1284,7 @@ function reviewControls(job) {
       <select id="priority">${Object.keys(priorities).map((level) => `<option value="${level}" ${level === (job.priority || "normal") ? "selected" : ""}>${titleCase(level)}</option>`).join("")}</select>
       ${btn("Save priority", "prioritize", "small")}</div>
       ${job.stage === "snoozed" ? btn("Wake", "wake", "small") : `<div class="form-row"><label for="snooze-time">Snooze until</label>
-        <select id="snooze-time"><option value="">I wake it</option><option value="1">In one hour</option><option value="24">Tomorrow</option></select>${btn("Snooze", "snooze", "small")}</div>`}
+        <select id="snooze-time"><option value="">Until I wake it</option><option value="1">In one hour</option><option value="24">In 24 hours</option></select>${btn("Snooze", "snooze", "small")}</div>`}
     </details>
   </section>`;
 }
@@ -1685,6 +1693,7 @@ function applyMutation(action, previous, args, origin) {
     if (state.session !== previous.session) {
       sessionResponse = null;
       requestError = "";
+      if (state.session) voiceError = "";
     }
     render();
     if (enterComposer && view === gtmRoute && !$("#modal").open) $("#composer").focus();
@@ -1723,14 +1732,16 @@ function applyMutation(action, previous, args, origin) {
     }
   }
   render();
-  if (openJob && ownsDialog && dialog.open && (["job", "edit"].includes(modalType)
-    || (action === "edit_email_headers" && modalType === "headers"))) {
-    detail(openJob);
+  const redrawDraft = openJob && ownsDialog && dialog.open && (["job", "edit", "reject"].includes(modalType)
+    || (action === "edit_email_headers" && modalType === "headers"));
+  const draftUpdate = redrawDraft ? detail(openJob) : null;
+  if (redrawDraft) {
     if (action === "edit_email_headers" && isRunning(currentJob())) {
       toast("Recipient updated. Refreshing the draft.");
     }
   }
   if (action === "approve") toast("Approval recorded. Check the delivery log for status.");
+  if (action === "reject") void Promise.resolve(draftUpdate).then(() => toast("Draft moved to Rejected."));
 }
 
 function handleReconnect(previous) {
@@ -1776,7 +1787,10 @@ function schedule() {
       const fetched = await exchange();
       if (fetched && !mutationCount && before === state) {
         state = fetched;
-        if (state.session !== before.session) render();
+        if (state.session !== before.session) {
+          voice?.cancel();
+          render();
+        }
         else refreshLiveRegions();
         handleReconnect(before);
         publishShellState();
@@ -1795,30 +1809,58 @@ function schedule() {
   }, wait);
 }
 
+function updateMicIndicator() {
+  const indicator = $("#mic-indicator");
+  const stop = $("#mic-stop");
+  const visible = view !== gtmRoute && (voiceStatus === "starting" || (microphoneActive && voiceStatus !== "stopping"));
+  setText(indicator, microphoneActive ? "Mic on" : "");
+  indicator.classList.toggle("visually-hidden", visible);
+  if (!visible && document.activeElement === stop) $("#main").focus({ preventScroll: true });
+  stop.hidden = !visible;
+  const label = microphoneActive ? "Mic on · Stop" : "Cancel microphone request";
+  setText(stop, label);
+  stop.setAttribute("aria-label", microphoneActive ? `${label} dictation` : label);
+}
+
 function updateVoiceStatus(status) {
-  voiceStatus = typeof status === "string" ? status : status.state;
-  setText($("#mic-indicator"), ["listening", "processing"].includes(voiceStatus) ? "Mic on" : "");
+  voiceStatus = status.state;
+  microphoneActive = status.microphoneActive;
+  updateMicIndicator();
   updateRegion("session-controls", sessionControls());
-  const message = $("#voice-message");
-  setText(message, voiceMessage());
+  setText($("#voice-message"), voiceMessage());
+}
+
+function reportVoiceError(message) {
+  voiceError = message;
+  setText($("#voice-error"), message);
+  if (message && (view !== gtmRoute || $("#modal").open)) toast(message);
 }
 
 async function toggleVoice() {
   if (!voiceAvailable() || !state.session) return false;
-  if (voiceStatus === "starting" || voiceStatus === "stopping") return true;
-  if (voiceStatus === "listening" || voiceStatus === "processing") {
-    await voice?.stop();
+  if (voiceStatus === "stopping" || (voiceStatus === "processing" && !microphoneActive)) return true;
+  if (voiceStatus === "starting" || microphoneActive) {
+    await voice?.stop({ reportEmpty: true });
     return false;
   }
   try {
+    reportVoiceError("");
+    const scope = { account: selected, session: state.session };
+    voiceTarget = selected ? account(selected).org : "";
     voice ||= new VoiceSession({
       onStatus: updateVoiceStatus,
-      onText: (text) => post("request", { account: selected, prompt: text, input: "voice" }),
-      onError: (error) => toast(error.message || error),
+      onText: (prompt, context) => {
+        if (state.session !== context.session) {
+          reportVoiceError("The session changed before transcription finished. Start dictation again or type your request.");
+          return;
+        }
+        return post("request", { ...context, prompt, input: "voice" }, (error) => reportVoiceError(error.message));
+      },
+      onError: reportVoiceError,
     });
-    return await voice.start();
+    return await voice.start(scope);
   } catch (error) {
-    toast(error.message);
+    reportVoiceError(error.message);
     return false;
   }
 }
@@ -1915,33 +1957,39 @@ function sendSetting(enabled) {
     <div class="wrap actions">${btn("Enable send on approval", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
 }
 
-async function runRequest(note = false) {
-  const prompt = promptText?.trim();
+async function runRequest({ note = false, researchPrompt } = {}) {
+  const prompt = researchPrompt || promptText?.trim();
   if (!state.session || !prompt || pendingRequest) return;
-  pendingRequest = true;
+  pendingRequest = researchPrompt ? "research" : "request";
   requestError = "";
-  promptText = "";
-  $("#composer").value = "";
+  if (!researchPrompt) {
+    promptText = "";
+    $("#composer").value = "";
+  }
   updateRequestControls();
   updateRegion("request-feedback", requestFeedback());
   const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
     requestError = error.message;
     if (view !== gtmRoute) toast(error.message);
   });
-  pendingRequest = false;
-  if (!updated && !promptText) {
+  pendingRequest = null;
+  if (!updated && !promptText && !researchPrompt) {
     promptText = prompt;
     if ($("#composer")) $("#composer").value = prompt;
   }
   updateRequestControls();
   updateRegion("request-feedback", requestFeedback());
+  if (researchPrompt && view === gtmRoute && document.activeElement?.dataset.action === "research-account") {
+    $(updated?.response?.kind === "research" ? "#research-heading" : "#request-feedback")?.focus();
+  }
   return updated;
 }
 
 function updateRequestControls() {
-  $("#session-controls")?.setAttribute("aria-busy", String(pendingRequest));
+  $("#session-controls")?.setAttribute("aria-busy", String(!!pendingRequest));
+  $('[data-action="research-account"]')?.setAttribute("aria-disabled", String(!!pendingRequest));
   for (const button of document.querySelectorAll('#session-controls [data-action="run"], #session-controls [data-action="note"]')) {
-    button.setAttribute("aria-disabled", String(pendingRequest || !promptText?.trim()));
+    button.setAttribute("aria-disabled", String(!!pendingRequest || !promptText?.trim()));
   }
 }
 
@@ -2083,10 +2131,21 @@ function reviewRatings() {
   };
 }
 
+function rejectDraft() {
+  const job = currentJob();
+  const ratings = reviewRatings();
+  rememberDraft(job);
+  openModal("reject", "Draft review", `<h2>Reject this draft?</h2>
+    <p><strong>${esc(job.title)}</strong> will move to Rejected. You will no longer be able to edit or approve it.</p>
+    <div class="wrap actions">${btn("Reject draft", "confirm-reject", "primary")}${btn("Cancel", "detail", "", attr("id", job.id))}</div>`);
+  $('[data-action="confirm-reject"]').onclick = () => {
+    if (!mutationCount) post("reject", { id: job.id, ...ratings });
+  };
+}
+
 const draftActions = {
   "import-edit": () => post("edit", { id: openJob, from_file: true }),
   edit: () => post("edit", { id: openJob, body: mapEditorCitations($("#editbody").value, editSources, true) }),
-  reject: () => post("reject", { id: openJob, ...reviewRatings() }),
   wake: () => post("wake", { id: openJob }),
   regenerate: () => post("regenerate", { id: openJob, instruction: $("#regenerate-notes").value, revision_mode: $("#revision").value }),
   prioritize: () => post("prioritize", { id: openJob, priority: $("#priority").value }),
@@ -2171,8 +2230,9 @@ document.addEventListener("click", (event) => {
     updateRequestControls();
     return;
   }
-  if (action === "run" || action === "note") return runRequest(action === "note");
+  if (action === "run" || action === "note") return runRequest({ note: action === "note" });
   if (action === "edit-form") return editDraft();
+  if (action === "reject-form") return rejectDraft();
   if (action === "insert-citation") {
     const field = $("#editbody");
     const position = field.selectionEnd;
@@ -2200,7 +2260,10 @@ document.addEventListener("click", (event) => {
   if (action === "research-account") {
     const item = account(selected);
     const prompt = `What do I know about ${item.person || item.org} and ${item.org}?`;
-    if (state.session) return post("request", { account: selected, prompt, input: "typed" });
+    if (state.session) {
+      button.focus({ preventScroll: true });
+      return runRequest({ researchPrompt: prompt });
+    }
     promptText = prompt;
     $("#composer").value = prompt;
     $("#composer").focus();
@@ -2225,6 +2288,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 $("#close").onclick = () => $("#modal").close();
+$("#mic-stop").onclick = () => toggleVoice();
 $("#modal").addEventListener("cancel", (event) => {
   if (!draftReturn || modalType === "job") return;
   event.preventDefault();
@@ -2296,24 +2360,10 @@ function focusReviewSection(target) {
   target.scrollIntoView({ block: "start" });
 }
 
-async function initialize() {
-  const main = $("#main");
-  const loading = main.innerHTML;
-  try {
-    state = await exchange();
-    sessionResponse = state.response;
-    promptText = "";
-    render();
-    schedule();
-  } catch (error) {
-    main.removeAttribute("aria-busy");
-    main.innerHTML = `<div class="startup"><h1>Could not open Fieldwork</h1><p role="alert">${esc(error.message)}</p><button type="button" class="primary">Try again</button></div>`;
-    main.querySelector("button").onclick = () => {
-      if (main.contains(document.activeElement)) main.focus();
-      main.innerHTML = loading;
-      void initialize();
-    };
-  }
+export async function initialize() {
+  state = await exchange();
+  sessionResponse = state.response;
+  promptText = "";
+  render();
+  schedule();
 }
-
-void initialize();

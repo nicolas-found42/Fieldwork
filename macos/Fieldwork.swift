@@ -7,6 +7,7 @@ private let hotKeyID = EventHotKeyID(signature: 0x46574B31, id: 1)
 // VoiceOver uses Control–Option–Space to activate the focused item.
 private let sessionShortcutModifiers = UInt32(controlKey | shiftKey)
 private let sessionShortcutPreference = "globalSessionShortcutEnabled"
+private let shortcutUnavailable = "Control–Shift–Space is unavailable. Use Start session or End session in the Fieldwork menu."
 
 private let handleHotKey: EventHandlerUPP = { _, event, context in
     guard let event, let context else { return OSStatus(eventNotHandledErr) }
@@ -62,6 +63,8 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var shortcutItem: NSMenuItem?
     private var statusMessageItem: NSMenuItem?
     private var statusMessage: String?
+    private var workspaceProblem: String?
+    private var startupIsSlow = false
     private var loginItem: NSMenuItem?
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -69,21 +72,23 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var loaded = false
     private var shouldOpen = false
     private var shouldToggle = false
-    private var toggling = false
+    private var sessionTarget: Bool?
     private var quitting = false
     private var managingWorkspace = false
     private var workspaceRevoked = false
     private var quitReply: NSApplication?
+    private var quitPreparationCheck: DispatchWorkItem?
     private var downloads: [ObjectIdentifier: (temporary: URL, target: URL, replace: Bool)] = [:]
+    private let cancelledDownloads = NSHashTable<WKDownload>.weakObjects()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = bar
         bar.button?.title = "Fieldwork"
-        bar.button?.toolTip = "Fieldwork offline work sessions"
-        bar.button?.setAccessibilityLabel("Fieldwork, session closed")
+        bar.button?.imagePosition = .imageTrailing
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
         let openItem = NSMenuItem(title: "Open Fieldwork", action: #selector(openDesk), keyEquivalent: "")
         let sessionItem = NSMenuItem(title: "Start session", action: #selector(toggleSession), keyEquivalent: "")
         self.sessionItem = sessionItem
@@ -96,21 +101,26 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         status.isHidden = true
         statusMessageItem = status
         menu.addItem(status)
+        menu.addItem(.separator())
         let shortcut = NSMenuItem(title: "Global session shortcut (Control–Shift–Space)",
             action: #selector(toggleSessionShortcut), keyEquivalent: "")
         shortcut.target = self
         shortcutItem = shortcut
         menu.addItem(shortcut)
-        if UserDefaults.standard.bool(forKey: sessionShortcutPreference), installHotKey() {
-            shortcut.state = .on
+        if UserDefaults.standard.bool(forKey: sessionShortcutPreference) {
+            if installHotKey() {
+                shortcut.state = .on
+            } else {
+                statusMessage = shortcutUnavailable
+            }
         }
-        menu.addItem(.separator())
         if #available(macOS 13.0, *) {
             let item = NSMenuItem(title: "Open at login", action: #selector(toggleLoginItem), keyEquivalent: "")
             item.target = self
             loginItem = item
             menu.addItem(item)
         }
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Fieldwork", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.delegate = self
         bar.menu = menu
@@ -118,14 +128,16 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     @objc private func toggleSessionShortcut() {
+        if statusMessage == shortcutUnavailable { statusMessage = nil }
         if hotKey != nil {
             removeHotKey()
         } else if !installHotKey() {
-            report("Control–Shift–Space is unavailable. Use Start session or End session in the Fieldwork menu.")
+            report(shortcutUnavailable)
         }
         let enabled = hotKey != nil
         UserDefaults.standard.set(enabled, forKey: sessionShortcutPreference)
         shortcutItem?.state = enabled ? .on : .off
+        updateStatusItem()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -173,14 +185,20 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     private func startServer() {
-        guard server == nil, let resources = Bundle.main.resourceURL else { return }
+        guard server == nil else { return }
+        workspaceProblem = nil
+        startupIsSlow = false
+        guard let resources = Bundle.main.resourceURL else {
+            workspaceFailed("The app’s workspace files are missing. Rebuild Fieldwork and try again.")
+            return
+        }
         serverOutput.removeAll()
         let process = Process()
         let env = ProcessInfo.processInfo.environment
         managingWorkspace = false
         workspaceRevoked = false
         guard let python = pythonExecutable(env) else {
-            report("Fieldwork needs Python 3.11 or later. Rebuild it with a local Python installation.")
+            workspaceFailed("Fieldwork needs Python 3.11 or later. Rebuild it with a local Python installation.")
             return
         }
         process.executableURL = URL(fileURLWithPath: python)
@@ -215,10 +233,13 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         process.standardOutput = output
         process.standardError = output
         stdout = output
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let bytes = handle.availableData
             if bytes.isEmpty { handle.readabilityHandler = nil }
-            DispatchQueue.main.async { self?.receive(bytes) }
+            DispatchQueue.main.async { [weak self, weak process] in
+                guard let self, let process, self.server === process else { return }
+                self.receive(bytes)
+            }
         }
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async { self?.serverStopped(process) }
@@ -226,10 +247,18 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         do {
             try process.run()
             server = process
+            showWorkspacePlaceholder()
+            updateStatusItem()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(12)) { [weak self, weak process] in
+                guard let self, let process, self.server === process, self.home == nil else { return }
+                self.startupIsSlow = true
+                self.showWorkspacePlaceholder()
+                self.updateStatusItem()
+            }
         } catch {
             stdout?.fileHandleForReading.readabilityHandler = nil
             stdout = nil
-            report("The local Fieldwork service could not start. Check the Python executable in the app bundle.")
+            workspaceFailed("Fieldwork could not start. Rebuild it with a working local Python installation.")
         }
     }
 
@@ -252,13 +281,12 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
             }
             if home == nil, let url = deskURL(from: line) {
                 home = url
-                statusMessage = nil
-                updateStatusItem()
                 if quitting {
                     stopService()
                 } else if shouldOpen || shouldToggle {
-                    openDesk()
+                    loadWorkspace(at: url)
                 }
+                updateStatusItem()
                 return
             }
             // Startup errors can contain instructions to unlock the local vault.
@@ -272,69 +300,145 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         stdout = nil
         server = nil
         home = nil
-        loaded = false
-        active = false
-        toggling = false
-        shouldToggle = false
-        sessionItem?.title = "Start session"
-        updateStatusItem()
-        window?.orderOut(nil)
-        window = nil
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "fieldworkSession")
-        webView = nil
+        detachWorkspace()
         if quitting {
             finishQuit()
         } else if workspaceRevoked {
-            report("Your administrator revoked this Fieldwork workspace.")
+            workspaceFailed("Your administrator revoked this workspace. Contact them to restore access.")
         } else if managingWorkspace {
-            report("The managed Fieldwork service stopped. Open Fieldwork to check workspace access.")
+            workspaceFailed("Fieldwork lost access to your managed workspace. Try again, or contact your administrator if the problem continues.")
         } else {
-            report("The local service stopped. Unlock the macOS login Keychain, then open Fieldwork again. The startup details are in Console.")
+            workspaceFailed("Fieldwork couldn’t open your local workspace. If your login keychain is locked, unlock it and try again. Details are available in Console.")
         }
     }
 
     @objc private func openDesk() {
         if quitting { return }
-        shouldOpen = true
-        guard let home else {
-            startServer()
-            return
-        }
         if window == nil {
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
-            config.userContentController.add(self, name: "fieldworkSession")
-            let web = WKWebView(frame: .zero, configuration: config)
-            web.navigationDelegate = self
-            web.uiDelegate = self
-            let frame = NSRect(x: 0, y: 0, width: 1200, height: 830)
-            let desk = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                backing: .buffered, defer: false)
+            let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+            let visible = NSScreen.main?.visibleFrame
+            let available = visible.map { NSWindow.contentRect(forFrameRect: $0.insetBy(dx: 12, dy: 12), styleMask: style) }
+            let frame = NSRect(x: 0, y: 0, width: min(1200, available?.width ?? 1200),
+                height: min(830, available?.height ?? 830))
+            let desk = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
             desk.title = "Fieldwork"
-            desk.contentMinSize = NSSize(width: 390, height: 500)
+            desk.contentMinSize = NSSize(width: min(390, frame.width), height: min(500, frame.height))
             desk.isReleasedWhenClosed = false
+            desk.autorecalculatesKeyViewLoop = true
             desk.delegate = self
-            desk.contentView = web
-            desk.center()
+            if let visible {
+                desk.setFrameOrigin(NSPoint(x: visible.midX - desk.frame.width / 2, y: visible.midY - desk.frame.height / 2))
+            } else {
+                desk.center()
+            }
             self.window = desk
-            self.webView = web
-            web.load(URLRequest(url: home))
         }
-        shouldOpen = false
+        shouldOpen = true
+        if let home, webView == nil, workspaceProblem == nil {
+            loadWorkspace(at: home)
+        } else if webView == nil {
+            showWorkspacePlaceholder()
+        }
+        updateStatusItem()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc private func retryWorkspace() {
+        guard !quitting else { return }
+        workspaceProblem = nil
+        if let home {
+            loadWorkspace(at: home)
+        } else {
+            startServer()
+        }
+        updateStatusItem()
+    }
+
+    private func loadWorkspace(at url: URL) {
+        guard let window, webView == nil else { return }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(self, name: "fieldworkSession")
+        let web = WKWebView(frame: window.contentLayoutRect, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        window.contentView = web
+        webView = web
+        web.load(URLRequest(url: url))
+    }
+
+    private func detachWorkspace() {
+        loaded = false
+        active = false
+        sessionTarget = nil
+        shouldToggle = false
+        let previous = webView
+        webView = nil
+        previous?.configuration.userContentController.removeScriptMessageHandler(forName: "fieldworkSession")
+        previous?.stopLoading()
+    }
+
+    private func workspaceFailed(_ text: String) {
+        NSLog("%@", text)
+        workspaceProblem = text
+        shouldToggle = false
+        showWorkspacePlaceholder()
+        updateStatusItem()
+    }
+
+    private func showWorkspacePlaceholder() {
+        guard let window, webView == nil else { return }
+        let content = NSView(frame: window.contentLayoutRect)
+        let title = NSTextField(labelWithString: workspaceProblem != nil ? "Workspace unavailable" : "Opening your workspace…")
+        title.font = .systemFont(ofSize: 21, weight: .semibold)
+        let detail = NSTextField(wrappingLabelWithString: workspaceProblem ?? (startupIsSlow
+            ? "This is taking longer than usual. If macOS asks to unlock your login keychain, follow the prompt."
+            : "Fieldwork is opening the workspace on this Mac."))
+        detail.font = .systemFont(ofSize: NSFont.systemFontSize)
+        let stack = NSStackView(views: [title, detail])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        if workspaceProblem != nil {
+            let retry = NSButton(title: "Try Again", target: self, action: #selector(retryWorkspace))
+            retry.keyEquivalent = "\r"
+            stack.addArrangedSubview(retry)
+        }
+        content.addSubview(stack)
+        let preferredWidth = stack.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -48)
+        preferredWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 370),
+            preferredWidth,
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -24),
+            detail.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+        window.contentView = content
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        shouldOpen = false
+        shouldToggle = false
+        updateStatusItem()
         sender.orderOut(nil)
         return false
     }
 
     @objc func toggleSession() {
-        if toggling || quitting { return }
+        if sessionTarget != nil || quitting { return }
+        if workspaceProblem != nil {
+            openDesk()
+            return
+        }
         if !loaded {
             shouldToggle.toggle()
             if shouldToggle { openDesk() }
+            updateStatusItem()
             return
         }
         if !active { openDesk() }
@@ -342,18 +446,25 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     private func setSession(_ requested: Bool) {
-        guard let webView, !toggling else { return }
+        guard let webView, sessionTarget == nil else { return }
         let command = SessionCommand(active: requested)
-        toggling = true
+        sessionTarget = requested
+        updateStatusItem()
         webView.callAsyncJavaScript(command.script,
-            arguments: command.arguments, in: nil, in: .page) { [weak self] result in
-            guard let self else { return }
-            self.toggling = false
-            if case .success(let state) = result, let label = state as? String {
+            arguments: command.arguments, in: nil, in: .page) { [weak self, weak webView] result in
+            guard let self, let webView, self.webView === webView else { return }
+            self.sessionTarget = nil
+            if case .success(let state) = result, let label = state as? String, label == "active" || label == "closed" {
                 self.active = label == "active"
+                if self.active != requested && !self.quitting && self.window?.isVisible != true {
+                    self.report(requested
+                        ? "Fieldwork couldn’t start the session. Open Fieldwork and try again."
+                        : "Fieldwork couldn’t end the session. Open Fieldwork to check it and try again.")
+                }
             } else if !self.quitting {
                 self.report("Fieldwork could not change the session. Open Fieldwork and try again.")
             }
+            self.updateStatusItem()
             if self.quitting {
                 if requested && self.active {
                     self.setSession(false)
@@ -366,14 +477,42 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "fieldworkSession", message.frameInfo.isMainFrame,
+              webView?.configuration.userContentController === userContentController,
               localURL(message.frameInfo.request.url), let session = message.body as? Bool else { return }
         loaded = true
         active = session
-        sessionItem?.title = session ? "End session" : "Start session"
-        updateStatusItem()
         if shouldToggle {
             shouldToggle = false
-            setSession(!session)
+            if !session { setSession(true) }
+        }
+        updateStatusItem()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        workspaceViewFailed(webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        workspaceViewFailed(webView, error: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        workspaceViewFailed(webView)
+    }
+
+    private func workspaceViewFailed(_ webView: WKWebView, error: Error? = nil) {
+        guard self.webView === webView else { return }
+        if let failure = error as NSError?,
+           (failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled)
+               || (failure.domain == "WebKitErrorDomain" && failure.code == 102) {
+            // WebKit cancels ordinary navigations when it hands off a link or download.
+            return
+        }
+        detachWorkspace()
+        if quitting {
+            stopService()
+        } else {
+            workspaceFailed("The workspace view closed unexpectedly. Reopen it to check your session.")
         }
     }
 
@@ -442,14 +581,20 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedFilename
-        panel.begin { result in
+        let finish: (NSApplication.ModalResponse) -> Void = { result in
             guard result == .OK, let target = panel.url else {
+                self.cancelledDownloads.add(download)
                 completionHandler(nil)
                 return
             }
             let temporary = target.deletingLastPathComponent().appendingPathComponent(".fieldwork-\(UUID().uuidString).tmp")
             self.downloads[ObjectIdentifier(download)] = (temporary, target, FileManager.default.fileExists(atPath: target.path))
             completionHandler(temporary)
+        }
+        if let window, window.isVisible {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
         }
     }
 
@@ -468,10 +613,14 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if cancelledDownloads.contains(download) {
+            cancelledDownloads.remove(download)
+            return
+        }
         if let destination = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: destination.temporary)
         }
-        report("The draft export could not be downloaded.")
+        report("The draft export didn’t finish. Try downloading it again.")
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -480,7 +629,22 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         quitting = true
         quitReply = sender
         shouldToggle = false
-        if !toggling {
+        updateStatusItem()
+        // Give a pending workspace attachment or session change time to finish safely.
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, let reply = self.quitReply else { return }
+            self.quitPreparationCheck = nil
+            self.quitReply = nil
+            self.quitting = false
+            reply.reply(toApplicationShouldTerminate: false)
+            self.report(self.home == nil
+                ? "Fieldwork is still opening your workspace. Complete any macOS prompts, then try quitting again."
+                : "Fieldwork is still changing your session. Wait for it to finish, then try quitting again.")
+            self.updateStatusItem()
+        }
+        quitPreparationCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(15), execute: check)
+        if sessionTarget == nil {
             if active && webView != nil {
                 setSession(false)
             } else {
@@ -496,10 +660,16 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
             return
         }
         // Wait for workspace attachment and the service's shutdown handler.
-        if home != nil && server.isRunning { server.terminate() }
+        if home != nil {
+            quitPreparationCheck?.cancel()
+            quitPreparationCheck = nil
+            if server.isRunning { server.terminate() }
+        }
     }
 
     private func finishQuit() {
+        quitPreparationCheck?.cancel()
+        quitPreparationCheck = nil
         let reply = quitReply
         quitReply = nil
         reply?.reply(toApplicationShouldTerminate: true)
@@ -544,17 +714,43 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     private func updateStatusItem() {
-        statusMessageItem?.isHidden = statusMessage == nil
+        let problem = workspaceProblem ?? statusMessage
+        statusMessageItem?.isHidden = problem == nil
+        let session: String
+        let symbol: String?
+        if quitting {
+            sessionItem?.title = "Quitting Fieldwork…"
+            session = "quitting"
+            symbol = "ellipsis.circle"
+        } else if let sessionTarget {
+            sessionItem?.title = sessionTarget ? "Starting session…" : "Ending session…"
+            session = sessionTarget ? "starting session" : "ending session"
+            symbol = "ellipsis.circle"
+        } else if shouldToggle {
+            sessionItem?.title = "Cancel session start"
+            session = "waiting to start session"
+            symbol = "ellipsis.circle"
+        } else if problem == nil && !loaded && (server != nil && home == nil || webView != nil) {
+            sessionItem?.title = "Start session"
+            session = startupIsSlow && home == nil ? "workspace is taking longer to open" : "opening workspace"
+            symbol = "ellipsis.circle"
+        } else {
+            sessionItem?.title = active ? "End session" : "Start session"
+            session = active ? "session active" : "session closed"
+            symbol = active ? "circle.fill" : nil
+        }
+        sessionItem?.isEnabled = !quitting && sessionTarget == nil && workspaceProblem == nil
         let button = statusItem?.button
-        button?.title = statusMessage != nil ? "Fieldwork !" : (active ? "Fieldwork ●" : "Fieldwork")
-        button?.toolTip = statusMessage ?? "Fieldwork offline work sessions"
-        let session = active ? "session active" : "session closed"
-        let attention = statusMessage == nil ? "" : ", attention needed"
+        button?.image = (problem == nil || active ? symbol : "exclamationmark.circle").flatMap {
+            NSImage(systemSymbolName: $0, accessibilityDescription: nil)
+        }
+        button?.toolTip = problem ?? "Fieldwork, \(session)"
+        let attention = problem == nil ? "" : ", attention needed"
         button?.setAccessibilityLabel("Fieldwork, \(session)\(attention)")
     }
 
     @objc private func showStatus() {
-        guard let statusMessage else { return }
+        guard let statusMessage = workspaceProblem ?? statusMessage else { return }
         let alert = NSAlert()
         alert.messageText = "Fieldwork status"
         alert.informativeText = statusMessage

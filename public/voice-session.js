@@ -40,25 +40,28 @@ export class VoiceSession {
     this.onStatus = onStatus;
     this.onError = onError;
     this.status = "idle";
+    this.microphoneActive = false;
     this.capture = null;
+    this.startingStream = null;
     this.pending = Promise.resolve();
     this.epoch = 0;
     this.processing = 0;
     globalThis.addEventListener("pagehide", () => this.cancel());
   }
 
-  report() {
-    const next = this.status === "starting" && !this.capture
+  report(next = this.status === "starting" && !this.capture
       ? "starting"
       : this.stopping ? "stopping"
       : this.processing ? "processing"
-      : this.capture ? "listening" : "idle";
-    if (this.status === next) return;
+      : this.capture ? "listening" : "idle") {
+    const microphoneActive = Boolean(this.capture || this.startingStream);
+    if (this.status === next && this.microphoneActive === microphoneActive) return;
     this.status = next;
-    this.onStatus(next);
+    this.microphoneActive = microphoneActive;
+    this.onStatus({ state: next, microphoneActive });
   }
 
-  async start() {
+  async start(requestContext) {
     if (this.capture) return true;
     if (this.status !== "idle") return false;
     if (!VoiceSession.available()) {
@@ -67,8 +70,7 @@ export class VoiceSession {
     }
 
     const epoch = ++this.epoch;
-    this.status = "starting";
-    this.onStatus("starting");
+    this.report("starting");
     let context;
     let stream;
     try {
@@ -81,6 +83,8 @@ export class VoiceSession {
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
       if (epoch !== this.epoch) return false;
+      this.startingStream = stream;
+      this.report();
       await context.audioWorklet.addModule(new URL("./voice-processor.js", import.meta.url));
       if (epoch !== this.epoch) return false;
       const processor = new AudioWorkletNode(context, "fieldwork-voice", {
@@ -94,8 +98,11 @@ export class VoiceSession {
       const capture = { context, stream, processor, source, mute };
       processor.port.onmessage = ({ data }) => {
         if (this.capture !== capture) return;
-        if (data.done) capture.onDone?.();
-        if (data.samples) this.enqueue(wav(data.samples, data.sampleRate), epoch);
+        if (data.done) capture.onDone?.(true);
+        if (data.samples) {
+          capture.receivedSpeech = true;
+          this.enqueue(wav(data.samples, data.sampleRate), epoch, requestContext);
+        }
       };
       processor.onprocessorerror = () => this.interrupted(capture);
       for (const track of stream.getAudioTracks()) {
@@ -104,24 +111,25 @@ export class VoiceSession {
       source.connect(processor).connect(mute).connect(context.destination);
       await context.resume();
       if (epoch !== this.epoch) return false;
+      if (stream.getAudioTracks().some(track => track.readyState === "ended")) throw Error("Microphone disconnected");
       this.capture = capture;
       this.report();
       return true;
     } catch (error) {
       if (epoch === this.epoch) {
-        this.status = "idle";
-        this.onStatus("idle");
         this.onError(error?.name === "NotAllowedError"
-          ? "Microphone access was declined. You can keep typing in this session."
-          : "Microphone capture failed. Check your input device and try again.");
+          ? "Microphone access was declined. Allow it in your microphone settings, or type your request."
+          : "Could not start the microphone. Check your input device, or type your request.");
       }
       return false;
     } finally {
       if (this.startingContext === context) this.startingContext = null;
+      if (this.startingStream === stream) this.startingStream = null;
       if (this.capture?.context !== context) {
         stream?.getTracks().forEach(track => track.stop());
         if (context && context.state !== "closed") await context.close().catch(() => {});
       }
+      if (epoch === this.epoch && this.status === "starting") this.report("idle");
     }
   }
 
@@ -129,10 +137,12 @@ export class VoiceSession {
     if (this.capture !== capture) return;
     capture.onDone?.();
     this.release();
-    this.onError("Microphone capture stopped. Choose Dictate to start listening again.");
+    this.onError(this.processing
+      ? "The microphone stopped. You can type while Fieldwork finishes transcribing."
+      : "The microphone stopped. Choose Dictate to try again, or type your request.");
   }
 
-  enqueue(audio, epoch) {
+  enqueue(audio, epoch, requestContext) {
     this.processing++;
     this.report();
     this.pending = this.pending.then(async () => {
@@ -146,13 +156,17 @@ export class VoiceSession {
           body: audio,
           signal: this.request.signal,
         });
-        const result = await response.json();
-        if (!response.ok) throw Error(result.error || "Local transcription failed.");
-        if (result.text && epoch === this.epoch) await this.onText(result.text);
+        const result = await response.json().catch(() => null);
+        if (epoch !== this.epoch) return;
+        if (!response.ok || typeof result?.text !== "string") {
+          this.onError(result?.error || "Could not transcribe the recording. Try dictating again or type your request.");
+        } else if (result.text.trim()) {
+          await this.onText(result.text, requestContext);
+        }
       } catch (error) {
         if (epoch === this.epoch) this.onError(error.name === "AbortError"
-          ? "Local transcription timed out. Try a shorter request."
-          : error.message);
+          ? "Transcription timed out. Try a shorter recording or type your request."
+          : "Could not transcribe the recording. Try dictating again or type your request.");
       } finally {
         clearTimeout(timeout);
         this.request = null;
@@ -163,25 +177,24 @@ export class VoiceSession {
     });
   }
 
-  stop() {
+  stop({ reportEmpty = false } = {}) {
     if (this.stopping) return this.stopping;
     if (this.status === "starting") {
       this.epoch++;
-      this.closeStartingContext();
-      this.status = "idle";
-      this.onStatus("idle");
+      this.releaseStartingCapture();
+      this.report("idle");
       return Promise.resolve();
     }
-    this.stopping = this.finish();
+    this.stopping = this.finish(reportEmpty);
     this.report();
     return this.stopping;
   }
 
-  async finish() {
+  async finish(reportEmpty) {
     const capture = this.capture;
     if (capture) {
       let timer;
-      await new Promise((resolve) => {
+      const completed = await new Promise((resolve) => {
         capture.onDone = resolve;
         timer = setTimeout(() => {
           this.onError("The microphone stopped before its last segment could be read.");
@@ -191,6 +204,9 @@ export class VoiceSession {
       });
       clearTimeout(timer);
       this.release();
+      if (reportEmpty && completed && !capture.receivedSpeech) {
+        this.onError("No speech was captured. Try dictating again or type your request.");
+      }
     }
     await this.pending;
     this.stopping = null;
@@ -209,17 +225,17 @@ export class VoiceSession {
 
   cancel() {
     this.epoch++;
-    this.closeStartingContext();
+    this.releaseStartingCapture();
     this.request?.abort();
     this.capture?.onDone?.();
     this.release();
-    if (this.status === "starting") {
-      this.status = "idle";
-      this.onStatus("idle");
-    }
+    if (this.status === "starting") this.report("idle");
   }
 
-  closeStartingContext() {
+  releaseStartingCapture() {
+    const stream = this.startingStream;
+    this.startingStream = null;
+    stream?.getTracks().forEach(track => track.stop());
     const context = this.startingContext;
     this.startingContext = null;
     if (context && context.state !== "closed") void context.close().catch(() => {});

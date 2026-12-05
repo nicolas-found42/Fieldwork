@@ -46,6 +46,23 @@ class Workflows(unittest.TestCase):
                 return self.desk.state()["jobs"]
         self.fail("The offline worker did not finish.")
 
+    def test_delayed_voice_request_cannot_enter_a_new_work_session(self):
+        prompt = "Draft a follow-up email about the inventory handoff."
+        self.desk.action("session", {"active": False})
+        with self.assertRaisesRegex(ValueError, "work session changed"):
+            self.request(prompt, input="voice", session=self.session_id)
+        current = self.desk.action("session", {"active": True})["session"]
+        with self.assertRaisesRegex(ValueError, "work session changed"):
+            self.request(prompt, input="voice", session=self.session_id)
+        self.assertFalse(self.desk.state()["jobs"])
+        self.assertFalse(self.desk.state()["notes"])
+
+        result = self.request(prompt, input="voice", session=current)
+        self.assertEqual(result["jobs"][0]["account"], "fenwick")
+        self.assertTrue(
+            any(note["session"] == current and note["input"] == "voice" for note in result["notes"])
+        )
+
     def test_flight_request_resumes_and_session_commands_do_not_stale_drafts(self):
         self.assertEqual(
             self.desk.action("session", {"active": True})["session"], self.session_id
