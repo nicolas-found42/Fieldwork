@@ -21,6 +21,7 @@ import meetings
 import paperwork
 import practice
 import projects
+import studio
 import travel
 import workflow_entries
 import workflow_files
@@ -41,7 +42,7 @@ from judgments import (
     replay,
     verify_request,
 )
-from local_writer import fixture_draft, generate
+from local_writer import WRITER_DIGEST, WRITER_MODEL, fixture_draft, generate
 from local_writer import payload as writer_payload
 from outputs import (
     OUTPUTS,
@@ -1383,6 +1384,79 @@ class Desk:
                 title = workflow_files.safe_filename(source["title"]) + ".txt"
                 return source["body"].encode(), title, "text/plain"
             return travel.archive(view, lambda key: workflow_files.read(db, key)), "travel-pack.zip", "application/zip"
+
+    def studio_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "studio", query)
+                return {"records": rows[:100], "more": len(rows) > 100}
+            story = workflow_entries.version(db, "studio", identity)
+            return {
+                **studio.annotated(story), "id": identity,
+                "formats": studio.FORMATS, "reference_kinds": studio.KINDS,
+            }
+
+    def studio_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action, fields = args["action"], args.get("data", {})
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest story revision before continuing.")
+        if action in {"generate_scene", "review_scene_model"}:
+            return self.studio_local_action(identity, revision, action, fields)
+        with self.tx(write=True) as db:
+            raw = workflow_entries.version(db, "studio", identity) if identity else None
+            if raw and raw["revision"] != revision:
+                raise ValueError("The story changed. Open its latest revision before continuing.")
+            story = {key: value for key, value in raw.items() if key not in {"revision", "saved"}} if raw else None
+            result = studio.apply(story, action, fields)
+            saved = workflow_entries.save(db, "studio", identity, revision, result)
+            if action == "add_scene":
+                scene = result["scenes"][-1]
+                return {"id": saved, "scene": scene["id"], "branch": scene["chosen"]}
+            if action == "fork_scene":
+                scene, _ = studio.scene_and_branch(result, fields.get("scene"), fields.get("branch"))
+                return {"id": saved, "scene": scene["id"], "branch": scene["branches"][-1]["id"]}
+            return {"id": saved}
+
+    def studio_local_action(self, identity, revision, action, fields):
+        if not isinstance(fields, dict) or not identity:
+            raise ValueError("Open a saved scene branch before using the local writer.")
+        with self.tx() as db:
+            raw = workflow_entries.version(db, "studio", identity)
+            if raw["revision"] != revision:
+                raise ValueError("The story changed. Open its latest revision.")
+            story = {key: value for key, value in raw.items() if key not in {"revision", "saved"}}
+        configured = self.harness.roles.get("writer", "")
+        model = configured.removeprefix("ollama:") if configured.startswith("ollama:") else WRITER_MODEL
+        pin = self.harness.config.get("model_digests", {}).get(model, WRITER_DIGEST if model == WRITER_MODEL else None)
+        if action == "generate_scene":
+            request, branch_fields = studio.generation(story, fields, model)
+        else:
+            request = studio.review_request(story, fields, model)
+        try:
+            output = generate(request, timeout=45, expected_digest=pin)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Local writer unavailable. {error}") from error
+        if action == "generate_scene":
+            studio.apply(story, "generated_scene", {**branch_fields, "body": output})
+            scene, _ = studio.scene_and_branch(story, fields.get("scene"), fields.get("branch"))
+            response = {"scene": scene["id"], "branch": scene["branches"][-1]["id"]}
+        else:
+            _, branch = studio.scene_and_branch(story, fields.get("scene"), fields.get("branch"))
+            studio.save_review(story, branch, output)
+            response = {}
+        with self.tx(write=True) as db:
+            saved = workflow_entries.save(db, "studio", identity, revision, story)
+            return {"id": saved, **response}
+
+    def studio_transcription(self, identity, revision):
+        with self.tx() as db:
+            workflow_entries.version(db, "studio", identity, revision)
+
+    def studio_export(self, identity, revision):
+        with self.tx() as db:
+            story = workflow_entries.version(db, "studio", identity, revision)
+        return studio.export(story).encode()
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

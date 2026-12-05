@@ -26,6 +26,8 @@ Open **Paperwork** from **Workflows** to create a reimbursement packet. Attach r
 
 Open **Travel** from **Workflows** to save a trip and attach cached or uploaded confirmations, or add flights and hotels manually. Check departure and arrival dates and their local zones separately. Review original values beside your corrections, then prepare an offline pack with the itinerary, arrival brief, and available documents. The freshness indicator reports checks against local copies.
 
+Open **Studio** from **Workflows** to write fiction, scripts, or game narrative. Save branches and choose one per scene for export. Approve story references as canon before using them in continuity review. Optional dictation and the installed local writer use the open branch and its selected references.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault

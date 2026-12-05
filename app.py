@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path in {
             "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
-            "/api/projects", "/api/practice", "/api/paperwork", "/api/travel",
+            "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio",
         }:
             try:
                 versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel"}
@@ -155,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/practice": self.server.desk.practice_records,
                     "/api/paperwork": self.server.desk.paperwork_records,
                     "/api/travel": self.server.desk.travel_records,
+                    "/api/studio": self.server.desk.studio_records,
                 }[path]
                 if versioned and "revision" in params:
                     [revision] = params["revision"]
@@ -178,6 +179,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
             return self.respond(200, data, mime, filename=filename)
+        if path == "/api/studio-export":
+            try:
+                params = parse_qs(url.query, max_num_fields=2)
+                [identity], [revision] = params.get("id", []), params.get("revision", [])
+                if len(identity) != 32 or len(revision) > 10:
+                    raise ValueError("Choose a saved story revision.")
+                data = self.server.desk.studio_export(identity, int(revision))
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc) or "Choose a saved story revision."})
+            return self.respond(200, data, "text/markdown", filename="story.md")
         if path == "/api/experiment-export":
             try:
                 params = parse_qs(url.query, max_num_fields=2)
@@ -260,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             "/practice.js": ("practice.js", "text/javascript"),
             "/paperwork.js": ("paperwork.js", "text/javascript"),
             "/travel.js": ("travel.js", "text/javascript"),
+            "/studio.js": ("studio.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -335,10 +347,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if parsed.query:
                     params = parse_qs(parsed.query, max_num_fields=2)
-                    [exercise], [revision] = params.get("exercise", []), params.get("revision", [])
-                    if len(exercise) != 32 or not exercise.isalnum() or not 0 < len(revision) <= 10:
-                        raise ValueError("Choose a saved exercise version before recording.")
-                    self.server.desk.practice_transcription(exercise, int(revision))
+                    context = next((key for key in ("exercise", "story") if key in params), "")
+                    [identity], [revision] = params.get(context, []), params.get("revision", [])
+                    if len(identity) != 32 or not identity.isalnum() or not 0 < len(revision) <= 10:
+                        raise ValueError("Choose a saved workspace version before recording.")
+                    check = self.server.desk.practice_transcription if context == "exercise" else self.server.desk.studio_transcription
+                    check(identity, int(revision))
                 else:
                     with self.server.desk.tx() as db:
                         session = get(db, "session")
@@ -391,6 +405,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.desk.paperwork_action(args))
             if args["action"] in {"save_trip", "attach_trip_source", "add_trip_entry", "remove_trip_source", "check_trip", "prepare_trip"}:
                 return self.respond(200, self.server.desk.travel_action(args))
+            if args["action"] in {
+                "save_story", "add_scene", "save_story_fact", "set_story_canon", "rename_scene",
+                "move_scene", "fork_scene", "save_scene_branch", "choose_scene_branch",
+                "review_scene", "review_scene_model", "dismiss_continuity", "generate_scene",
+            }:
+                return self.respond(200, self.server.desk.studio_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",
