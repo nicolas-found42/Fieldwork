@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/reference.md"
 CLI = {
     "app": "app.py",
-    "pages-build": "pages/build.py",
+    "pages-docs": "pages/build_docs.py",
     "managed-devices": "managed_devices.py",
     "managed-workspace": "managed_workspace.py",
     "evaluation": "evaluation.py",

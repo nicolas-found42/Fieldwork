@@ -1,5 +1,6 @@
-"""Render the public Fieldwork manual beside the GitHub Pages demo."""
+"""Build the Fieldwork documentation site."""
 
+import argparse
 import json
 import posixpath
 import shutil
@@ -13,7 +14,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-OUT = ROOT / ".pages/fieldwork/docs"
+SITE = ROOT / ".pages/fieldwork"
+OUT = SITE / "docs"
 THEME = ROOT / "pages/docs-theme"
 REPO = "https://github.com/nicolas-found42/Fieldwork"
 PUBLIC = "https://nicolas-found42.github.io/Fieldwork/"
@@ -38,6 +40,10 @@ GROUPS = {
     },
 }
 PAGES = {"index.md", *(name for group in GROUPS.values() for name in group)}
+SCREENSHOTS = {
+    "screenshots/fieldwork-home.png": (1440, 900),
+    "23-installed-local-models.jpg": (1280, 1192),
+}
 
 
 def route(name):
@@ -100,10 +106,19 @@ def render(name, template, revision):
     base = relative_page("index.html", current)
     for node in content.select("a[href], img[src]"):
         attribute = "href" if node.name == "a" else "src"
+        if node.name == "img":
+            dimensions = SCREENSHOTS.get(node[attribute])
+            if dimensions:
+                node["width"], node["height"] = map(str, dimensions)
+            node["decoding"] = "async"
         node[attribute] = link_to(node[attribute], name, revision)
     for table in content.find_all("table"):
-        wrapper = content.new_tag("div", attrs={"class": "table-scroll"})
+        wrapper = content.new_tag(
+            "div", attrs={"class": "table-scroll", "tabindex": "0"}
+        )
         table.wrap(wrapper)
+    for block in content.find_all("pre"):
+        block["tabindex"] = "0"
     if home:
         paragraph = content.select("p")[1]
         paragraph["class"] = "actions"
@@ -129,29 +144,36 @@ def render(name, template, revision):
         {"id": heading["id"], "text": heading.get_text(" ", strip=True)}
         for heading in content.select("h2[id]")
     ]
-    dest = OUT / current
-    dest.parent.mkdir(parents=True, exist_ok=True)
     intro = content.find("p")
     description = intro.get_text(" ", strip=True)[:240] if intro else title
+    article_intro = ""
+    if toc and not home:
+        article_intro = "".join(
+            str(node.extract()) for node in reversed(list(content.h2.previous_siblings))
+        )
+    dest = OUT / current
+    dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(
         template.render(
             title=title,
             home=home,
+            article_intro=article_intro,
             body=str(content),
             group=section,
+            section_label=GROUPS.get(section, {}).get(name),
             description=description,
             canonical=PUBLIC + "docs/" + current.removesuffix("index.html"),
             navigation=navigation,
             toc=toc if not home else [],
             base=base,
-            demo=base + "../",
             repo=REPO,
             edit_url=f"{REPO}/blob/{revision}/docs/{name}",
         )
     )
     url = current.removesuffix("index.html") or "./"
+    label = GROUPS.get(section, {}).get(name, title)
     return [
-        {"title": title, "section": "", "url": url},
+        {"title": title, "label": label, "section": "", "url": url},
         *[
             {
                 "title": title,
@@ -164,15 +186,19 @@ def render(name, template, revision):
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
-    if OUT.exists():
-        shutil.rmtree(OUT)
+    if SITE.exists():
+        shutil.rmtree(SITE)
     assets = OUT / "assets"
     assets.mkdir(parents=True)
     for file in ("docs.css", "search.js"):
         shutil.copyfile(THEME / file, assets / file)
+    shutil.copyfile(ROOT / "public/favicon.svg", assets / "favicon.svg")
+    shutil.copyfile(THEME.parent / "offline.js", SITE / "offline.js")
+    (SITE / ".nojekyll").touch()
     env = Environment(
         loader=FileSystemLoader(THEME), autoescape=select_autoescape(["html"])
     )
@@ -181,6 +207,11 @@ def main():
         entry for name in sorted(PAGES) for entry in render(name, template, revision)
     ]
     (assets / "search.json").write_text(json.dumps(entries, ensure_ascii=False) + "\n")
+    landing = env.get_template("landing.html")
+    (SITE / "index.html").write_text(landing.render(redirect=True, base="./"))
+    (SITE / "404.html").write_text(
+        landing.render(redirect=False, base=urlsplit(PUBLIC).path)
+    )
     print(f"Built {len(PAGES)} documentation pages in {OUT}")
 
 

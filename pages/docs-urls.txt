@@ -16,6 +16,7 @@ README.md#quick-starts
 README.md#reference
 README.md#review-a-draft-after-reconnecting
 README.md#review-queue
+README.md#screenshots
 README.md#session
 README.md#take-a-simulated-flight
 README.md#try-the-managed-device-emulator
@@ -80,6 +81,7 @@ docs/gtm-agent-prd/#users-and-scenarios
 docs/gtm-agent-prd/#vault-layout
 docs/gtm-agent-prd/#what-happens-on-reconnect
 docs/guides/
+docs/guides/#build-the-documentation
 docs/guides/#build-the-documentation-and-browser-demo
 docs/guides/#connect-your-sources
 docs/guides/#dictate-a-request-on-apple-silicon
@@ -87,6 +89,7 @@ docs/guides/#evaluate-an-installation
 docs/guides/#fieldwork-guides
 docs/guides/#install-a-managed-workspace
 docs/guides/#review-a-draft-after-reconnecting
+docs/guides/#set-up-the-local-model
 docs/guides/#try-the-managed-device-emulator
 docs/guides/#use-the-selected-local-model
 docs/guides/#work-on-an-account-offline
@@ -113,10 +116,18 @@ docs/prototype-research/#personal-workspace-implementation-and-knowledge-garden-
 docs/prototype-research/#phase-1-harness-and-golden-examples
 docs/prototype-research/#synthetic-evaluation
 docs/quick-starts/
+docs/quick-starts/#1-download-and-unpack-fieldwork
+docs/quick-starts/#1-install-apples-command-line-tools
+docs/quick-starts/#2-build-fieldworkapp
+docs/quick-starts/#2-open-terminal-and-check-python
+docs/quick-starts/#3-open-fieldwork-from-the-menu-bar
+docs/quick-starts/#3-start-fieldwork
+docs/quick-starts/#4-save-your-first-note
 docs/quick-starts/#browser-demo
 docs/quick-starts/#build-the-macos-menu-bar-app
 docs/quick-starts/#laptop
 docs/quick-starts/#macos-menu-bar
+docs/quick-starts/#open-fieldwork-on-your-laptop
 docs/quick-starts/#open-the-flight-desk
 docs/quick-starts/#quick-start--browser
 docs/quick-starts/#quick-start--laptop
@@ -367,6 +378,8 @@ docs/reference/#output-task
 docs/reference/#output-white-paper
 docs/reference/#pages-build
 docs/reference/#pages-build-offline
+docs/reference/#pages-docs
+docs/reference/#pagesbuild_docspy
 docs/reference/#pagesbuildpy
 docs/reference/#pagesbuildpy-offline
 docs/reference/#partner-brief

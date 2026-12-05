@@ -1,6 +1,6 @@
 # Fieldwork interface design research
 
-Fieldwork uses the same HTML, CSS, and JavaScript in the laptop server, the macOS WKWebView, and the Pages demo. The primary workflows are starting and resuming a session, turning local evidence into a draft, and checking that evidence before approval. The visual review used fictional accounts and a disposable laptop workspace.
+Fieldwork uses the same HTML, CSS, and JavaScript in the laptop server and the macOS WKWebView. The primary workflows are starting and resuming a session, turning local evidence into a draft, and checking that evidence before approval. The visual review used fictional accounts and a disposable laptop workspace.
 
 ## Product references
 
@@ -16,7 +16,7 @@ The review inspected six first-party images and 24 headless public-site captures
 
 [Awesome CSS](https://github.com/awesome-css-group/awesome-css#readme) surfaced [Every Layout's sidebar](https://every-layout.dev/layouts/sidebar/#the-solution). Its minimum readable main column informed the desktop composition and stacked evidence layout. [Awesome Design Tools](https://github.com/goabstract/Awesome-Design-Tools#animation-tools) surfaced [Lottie](https://github.com/airbnb/lottie-web#html-player-installation) and [Rive](https://rive.app/docs/runtimes/web/web-js). The research also examined [Motion](https://motion.dev/docs/animate) and [WebKit's View Transitions](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/#view-transitions). Those runtimes were evaluated through their public documentation.
 
-Fieldwork uses short CSS and Web Animations transitions for presses, route changes, and review entry. Reduced-motion mode keeps the state labels and press feedback. The cover is a local Canvas drawing built from synthetic contour geometry. The semantically named navigation uses a small [Lucide](https://lucide.dev/icons/) subset. [Fraunces](https://github.com/google/fonts/tree/main/ofl/fraunces) carries page and draft titles and [Geist](https://github.com/vercel/geist-font) carries controls and reading text. The fonts, icon subset, and license texts ship with the application. The Pages and laptop asset lists serve the same relative resources.
+Fieldwork uses short CSS and Web Animations transitions for presses, route changes, and review entry. Reduced-motion mode keeps the state labels and press feedback. The cover is a local Canvas drawing built from synthetic contour geometry. The semantically named navigation uses a small [Lucide](https://lucide.dev/icons/) subset. [Fraunces](https://github.com/google/fonts/tree/main/ofl/fraunces) carries page and draft titles and [Geist](https://github.com/vercel/geist-font) carries controls and reading text. The fonts, icon subset, and license texts ship with the application. The laptop service and native bundle use the same relative UI resources.
 
 ## Verification
 

@@ -1,10 +1,10 @@
 # Fieldwork documentation
 
-Turn meeting notes and account records into drafts on your laptop, even when you lose your connection. Review each draft beside its sources before you approve delivery.
+Use Fieldwork on your own computer to turn meeting notes and account records into drafts. Review a draft alongside its sources before you approve delivery.
 
-[Choose a quick start](quick-starts.md) · [Open the browser demo](https://nicolas-found42.github.io/Fieldwork/)
+[Start on a laptop](quick-starts.md#laptop) · [Use the macOS menu bar](quick-starts.md#macos-menu-bar)
 
-[![Fieldwork gtm-agent tab with an account session, source records, and recent drafts](flight-desk.png)](flight-desk.png)
+[![Fieldwork Home with navigation to gtm-agent, Review queue, and Vault](screenshots/fieldwork-home.png)](screenshots/fieldwork-home.png)
 
 ## Find your way around
 
@@ -16,4 +16,4 @@ Turn meeting notes and account records into drafts on your laptop, even when you
 
 ## See what has been tested
 
-The [offline acceptance report](workspace-review/offline-acceptance.md) shows how much editing the measured drafts needed. The [screenshot gallery](workspace-review/README.md) follows the same workflows through the app and its exported documents.
+The [offline acceptance report](workspace-review/offline-acceptance.md) shows how much editing the measured drafts needed. The [screenshot gallery](workspace-review/README.md) follows workflows through the app and its exported documents.

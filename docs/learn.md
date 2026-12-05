@@ -6,9 +6,7 @@ A customer asks for a recap after your laptop loses its connection. You still ne
 
 Open **Home** to enter your workspace. **gtm-agent** is where you work on an account. Vault, Connections, Review queue, and Activity are available from every tab. The vault contains records for the whole workspace. You can visit a shared tool and return to the account and session you had open.
 
-Your workspace is the collection of records and settings that Fieldwork uses. The [browser demo](quick-starts.md#browser-demo) and your [laptop workspace](quick-starts.md#laptop) have separate data. The demo starts with fictional accounts. The laptop opens your selected workspace and can work with sources you have saved or synced. Administrators can enroll a separate [managed workspace](managed-pilot.md).
-
-For example, use the demo to practice reviewing a draft while keeping your laptop workspace for customer work. See where each mode stores data before choosing how to launch it. [Workspace launch and storage](reference.md#app)
+Your workspace holds the records and settings you use in Fieldwork. The laptop app keeps its vault and workspace data on the computer running it. Administrators can enroll a separate [managed workspace](managed-pilot.md). See [workspace launch and storage](reference.md#app) for the available locations.
 
 ## Vault
 
@@ -36,6 +34,6 @@ For example, if a draft says someone agreed to a date, check the conversation be
 
 ## Delivery
 
-Once you approve a draft, Fieldwork records the decision and prepares the selected delivery. **Activity** shows its status and the provider receipt when one is available. Delivery through a real provider depends on its connection and permissions. The browser demo records approvals and simulated delivery locally.
+Once you approve a draft, Fieldwork records the decision and prepares the selected delivery. **Activity** shows its status and the provider receipt when one is available. Delivery through a real provider depends on its connection and permissions.
 
 For example, approving a follow-up uses [Gmail drafts](reference.md#output-email) by default. Check **Activity** to see when [Gmail](reference.md#connector-gmail) reports that the draft was created. [Review and resume delivery](guides.md#review-a-draft-after-reconnecting) · [Delivery destinations](reference.md#destinations)

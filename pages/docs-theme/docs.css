@@ -1,10 +1,12 @@
 :root {
   color-scheme: light;
-  --paper: #fbfaf5;
+  --paper: #f6f8f4;
   --ink: #21382f;
   --faint: #dde1d4;
   --muted: #586a60;
   --link: #275e46;
+  --control-border: #748a7e;
+  --focus: #a16d26;
   --serif: "Iowan Old Style", Baskerville, Georgia, serif;
   --sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -20,6 +22,10 @@ body {
   color: var(--ink);
   font: 16px/1.62 var(--sans);
 }
+::selection {
+  background: #dce6bf;
+  color: var(--ink);
+}
 a {
   color: var(--link);
   text-underline-offset: 0.2em;
@@ -30,8 +36,9 @@ a:hover {
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
-summary:focus-visible {
-  outline: 3px solid #ba8237;
+summary:focus-visible,
+article [tabindex]:focus-visible {
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
 .skip {
@@ -71,7 +78,7 @@ summary:focus-visible {
   align-items: center;
   gap: 0.42rem;
   font: 600 1.85rem/1 var(--serif);
-  letter-spacing: -0.06em;
+  letter-spacing: -0.04em;
 }
 .brand i {
   font: italic bold 1.44rem/1 var(--serif);
@@ -107,6 +114,12 @@ summary:focus-visible {
 .layout:has(.outline) {
   grid-template-columns: 202px minmax(0, 1fr) 158px;
 }
+.layout > main {
+  grid-area: 1 / 2;
+}
+.outline {
+  grid-area: 1 / 3;
+}
 .side,
 .outline {
   position: sticky;
@@ -114,10 +127,13 @@ summary:focus-visible {
   align-self: start;
   max-height: 100vh;
   overflow: auto;
-  padding: 2.25rem 0;
+  padding: 2.25rem 5px;
+  margin-inline: -5px;
 }
 .side nav ul,
-.outline ul {
+.outline ul,
+.inline-outline ul,
+#results {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -131,7 +147,8 @@ summary:focus-visible {
   margin: 1.55rem 0 0.4rem;
 }
 .side a,
-.outline a {
+.outline a,
+.inline-outline a {
   display: block;
   text-decoration: none;
   line-height: 1.4;
@@ -146,33 +163,25 @@ summary:focus-visible {
   background: #e5eddf;
 }
 .side a:hover,
-.outline a:hover {
+.outline a:hover,
+.inline-outline a:hover {
   background: #eef0e7;
 }
 .search-box {
-  display: flex;
-  align-items: center;
-  border: 1px solid #bbc4b7;
+  display: block;
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   background: white;
-  padding-right: 0.6rem;
-}
-.search-box input {
-  border: 0;
-  background: none;
-  padding: 0.65rem 0.7rem;
+  padding: 0.55rem 0.7rem;
   font: inherit;
-  font-size: 0.9rem;
-  width: 100%;
-  min-width: 0;
   color: var(--ink);
+  caret-color: var(--link);
 }
-kbd {
-  font: 12px monospace;
+.search-box::placeholder {
   color: var(--muted);
-  border: 1px solid var(--faint);
-  padding: 0.02rem 0.35rem;
-  border-radius: 4px;
+  opacity: 1;
 }
 .search-label {
   position: absolute;
@@ -181,22 +190,38 @@ kbd {
   width: 1px;
   overflow: hidden;
 }
-#results {
+.search-status {
+  margin: 0.45rem 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.search-status:empty {
+  margin: 0;
+}
+#results:not([hidden]) {
+  max-height: 18rem;
+  overflow: auto;
   padding: 0.45rem;
   background: #fff;
   border: 1px solid var(--faint);
-  margin-top: 4px;
   border-radius: 5px;
 }
 #results a {
   font-size: 0.81rem;
 }
-.mobile-toggle {
+.mobile-toggle,
+article .inline-outline {
   display: none;
 }
 main {
   padding: 2.4rem 0 3.5rem;
   min-width: 0;
+}
+.site-message {
+  max-width: 38rem;
+  margin-inline: auto;
+  padding-inline: 1.25rem;
 }
 .reading {
   max-width: 56rem;
@@ -212,7 +237,7 @@ main {
   padding: 0 0.4rem;
 }
 .crumb a {
-  text-decoration: none;
+  text-decoration-thickness: 1px;
 }
 .outline h2 {
   margin-top: 0.2rem;
@@ -229,7 +254,7 @@ h3,
 h4 {
   color: var(--ink);
   line-height: 1.18;
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 article h1,
 article h2 {
@@ -255,6 +280,10 @@ article h4 {
 article p,
 article li {
   overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+article > :is(p, ul, ol) {
+  max-width: 55ch;
 }
 article p {
   margin: 0.75rem 0 1rem;
@@ -270,6 +299,7 @@ article img {
   border-radius: 6px;
 }
 article h1 + p {
+  max-width: 60ch;
   color: #465f50;
   font-size: 1.12rem;
   line-height: 1.55;
@@ -372,6 +402,7 @@ main footer {
 }
 .home .preview {
   margin: 0;
+  max-width: 46rem;
   background: #e9eee1;
   padding: clamp(0.7rem, 2vw, 1.5rem);
   border: 1px solid var(--faint);
@@ -384,8 +415,7 @@ main footer {
 .home table td:first-child {
   font-weight: 600;
 }
-html:not(.has-js) .search-box,
-html:not(.has-js) .search-label {
+html:not(.has-js) .manual-search {
   display: none;
 }
 @media (max-width: 1160px) {
@@ -395,6 +425,20 @@ html:not(.has-js) .search-label {
   .outline {
     display: none;
   }
+  article .inline-outline {
+    display: block;
+  }
+}
+article .inline-outline {
+  max-width: 55ch;
+  padding: 0.25rem 0.8rem;
+}
+.inline-outline summary {
+  line-height: 1.4;
+  padding-block: 0.675rem;
+}
+.inline-outline nav {
+  padding-block: 0.25rem;
 }
 @media (max-width: 740px) {
   .top-inner {
@@ -417,24 +461,37 @@ html:not(.has-js) .search-label {
   .side {
     position: static;
     max-height: none;
-    padding: 0.7rem 0;
+    padding-block: 0.7rem;
     border-bottom: 1px solid var(--faint);
   }
   .has-js .mobile-toggle {
     display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: 1rem;
     width: 100%;
+    min-height: 44px;
     background: transparent;
     border: 0;
     color: var(--ink);
     font: 600 0.92rem var(--sans);
-    padding: 0.3rem 0;
+    margin-top: 0.25rem;
+    padding: 0.3rem 0.5rem;
+    cursor: pointer;
+  }
+  .mobile-toggle::after {
+    content: "";
+    width: 0.42rem;
+    height: 0.42rem;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+  }
+  .mobile-toggle[aria-expanded="true"]::after {
+    transform: rotate(225deg);
   }
   .has-js .side:has(.mobile-toggle[aria-expanded="false"]) #sidebar-menu {
     display: none;
-  }
-  #sidebar-menu {
-    padding: 0.8rem 0;
   }
   .side h2 {
     margin-top: 0.8rem;
@@ -451,11 +508,12 @@ html:not(.has-js) .search-label {
   .home .actions {
     margin: 1rem 0 1.3rem;
   }
-  body {
-    font-size: 15px;
-  }
   .top nav a,
-  .side a {
+  .side a,
+  .inline-outline a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
     padding-top: 0.45rem;
     padding-bottom: 0.45rem;
   }
@@ -467,6 +525,7 @@ html:not(.has-js) .search-label {
   .top,
   .side,
   .outline,
+  .inline-outline,
   .crumb,
   footer,
   .actions {

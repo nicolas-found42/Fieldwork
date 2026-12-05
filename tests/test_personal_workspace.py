@@ -386,7 +386,9 @@ class PersonalWorkspaceTest(unittest.TestCase):
             demo = Desk(demo_dir)
             with demo.tx(write=True) as db:
                 db.execute("delete from settings where key='workspace_mode'")
-            legacy = Desk(demo_dir, mode="workspace")
+            with self.assertRaisesRegex(ValueError, "retired demo workspace"):
+                Desk(demo_dir, mode="workspace")
+            legacy = Desk(demo_dir)
             self.assertEqual(legacy.mode, "demo")
             self.assertIsNone(legacy.deliveries)
 

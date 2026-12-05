@@ -1,11 +1,10 @@
-// Headless review of the real Pages artifact and the laptop server with disposable data.
+// Headless review of the laptop app using empty and populated disposable workspaces.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { on, once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -17,28 +16,29 @@ const challenge = process.argv.includes("--challenge");
 const axePath = process.env.AXE_PATH;
 const accessibility = process.argv.includes("--accessibility");
 assert.ok(!accessibility || axePath, "Point AXE_PATH to axe-core/axe.min.js for the accessibility check.");
-const root = resolve(".pages/fieldwork");
-const mime = {
-  ".css": "text/css", ".html": "text/html", ".js": "text/javascript",
-  ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
-  ".woff2": "font/woff2", ".svg": "image/svg+xml",
-};
-const server = createServer(async (req, res) => {
-  const path = resolve(root, "." + new URL(req.url, "http://localhost").pathname);
-  if (path !== root && !path.startsWith(root + sep)) return res.writeHead(403).end();
-  const file = path === root ? join(root, "index.html") : path;
-  try {
-    const content = await readFile(file);
-    res.writeHead(200, { "Content-Type": mime[extname(file)] || "application/octet-stream" });
-    res.end(content);
-  } catch { res.writeHead(404).end(); }
-});
 const data = await mkdtemp(join(tmpdir(), "fieldwork-visual-"));
-const local = spawn(process.env.PYTHON || "python3", [
-  "app.py", "--data", data, "--writer", "recorded", "--port", "0",
-], { stdio: ["ignore", "pipe", "inherit"] });
-const localExit = once(local, "exit");
-const lines = createInterface({ input: local.stdout });
+const python = process.env.PYTHON || "python3";
+const children = [];
+
+async function openWorkspace(directory) {
+  const child = spawn(python, ["app.py", "--data", directory, "--writer", "recorded", "--port", "0"],
+    { stdio: ["ignore", "pipe", "inherit"] });
+  children.push({ child, exited: once(child, "exit") });
+  const lines = createInterface({ input: child.stdout });
+  const start = new AbortController();
+  const deadline = setTimeout(() => start.abort(), 15000);
+  try {
+    for await (const [line] of on(lines, "line", { signal: start.signal, close: ["close"] })) {
+      const url = line.match(/^Fieldwork is ready at (http:\/\/127\.0\.0\.1:\d+\/$)/)?.[1];
+      if (url) return url;
+    }
+    throw Error("The laptop workspace did not start.");
+  } finally {
+    clearTimeout(deadline);
+    lines.close();
+  }
+}
+
 let browser;
 const errors = [];
 const accessibilityFailures = [];
@@ -100,29 +100,39 @@ function listen(page) {
 const focused = locator => locator.evaluate(el => el === document.activeElement);
 try {
   await mkdir(output, { recursive: true });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const start = new AbortController();
-  const deadline = setTimeout(() => start.abort(), 10000);
-  let localURL;
-  try {
-    for await (const [line] of on(lines, "line", { signal: start.signal, close: ["close"] })) {
-      localURL = line.match(/^Fieldwork is ready at (http:\/\/127\.0\.0\.1:\d+\/$)/)?.[1];
-      if (localURL) break;
-    }
-  } finally {
-    clearTimeout(deadline);
-  }
-  assert.ok(localURL, "laptop server started");
+  const populated = join(data, "populated");
+  await mkdir(populated);
+  execFileSync(python, ["-c", String.raw`
+import sys
+from pathlib import Path
+
+from desk import Desk
+from scenarios import CASES, source_records
+
+case = CASES["fenwick"]
+workspace = Path(sys.argv[1])
+sources = workspace.parent / "source-notes"
+sources.mkdir()
+for record in source_records(dict.fromkeys(CASES, 0)):
+    if record["org"] != case["org"]:
+        continue
+    metadata = "\n".join(f"{key}: {record[key]}" for key in ("org", "person", "email"))
+    note = f"---\n{metadata}\n---\n# {record['title']}\n\n{record['body']}\n"
+    (sources / f"{record['id']}.md").write_text(note)
+desk = Desk(workspace, mode="workspace")
+desk.action("configure_connection", {"source": "Local folders", "options": {"paths": [str(sources)]}})
+desk.sync_workspace(False)
+`, populated], { stdio: "inherit" });
+  const base = await openWorkspace(populated);
+  const localURL = await openWorkspace(join(data, "empty"));
   const useWebKit = process.argv.includes("--webkit");
   browser = await (useWebKit ? webkit : chromium).launch({
     headless: true, executablePath: useWebKit ? undefined : process.env.CHROME_BIN,
   });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, bypassCSP: accessibility });
   const page = await context.newPage();
   listen(page);
-  const base = "http://127.0.0.1:" + server.address().port + "/";
-  await page.route("**/runtime/pyodide.mjs", async route => {
+  await page.route("**/api/state?view=desktop", async route => {
     await screenshot(page, "01-loading");
     if (accessibility) {
       const motion = await page.locator(".loading-track").evaluate(el => {
@@ -132,7 +142,7 @@ try {
       assert.ok(Number.isFinite(motion) && motion <= 5);
     }
     await route.continue();
-  });
+  }, { times: 1 });
   await page.goto(base);
   const home = page.getByRole("heading", { name: "Home", exact: true });
   await home.waitFor({ timeout: 60000 });
@@ -159,7 +169,7 @@ try {
       }));
     });
     assert.deepEqual(fonts, [["Fraunces", ["loaded"]], ["Geist", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
-    console.log("Local cover and workspace fonts loaded from the Pages artifact");
+    console.log("Local cover and workspace fonts loaded from the laptop service");
   }
   const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
   await open.hover();
@@ -195,7 +205,7 @@ try {
   await screenshot(page, "07-queue-empty");
   await go(page, "gtm-agent");
   await screenshot(page, "08-session-closed");
-  await page.locator("#account").selectOption("fenwick");
+  await page.locator("#account").selectOption({ label: "Fenwick Supply" });
   const startSession = page.getByRole("button", { name: "Start session", exact: true });
   await startSession.focus();
   await page.keyboard.press("Control+Alt+Space");
@@ -221,15 +231,15 @@ try {
   await widthCheck(page, "Active composer 390");
   await screenshot(page, "10-session-mobile");
   if (!baseline) {
-    const runTop = (await page.getByRole("button", { name: "Run request", exact: true }).boundingBox()).y;
-    console.log("Active composer Run top", runTop);
-    assert.ok(runTop < 650,
-      "active request in first phone viewport");
+    const run = await page.getByRole("button", { name: "Run request", exact: true }).boundingBox();
+    assert.ok(run && run.y >= 0 && run.y + run.height <= page.viewportSize().height,
+      "Run request fits in the first phone viewport");
   }
   await resize(page, 1440);
-  const offline = page.getByRole("button", { name: "Go offline", exact: true });
-  if (await offline.isVisible()) await offline.click();
-  await page.getByRole("button", { name: "Reconnect & sync", exact: true }).waitFor();
+  await go(page, "Connections");
+  await page.getByRole("button", { name: "Pause sync", exact: true }).click();
+  await page.getByRole("button", { name: "Resume sync", exact: true }).waitFor();
+  await go(page, "gtm-agent");
   const composer = page.locator("#composer");
   await composer.fill("Create a sales deck for the partner meeting.");
   await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
@@ -237,8 +247,8 @@ try {
   await draft.waitFor();
   await screenshot(page, "11-session-drafting");
   await page.waitForFunction(async () => {
-    const { exchange } = await import("./browser-client.js");
-    const job = (await exchange(null)).jobs.find(job => job.kind === "deck");
+    const state = await (await fetch("/api/state?view=desktop")).json();
+    const job = state.jobs.find(job => job.kind === "deck");
     return ["ready", "blocked"].includes(job?.stage);
   }, null, { polling: 250, timeout: 30000 });
   await go(page, "Review queue");
@@ -465,8 +475,7 @@ try {
   console.log("Headless visuals: loading, focus, press, resize, session, draft, review, source return, search and workspace settings.");
 } finally {
   await browser?.close();
-  server.close();
-  local.kill();
-  await localExit;
+  for (const { child } of children) child.kill();
+  await Promise.all(children.map(({ exited }) => exited));
   await rm(data, { force: true, recursive: true });
 }

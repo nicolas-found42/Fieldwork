@@ -1,91 +1,83 @@
 # Fieldwork
 
-Fieldwork is a workspace for working with local records. Open **Home** to get started. In **gtm-agent**, turn meeting notes and account records into follow-ups, briefs, and sales decks while offline. Use the shared **Review queue** to check drafts against their sources before approval.
+Fieldwork runs on your computer. Use it to turn meeting notes and account records into follow-ups, briefs, and sales decks. Review the draft and its sources before approving delivery.
 
-[Read the documentation](https://nicolas-found42.github.io/Fieldwork/docs/) · [Try the browser demo](https://nicolas-found42.github.io/Fieldwork/) · [See measured draft quality](docs/workspace-review/offline-acceptance.md) · [Browse the laptop screenshots](docs/workspace-review/README.md)
-
-[![Fieldwork’s gtm-agent tab showing a Fenwick Supply session, account context, and a sales presentation](docs/flight-desk.png)](https://nicolas-found42.github.io/Fieldwork/)
+[Read the Fieldwork manual](https://nicolas-found42.github.io/Fieldwork/docs/) · [Start on a laptop](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#laptop) · [Use the macOS menu bar](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar)
 
 ## Quick starts
 
 <a name="browser-demo"></a>
-
-### Quick start — browser
-
-[Download a deck from the fictional browser workspace](docs/quick-starts.md#browser-demo).
-
+<a name="quick-start--browser"></a>
 <a name="open-the-flight-desk"></a>
 
 ### Quick start — laptop
 
-[Run the Python server and add local sources](docs/quick-starts.md#laptop).
+1. [Download the Fieldwork ZIP](https://github.com/nicolas-found42/Fieldwork/archive/refs/heads/main.zip). Unzip it and move **Fieldwork-main** into your home folder. On a Mac, open Finder and choose **Go → Home**.
+2. Open **Terminal**. On a Mac, press **Command–Space**, type **Terminal**, then press **Return**. Paste the line below and press **Return**. Look for Python 3.11 or newer.
+
+   ```sh
+   python3 --version
+   ```
+
+   If you need Python or want help finding the folder, use the [step-by-step setup guide](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#laptop).
+
+3. Paste and run the two lines for your system, one at a time.
+
+   **On macOS**
+
+   ```sh
+   cd "$HOME/Fieldwork-main"
+   python3 app.py --writer recorded
+   ```
+
+   **On Linux**
+
+   ```sh
+   cd "$HOME/Fieldwork-main"
+   python3 app.py --data "$HOME/fieldwork-workspace" --writer recorded
+   ```
+
+4. Open the address that appears after **Fieldwork is ready at**. Leave Terminal open while you work. To stop Fieldwork, click Terminal and press **Control–C**.
 
 ### Quick start — macOS menu bar
 
-[Build and open the native app from a source checkout](docs/quick-starts.md#macos-menu-bar).
+The [macOS instructions](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar) walk you through building Fieldwork.app, opening it from Finder, and using the Fieldwork menu to open your workspace.
+
+## Screenshots
+
+**Home** opens the work session, review queue, and vault.
+
+![Fieldwork Home with navigation to gtm-agent, Review queue, and Vault](docs/screenshots/fieldwork-home.png)
+
+**Draft review** shows draft copy beside its evidence and review controls. The account and records in this capture are fictional.
+
+![Fieldwork draft review with a sales presentation and its evidence panel open](docs/screenshots/fieldwork-review.png)
 
 ## Learn
 
-[Learn Fieldwork](docs/learn.md) follows a request through the workspace, evidence, review, and delivery.
+[Learn Fieldwork](https://nicolas-found42.github.io/Fieldwork/docs/learn/) follows a request from the workspace through review and delivery.
 
-### Vault
-
-[Find source records and local notes](docs/learn.md#vault).
-
-### Session
-
-[Keep an account’s requests and notes together](docs/learn.md#session).
-
-### Review queue
-
-[Check draft copy and citations before approval](docs/learn.md#review-queue).
+- <a name="vault"></a>[Vault](https://nicolas-found42.github.io/Fieldwork/docs/learn/#vault) holds the source records and notes available to Fieldwork.
+- <a name="session"></a>[Session](https://nicolas-found42.github.io/Fieldwork/docs/learn/#session) keeps an account’s requests and notes together.
+- <a name="review-queue"></a>[Review queue](https://nicolas-found42.github.io/Fieldwork/docs/learn/#review-queue) is where you check drafts against their sources before approval.
 
 <a name="take-a-simulated-flight"></a>
+<a name="try-the-managed-device-emulator"></a>
 
 ## Guides
 
-[See the Fieldwork guides](docs/guides.md) for source connections, offline work, and release checks.
-
-### Review a draft after reconnecting
-
-[Check evidence changes and resume delivery](docs/guides.md#review-a-draft-after-reconnecting).
-
-### Use the selected local model
-
-[Check installed model revisions and inspect a draft’s local trace](docs/guides.md#use-the-selected-local-model).
-
-### Dictate a request on Apple Silicon
-
-[Install the local speech engine and use a voice session](docs/guides.md#dictate-a-request-on-apple-silicon).
-
-### Install a managed workspace
-
-[Enroll a laptop with an administrator’s signed policy](docs/managed-pilot.md#install-on-a-mac).
-
-### Try the managed-device emulator
-
-[Enroll a fictional laptop in a disposable lab](docs/guides.md#try-the-managed-device-emulator).
-
-### Evaluate an installation
-
-[Review your workspace’s measurements and run development checks](docs/guides.md#evaluate-an-installation).
+- [Connect your files and accounts](https://nicolas-found42.github.io/Fieldwork/docs/guides/#connect-your-sources).
+- <a name="review-a-draft-after-reconnecting"></a>[Review a draft after reconnecting](https://nicolas-found42.github.io/Fieldwork/docs/guides/#review-a-draft-after-reconnecting).
+- <a name="use-the-selected-local-model"></a>[Set up and check the local model](https://nicolas-found42.github.io/Fieldwork/docs/guides/#use-the-selected-local-model).
+- <a name="dictate-a-request-on-apple-silicon"></a>[Dictate a request on Apple Silicon](https://nicolas-found42.github.io/Fieldwork/docs/guides/#dictate-a-request-on-apple-silicon).
+- <a name="install-a-managed-workspace"></a>[Install an administrator-managed workspace](https://nicolas-found42.github.io/Fieldwork/docs/managed-pilot/#install-on-a-mac).
+- <a name="evaluate-an-installation"></a>[Evaluate an installation](https://nicolas-found42.github.io/Fieldwork/docs/guides/#evaluate-an-installation).
 
 <a name="vault-models-and-adapters"></a>
 
 ## Reference
 
-### Workspace storage
-
-[Choose an app launch and storage mode](docs/reference.md#app).
-
-### Writer settings
-
-[Choose a writer mode](docs/reference.md#app-writer) and [configure model roles, limits, and voice](docs/prototype-research.md#phase-1-harness-and-golden-examples).
-
-### Downloads and destinations
-
-[See available downloads](docs/reference.md#downloads) and [approval destinations](docs/reference.md#destinations).
-
-### Browser build and deployment
-
-[Build and check the browser app and documentation](docs/guides.md#build-the-documentation-and-browser-demo).
+- <a name="workspace-storage"></a>[Workspace storage](https://nicolas-found42.github.io/Fieldwork/docs/reference/#app) and <a name="writer-settings"></a>[writer settings](https://nicolas-found42.github.io/Fieldwork/docs/reference/#app-writer).
+- <a name="downloads-and-destinations"></a>[Download formats and delivery destinations](https://nicolas-found42.github.io/Fieldwork/docs/reference/#downloads).
+- <a name="browser-build-and-deployment"></a>[Build and check the documentation site](https://nicolas-found42.github.io/Fieldwork/docs/guides/#build-the-documentation).
+- [Measured draft quality](https://nicolas-found42.github.io/Fieldwork/docs/workspace-review/offline-acceptance/) and [screenshot gallery](https://nicolas-found42.github.io/Fieldwork/docs/workspace-review/).

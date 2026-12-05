@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% if redirect %}<meta http-equiv="refresh" content="0; url=./docs/">{% endif %}
+    <link rel="icon" href="{{ base }}docs/assets/favicon.svg">
+    <link rel="stylesheet" href="{{ base }}docs/assets/docs.css">
+    <title>{{ "Fieldwork documentation" if redirect else "Page not found · Fieldwork" }}</title>
+  </head>
+  <body>
+    <main class="site-message">
+      <h1>{{ "Fieldwork documentation" if redirect else "Page not found" }}</h1>
+      {% if not redirect %}<p>Use the manual to find the current instructions.</p>{% endif %}
+      <a href="{{ base }}docs/">Open the Fieldwork manual</a>
+    </main>
+  </body>
+</html>

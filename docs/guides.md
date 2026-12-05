@@ -6,9 +6,10 @@ Use the [quick starts](quick-starts.md) to open Fieldwork for the first time.
 
 Add local documents or prepare provider connections for later authorization. The files and records you import appear in your [vault](learn.md#vault).
 
-1. Open **Connections** in the laptop workspace. Select [**Local folders**](reference.md#connector-folders) and enter the absolute paths of the folders you want Fieldwork to watch.
-2. For a provider, follow the [account connection guide](connect-account-sources.md). You can save its configuration before the account owner authorizes it.
-3. Open **Vault** and search for a known document or conversation to confirm that it imported. **Connections** shows sync status and import errors.
+1. Choose a folder on this computer that contains the files you want to import. On macOS, select the folder in Finder and press **Option–Command–C** to copy its full path. On Linux, copy the full path from your file manager.
+2. In Fieldwork open **Connections** and find [**Local folders**](reference.md#connector-folders). Choose **Set up**, paste the full path into **Folder paths**, and choose **Save setup**. Use one path per line.
+3. Open **Vault** and search for a file you know is in that folder. If it does not appear, return to **Connections** to check the import status.
+4. If your records are in an online service, use the [account connection guide](connect-account-sources.md).
 
 ## Work on an account offline
 
@@ -28,13 +29,23 @@ Check the latest evidence and approve a draft from the [Review queue](learn.md#r
 3. Review the findings, choose the destination when the draft offers one, and approve. See the [delivery destinations](reference.md#destinations) for the action the approval requests.
 4. Open **Activity** to check the provider result. If the destination is waiting for setup, complete the connection and choose **Continue delivery**. [Delivery](learn.md#delivery)
 
-## Use the selected local model
+<a name="use-the-selected-local-model"></a>
 
-Check which model is available on your [workspace](learn.md#workspace) before drafting offline.
+## Set up the local model
 
-1. Install and start the local runtime with the [laptop quick start](quick-starts.md#laptop).
-2. Open **Settings → Check local models** to see which configured roles are available and which model revision each role uses. See the [writer modes](reference.md#app-writer) for the launch options.
-3. Open a completed draft and expand **Local job trace** to inspect the model or fallback used for that draft. [Draft](learn.md#draft)
+Install the models while you have an internet connection. Once they are downloaded, Fieldwork can use them on this computer when you are offline.
+
+1. Install [Ollama](https://ollama.com/download). Open Ollama on macOS or start its local service using the instructions for your system.
+2. Open Terminal and run these commands one at a time. Wait for each download to finish.
+
+   ```sh
+   ollama pull gemma4:26b
+   ollama pull all-minilm:22m
+   ```
+
+3. If you started Fieldwork from Terminal, stop it with **Control–C**. Start it the same way again and omit the [recorded writer option](reference.md#app-writer). The menu bar app uses the model writer by default.
+4. In Fieldwork, open **Settings** and choose **Check local models**. If a model is missing, check that Ollama is running and that the download completed.
+5. Open a completed [draft](learn.md#draft) and expand **Local job trace** to see which model or fallback it used.
 
 ## Dictate a request on Apple Silicon
 
@@ -55,18 +66,7 @@ python3.12 -m venv .voice
 
 Follow the [managed pilot guide](managed-pilot.md) to enroll a separate [workspace](learn.md#workspace) and publish its signed source policy. Use its [Mac installation steps](managed-pilot.md#install-on-a-mac) to launch the enrolled copy.
 
-## Try the managed-device emulator
-
-Enroll a fictional laptop in a disposable [workspace](learn.md#workspace). From a source checkout, use the [device emulator](reference.md#managed-devices) to [initialize](reference.md#managed-devices-init) a [lab folder](reference.md#managed-devices-lab) and [enroll](reference.md#managed-devices-enroll) a device. Start the [Python server](reference.md#app) for the [lab](reference.md#app-managed-lab) and [device ID](reference.md#app-device).
-
-```sh
-lab="$(mktemp -d)/pilot"
-python3 managed_devices.py --lab "$lab" init
-python3 managed_devices.py --lab "$lab" enroll rep-laptop
-python3 app.py --managed-lab "$lab" --device rep-laptop
-```
-
-Open the loopback address the last command prints. Use the lab status command in the shell that defines `lab` to list its devices. See the [managed pilot guide](managed-pilot.md) for real enrollment and revocation. [Lab status command](reference.md#managed-devices-status) · [Open an enrolled emulator device](reference.md#app-managed-lab)
+<a name="try-the-managed-device-emulator"></a>
 
 ## Evaluate an installation
 
@@ -83,18 +83,19 @@ python3 -m harness
 
 See [`harness`](reference.md#harness) to run a different local corpus.
 
-## Build the documentation and browser demo
+<a name="build-the-documentation-and-browser-demo"></a>
 
-Build and check both sites from a source checkout. The browser build can download the pinned runtime on its first run. [Browser build reference](reference.md#pages-build)
+## Build the documentation
+
+Build and check the manual from the Fieldwork source folder. GitHub Pages publishes this static documentation site. [Documentation build command](reference.md#pages-docs)
 
 ```sh
 python3 -m venv .pages/docs-env
 .pages/docs-env/bin/python -m pip install -r pages/docs-requirements.txt
-.pages/docs-env/bin/python pages/build.py
 .pages/docs-env/bin/python pages/build_docs.py
 .pages/docs-env/bin/python pages/check_reference.py
 .pages/docs-env/bin/python pages/check_docs.py
 python3 -m http.server --bind 127.0.0.1 --directory .pages/fieldwork 8000
 ```
 
-Open the [app preview](http://127.0.0.1:8000/) or the [documentation preview](http://127.0.0.1:8000/docs/). Each push to `main` checks, builds, and deploys both through the [Pages workflow](https://github.com/nicolas-found42/Fieldwork/actions/workflows/pages.yml).
+Open the [documentation preview](http://127.0.0.1:8000/docs/). Press **Control–C** in Terminal to stop it. The [Pages workflow](https://github.com/nicolas-found42/Fieldwork/actions/workflows/pages.yml) checks the manual on pull requests and deploys it from the main branch.

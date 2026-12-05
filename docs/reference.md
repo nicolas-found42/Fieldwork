@@ -4,7 +4,14 @@ Find launch options, local commands, downloads, and source connectors. Start wit
 
 ## Launch
 
-The four location flags are mutually exclusive. [Desktop environment variables](#environment-variables) offer equivalent settings for the native app.
+Choose at most one workspace location flag. [Desktop environment variables](#environment-variables) offer equivalent settings for the native app.
+
+<a id="app-managed-lab"></a>
+<a id="apppy-managed-lab"></a>
+<a id="app-device"></a>
+<a id="apppy-device"></a>
+<a id="app-demo"></a>
+<a id="apppy-demo"></a>
 
 <a id="app"></a>
 ### app.py
@@ -27,31 +34,10 @@ Open or create the macOS sparse bundle at `PATH`. The default personal image is 
 
 [Workspace](learn.md#workspace)
 
-<a id="app-managed-lab"></a>
-### app.py --managed-lab
-
-Open an enrolled fictional replica in the lab at `DIR`. Supply [--device](#app-device) as well. See the [pilot lab commands](#managed-devices).
-
-[Workspace](learn.md#workspace)
-
 <a id="app-managed-profile"></a>
 ### app.py --managed-profile
 
 Open the managed workspace enrolled at `DIR`. The profile supplies its device identity, administrator key, and policy endpoint.
-
-[Workspace](learn.md#workspace)
-
-<a id="app-device"></a>
-### app.py --device
-
-Select the enrolled device ID. Requires [--managed-lab](#app-managed-lab).
-
-[Workspace](learn.md#workspace)
-
-<a id="app-demo"></a>
-### app.py --demo
-
-Seed fictional accounts and simulate deliveries. Without an explicit location on macOS, use the separate `Demo.sparsebundle`. Use a fresh folder with [--data](#app-data) for an isolated demo.
 
 [Workspace](learn.md#workspace)
 
@@ -86,7 +72,7 @@ Print a Python command or subcommand’s accepted arguments and exit. The short 
 <a id="desktop"></a>
 ### Fieldwork.app
 
-Start the macOS menu bar app. Its local service chooses a free loopback port. When selecting a location from environment variables, it checks [managed profile](#fieldwork-managed-profile), [lab and device](#fieldwork-managed-lab), [plaintext folder](#fieldwork-data), then [encrypted image](#fieldwork-encrypted-image). It next checks an embedded managed profile and otherwise opens the personal workspace.
+Start the macOS menu bar app. Its local service chooses a free loopback port. When selecting a location from environment variables, it checks [managed profile](#fieldwork-managed-profile), [plaintext folder](#fieldwork-data), then [encrypted image](#fieldwork-encrypted-image). It next checks an embedded managed profile and otherwise opens the personal workspace.
 
 Use **Start session** and **End session** in the Fieldwork menu. Select **Global session shortcut** in that menu to enable or disable **Control–Shift–Space**. The shortcut starts disabled and Fieldwork remembers your selection. VoiceOver’s **Control–Option–Space** is available for activating the selected control.
 When the menu bar item reports that Fieldwork needs attention, choose **Show Fieldwork status** for details.
@@ -129,20 +115,23 @@ Write the app to a new path ending in `.app`. The build rejects an existing file
 [Workspace](learn.md#workspace)
 
 <a id="pages-build"></a>
-### pages/build.py
-
-Build the public fictional demo at `.pages/fieldwork/`. The first online build downloads and verifies the pinned browser runtime.
-
-[Workspace](learn.md#workspace)
-
+<a id="pagesbuildpy"></a>
 <a id="pages-build-offline"></a>
-### pages/build.py --offline
+<a id="pagesbuildpy-offline"></a>
 
-Require a complete, integrity-checked runtime cache. Exit if the cache is missing or invalid.
+<a id="pages-docs"></a>
+### pages/build_docs.py
+
+Build the documentation site at `.pages/fieldwork/`. The site root opens the manual at `docs/`. See [Build the documentation](guides.md#build-the-documentation).
 
 [Workspace](learn.md#workspace)
 
 ## Environment variables
+
+<a id="fieldwork-device"></a>
+<a id="fieldwork_device"></a>
+<a id="fieldwork-managed-lab"></a>
+<a id="fieldwork_managed_lab"></a>
 
 <a id="fieldwork-data"></a>
 ### FIELDWORK_DATA
@@ -151,24 +140,10 @@ Set the desktop plaintext workspace path. See [--data](#app-data).
 
 [Workspace](learn.md#workspace)
 
-<a id="fieldwork-device"></a>
-### FIELDWORK_DEVICE
-
-Set the desktop device ID for [FIELDWORK_MANAGED_LAB](#fieldwork-managed-lab).
-
-[Workspace](learn.md#workspace)
-
 <a id="fieldwork-encrypted-image"></a>
 ### FIELDWORK_ENCRYPTED_IMAGE
 
 Set the desktop encrypted workspace path. See [--encrypted-image](#app-encrypted-image).
-
-[Workspace](learn.md#workspace)
-
-<a id="fieldwork-managed-lab"></a>
-### FIELDWORK_MANAGED_LAB
-
-Set the desktop pilot lab directory. Supply [FIELDWORK_DEVICE](#fieldwork-device) as well.
 
 [Workspace](learn.md#workspace)
 
@@ -867,7 +842,7 @@ Open the slide deck in a PowerPoint-compatible editor.
 
 ## Destinations
 
-The [output entries](#downloads) list default and alternate destinations. The laptop keeps delivery queued locally until the selected provider is available and permitted to write. An email approval uses [Gmail drafts](#output-email) unless you explicitly choose to send. The browser demo simulates delivery. [Delivery](learn.md#delivery)
+The [output entries](#downloads) list default and alternate destinations. The laptop keeps delivery queued locally until the selected provider is available and permitted to write. An email approval uses [Gmail drafts](#output-email) unless you explicitly choose to send. [Delivery](learn.md#delivery)
 
 ## Connectors
 

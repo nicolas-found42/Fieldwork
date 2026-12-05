@@ -300,10 +300,9 @@ def serve(
     storage,
     should_close=lambda: False,
     *,
-    mode="workspace",
     managed_policy=None,
 ):
-    desk = Desk(directory, writer, mode=mode, managed_policy=managed_policy)
+    desk = Desk(directory, writer, mode="workspace", managed_policy=managed_policy)
     server = LocalServer(("127.0.0.1", port), Handler)
     server.desk = desk
     server.revision = WorkspaceRevision(desk)
@@ -380,17 +379,8 @@ if __name__ == "__main__":
         help="Open or create an encrypted macOS workspace sparse bundle.",
     )
     location.add_argument(
-        "--managed-lab", type=Path, help="Open an enrolled fictional pilot replica."
-    )
-    location.add_argument(
         "--managed-profile", type=Path, help="Open an administrator-enrolled workspace."
     )
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Seed a separate fictional workspace with simulated services.",
-    )
-    parser.add_argument("--device", help="Device ID in the selected local pilot lab.")
     parser.add_argument(
         "--storage-password-stdin",
         action="store_true",
@@ -406,16 +396,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
     from workspace_storage import default_encrypted_image, open_workspace
 
-    if bool(args.device) != bool(args.managed_lab):
-        parser.error("Use --managed-lab and --device together.")
-    if (args.managed_lab or args.managed_profile) and args.storage_password_stdin:
+    if args.managed_profile and args.storage_password_stdin:
         parser.error("Use --storage-password-stdin with an encrypted workspace.")
 
     # Upgrades may have a plaintext workspace in this checkout. Keep it discoverable.
     if (
         args.data is None
         and args.encrypted_image is None
-        and args.managed_lab is None
+        and args.managed_profile is None
         and sys.platform == "darwin"
         and (ROOT / "workspace/desk.sqlite3").exists()
         and not default_encrypted_image().exists()
@@ -427,24 +415,14 @@ if __name__ == "__main__":
         )
 
     try:
-        if args.demo and args.managed_profile:
-            raise ValueError("Use a separate demo workspace for fictional sources.")
         if args.managed_profile:
             from managed_workspace import open_managed_workspace
 
             location = open_managed_workspace(args.managed_profile)
-        elif args.managed_lab:
-            from managed_devices import open_device
-
-            location = open_device(args.managed_lab, args.device)
         else:
             location = open_workspace(
                 plaintext_path=args.data,
-                encrypted_image=(
-                    default_encrypted_image().with_name("Demo.sparsebundle")
-                    if args.demo and not args.encrypted_image and not args.data
-                    else args.encrypted_image
-                ),
+                encrypted_image=args.encrypted_image,
                 password_stdin=args.storage_password_stdin,
             )
         with location as workspace:
@@ -454,7 +432,6 @@ if __name__ == "__main__":
                 args.writer,
                 workspace.description,
                 workspace.should_close,
-                mode="demo" if args.demo or args.managed_lab else "workspace",
                 managed_policy=getattr(workspace, "policy", None),
             )
     except (ValueError, OSError, RuntimeError) as exc:

@@ -3,8 +3,6 @@
 import { VoiceSession } from "./voice-session.js";
 import { drawSurvey } from "./survey.js";
 
-const inBrowserDemo = document.documentElement.dataset.runtime === "browser";
-const browserDesk = inBrowserDemo ? import("./browser-client.js") : null;
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => escapeCharacters[char]);
@@ -55,7 +53,6 @@ const draftExamples = {
 
 let state;
 let selected;
-let simulationAccount;
 let promptText;
 let view = "";
 let queueFilter = "All";
@@ -99,8 +96,6 @@ const stamp = (date) => {
   });
 };
 const account = (key) => state.accounts[key] || { org: "Local workspace" };
-const isDemo = () => inBrowserDemo || state.mode !== "workspace";
-const presets = () => isDemo() ? state.requests : workspacePresets;
 const changes = (job) => job.changes || [];
 const warnings = (job) => job.warnings || [];
 const changeCount = (job) => job.change_count ?? changes(job).length;
@@ -135,7 +130,6 @@ function providerReady(connection, destination) {
 }
 
 function waitingForProvider(job) {
-  if (isDemo()) return "";
   const destination = approvalDestination(job);
   const option = deliveryOptions(job).find(({ name }) => name === destination);
   const connection = deliveryConnection(destination);
@@ -164,10 +158,9 @@ function externalURL(raw) {
 }
 
 const canApprove = (job) => job.stage === "ready" && state.online && !state.syncing
-  && (isDemo() || !state.sync_error) && !changeCount(job) && !job.output?.delivery_issue && !sourceBlock(job);
+  && !state.sync_error && !changeCount(job) && !job.output?.delivery_issue && !sourceBlock(job);
 
 function sourceBlock(job) {
-  if (isDemo()) return "";
   const cited = new Set(job.source_names || job.pack?.map((record) => record.source) || []);
   const importing = state.sources?.find((source) => source.catching_up);
   if (importing) return `${importing.name} is still importing. Wait for sync before approving.`;
@@ -219,7 +212,7 @@ function setText(element, text) {
 function status(job) {
   if (changeCount(job)) return badge("Sources changed", "warn");
   if (job.stage === "ready" && sourceBlock(job)) return badge("Waiting for source sync", "warn");
-  if (!isDemo() && job.stage === "approved") {
+  if (job.stage === "approved") {
     const receipts = deliveryReceipts(job);
     if (receipts.some((entry) => ["uncertain", "needs_review"].includes(entry.status))) return badge("Delivery needs review", "warn");
     if (receipts.some((entry) => ["error", "failed"].includes(entry.status))) return badge("Delivery failed", "warn");
@@ -234,14 +227,14 @@ function status(job) {
 function accountSelector(id, value = selected) {
   const accounts = Object.entries(state.accounts);
   const labels = groupBy(accounts, ([, item]) => item.org?.toLocaleLowerCase());
-  return `<select id="${id}" aria-label="Account">${!isDemo() || !accounts.length ? '<option value="">No account selected</option>' : ""}${accounts.map(([key, item]) =>
+  return `<select id="${id}" aria-label="Account"><option value="">No account selected</option>${accounts.map(([key, item]) =>
     `<option value="${esc(key)}" ${key === value ? "selected" : ""}>${esc(labels.get(item.org?.toLocaleLowerCase()).length > 1 ? identityLabel(item, key, item.org) : item.org)}</option>`,
   ).join("")}</select>`;
 }
 
 function deskAccountControls() {
   return `<label for="account">Account</label>${accountSelector("account")}
-    ${!isDemo() && selected ? btn("Add account", "add-account-form", "small quiet") : ""}`;
+    ${selected ? btn("Add account", "add-account-form", "small quiet") : ""}`;
 }
 
 function identityLabel(item, id, title) {
@@ -249,22 +242,16 @@ function identityLabel(item, id, title) {
 }
 
 function belongsToAccount(entry, key) {
-  if (!key) return false;
-  if (entry.account === key || entry.accounts?.includes(key)) return true;
-  return isDemo() && !entry.account && entry.org === account(key).org;
+  return !!key && (entry.account === key || !!entry.accounts?.includes(key));
 }
 
 function connectionLabel() {
-  if (isDemo()) return state.online ? "Simulated connection" : "Offline";
   return state.syncing ? "Syncing sources" : state.sync_enabled === false ? "Sync paused" : state.online ? "Online" : "Offline";
 }
 
 function connection() {
   const indicator = badge(connectionLabel(), state.online ? "" : "neutral");
-  if (!isDemo()) return `<span class="connection-indicator">${indicator}</span>`;
-  return `${indicator}${btn(
-    state.online ? "Go offline" : "Reconnect & sync", "connection", "small",
-  )}`;
+  return `<span class="connection-indicator">${indicator}</span>`;
 }
 
 function top(title, description) {
@@ -324,9 +311,7 @@ function sessionControls() {
 }
 
 function voiceMessage() {
-  if (!voiceAvailable()) return inBrowserDemo
-    ? "Voice is available in the laptop app."
-    : "Local dictation is unavailable on this device.";
+  if (!voiceAvailable()) return "Local dictation is unavailable on this device. You can type a request instead.";
   return {
     listening: "Listening on this device. Speak a request or keep typing.",
     processing: "Transcribing on this device. The microphone is still listening.",
@@ -336,7 +321,7 @@ function voiceMessage() {
 }
 
 function accountContext() {
-  if (!isDemo() && !selected) {
+  if (!selected) {
     return `<h2>Account context</h2><p class="sub">Add an account to group its people, opportunities, and drafts. You can also search across the entire vault.</p>
       <div class="wrap actions">${btn("Add account", "add-account-form", "small")}<a class="quiet-link" href="#connections">Connect a source</a></div>`;
   }
@@ -433,9 +418,7 @@ function home() {
 
 function desk() {
   const requestLabels = ["Follow-up", "Account brief", "Both drafts", "Queue status"];
-  return top("gtm-agent", isDemo()
-    ? "Work offline with fictional customer records. Drafts wait in your review queue."
-    : "Draft from your local vault. Review the work when you reconnect.")
+  return top("gtm-agent", "Draft from your local vault. Review the work when you reconnect.")
     + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
       <span id="session-state" role="status">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
@@ -495,12 +478,11 @@ function refreshQueue() {
 }
 
 function queue() {
-  return top("Review queue", isDemo() ? "Check sources and approve each draft before it reaches a simulated destination." : "Check each draft against its sources, then approve delivery to its destination.")
+  return top("Review queue", "Check each draft against its sources, then approve delivery to its destination.")
     + `<div class="bar queue-tools">
       <label>Show <select id="filter">${["All", "Ready", "Needs attention", "Snoozed", "Approved", "Rejected"].map((filter) =>
         `<option ${filter === queueFilter ? "selected" : ""}>${filter}</option>`,
       ).join("")}</select></label>
-      ${state.settings && isDemo() ? `<label class="check"><input type="checkbox" id="send-on-approve" ${state.settings.send_on_approve ? "checked" : ""}> Simulate sending email on approval</label>` : ""}
     </div>
     <p class="hint" id="approval-mode">${approvalMode()}</p>
     <p class="visually-hidden" id="queue-status" role="status"></p>
@@ -508,7 +490,6 @@ function queue() {
 }
 
 function approvalMode() {
-  if (isDemo()) return state.settings?.send_on_approve ? "Approving an email records a simulated send." : "Approving an email creates a simulated Gmail draft.";
   return state.settings?.send_on_approve ? "Approving an email sends it through Gmail." : "Approving an email creates a Gmail draft.";
 }
 
@@ -589,48 +570,15 @@ function cursorStatus(item) {
 }
 
 function sourceMaintenance(kind = "person", primary = "", duplicate = "") {
-  const connectors = Array.isArray(state.sources) ? state.sources : [];
   const merge = entities().length ? `<details><summary>Merge duplicate entities</summary><div id="merge-controls">${mergeForm(kind, primary, duplicate)}</div></details>` : "";
   const connectionsLink = '<div class="wrap"><a class="action small" href="#connections">Manage connections</a></div>';
-  if (!isDemo()) return connectionsLink
+  return connectionsLink
     + (merge || '<p class="sub">People, companies, and deals appear here as the vault imports sources.</p>');
-  const replyAccount = simulationAccount ?? selected;
-  const hasPreparedReply = Object.hasOwn(state.remote || {}, replyAccount);
-  const staged = !!state.remote?.[replyAccount];
-  return `${connectionsLink}${merge}
-  <details open>
-    <summary>Simulate a customer reply</summary>
-    <p class="hint">Stage a customer update to check how it changes drafts already in review.</p>
-    <div class="wrap">${accountSelector("simulate-account", replyAccount)}
-      ${btn(staged ? "Update staged" : "Stage reply", "simulate", "", attr("id", replyAccount), !hasPreparedReply || staged)}</div>
-    ${hasPreparedReply ? "" : '<p class="hint">Use a simulated source record to add a reply for this account.</p>'}
-  </details>${connectors.length ? sourceIntake(connectors) : ""}`;
-}
-
-function sourceIntake(connectors) {
-  return `<details><summary>Add a simulated source record</summary>
-    <form id="source-intake" class="source-intake">
-      <div><label for="intake-source">Source</label><select id="intake-source" name="source">${connectors.map((item) =>
-        `<option value="${esc(item.name)}">${esc(item.name)}${item.status === "paused" ? " (paused)" : ""}</option>`,
-      ).join("")}</select></div>
-      <div><label for="intake-org">Organization</label><input id="intake-org" name="org" required maxlength="160"></div>
-      <div><label for="intake-person">Contact name</label><input id="intake-person" name="person" maxlength="160"></div>
-      <div><label for="intake-email">Contact email</label><input id="intake-email" name="email" type="email" maxlength="254"></div>
-      <div><label for="intake-deal">Opportunity</label><input id="intake-deal" name="deal" maxlength="160"></div>
-      <div><label for="intake-title">Record title</label><input id="intake-title" name="title" required maxlength="240"></div>
-      <div><label for="intake-record-id">Source record ID</label><input id="intake-record-id" name="source_id" maxlength="240"
-        placeholder="Optional. Reuse an ID to update a record."></div>
-      <div class="full-width"><label for="intake-body">Source content</label><textarea id="intake-body" name="body" required maxlength="8000"></textarea></div>
-      <div class="full-width"><button type="submit">Add simulated record</button>
-        <p class="hint">${state.online ? "This record joins the vault on sync." : "Reconnect to bring staged records into the vault."}</p>
-      </div>
-    </form>
-  </details>`;
 }
 
 function syncPolicy(connectors) {
   const { enabled_sources: enabled, retention_days: days } = state.sync_policy;
-  return `<details ${isDemo() ? "" : "open"}><summary>Source sync settings</summary>
+  return `<details open><summary>Source sync settings</summary>
     <form id="sync-policy">
       <fieldset><legend>Sources to sync</legend>
         <div class="connector-list">${connectors.map((item) => `<label class="check">
@@ -749,19 +697,7 @@ function syncSummary() {
     ${state.sync_error ? `<p class="callout" role="status">${esc(state.sync_error)}</p>` : ""}`;
 }
 
-function demoConnections() {
-  const connectors = state.sources || [];
-  return `<div class="cards connection-cards">${connectors.map((item) => `<section class="panel connection-card">
-      <h2>${esc(item.name)}</h2>
-      <p class="meta">${esc(item.count ?? 0)} records · ${esc(cursorStatus(item))}</p>
-      ${Number.isFinite(item.freshness_seconds) ? `<p class="meta">Last staged change indexed in ${esc(item.freshness_seconds)} s</p>` : ""}
-    </section>`).join("")}</div>
-    ${state.sync_policy ? `<section class="panel demo-sync-policy">${syncPolicy(connectors)}</section>` : ""}`;
-}
-
 function connections() {
-  if (isDemo()) return top("Connections", "See which fictional sources supply records to the vault.")
-    + `<div id="demo-connections">${demoConnections()}</div>`;
   return top("Connections", "Keep the vault current with your accounts and local folders.")
     + `<section class="panel" id="sync-summary">${syncSummary()}</section>
       <div class="section-title"><h2>Sources</h2></div>
@@ -912,11 +848,11 @@ async function inspectDisclosure(element) {
 function deliveryLabel(receipt) {
   return {
     pending: "Awaiting delivery", delivering: "Delivering", awaiting_connection: "Waiting for connection",
-    failed: "Delivery failed", uncertain: "Delivery needs review", delivered: "Delivered", simulated: "Simulated",
+    failed: "Delivery failed", uncertain: "Delivery needs review", delivered: "Delivered",
   }[receipt.status] || titleCase(receipt.status);
 }
 
-function deliveries(receipts, { controls = false } = {}) {
+function deliveries(receipts) {
   return receipts.map((row) => {
     const item = payload(row);
     const pending = ["pending", "delivering", "awaiting_connection"].includes(row.status);
@@ -925,7 +861,7 @@ function deliveries(receipts, { controls = false } = {}) {
     const waiting = row.status === "awaiting_connection";
     const inspect = state.compact && row.has_content ? inspectionAttrs("delivery", id, row.destination) : "";
     return `<details class="delivery-receipt" ${attr("focus-key", JSON.stringify([id, row.destination]))} ${inspect}><summary>${esc(row.destination)}${item.title ? ` · ${esc(item.title)}` : ""}
-      ${row.status && row.status !== "simulated" ? badge(deliveryLabel(row), isDeliveryIssue(row) ? "warn" : pending ? "neutral" : "") : ""}</summary>
+      ${row.status ? badge(deliveryLabel(row), isDeliveryIssue(row) ? "warn" : pending ? "neutral" : "") : ""}</summary>
       <span class="meta">${esc(stamp(row.stamp))}${item.mode ? ` · ${esc(titleCase(item.mode))}` : ""}</span>
       ${row.detail ? `<p class="preserve">${esc(row.detail)}</p>` : ""}
       ${remote ? `<p><a class="quiet-link" href="${esc(remote)}" target="_blank" rel="noopener noreferrer">Open delivered item</a></p>` : ""}
@@ -935,8 +871,8 @@ function deliveries(receipts, { controls = false } = {}) {
         return `<li>${link ? `<a class="quiet-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>` : esc(name)}${entry.id ? ` · ${esc(entry.id)}` : ""}</li>`;
       }).join("")}</ul>` : ""}
       ${waiting ? '<p class="hint">Configure the destination in <a class="quiet-link" href="#connections">Connections</a>, then continue delivery.</p>' : ""}
-      ${controls && id && (waiting || row.status === "failed") ? btn(waiting ? "Continue delivery" : "Retry delivery", "retry-delivery", "small", `${attr("id", id)} ${attr("destination", row.destination)}`, !state.online || (waiting && !providerReady(deliveryConnection(row.destination), row.destination))) : ""}
-      ${controls && id && row.status === "uncertain" ? btn("Record provider receipt", "resolve-delivery-form", "small", `${attr("id", id)} ${attr("destination", row.destination)}`) : ""}
+      ${id && (waiting || row.status === "failed") ? btn(waiting ? "Continue delivery" : "Retry delivery", "retry-delivery", "small", `${attr("id", id)} ${attr("destination", row.destination)}`, !state.online || (waiting && !providerReady(deliveryConnection(row.destination), row.destination))) : ""}
+      ${id && row.status === "uncertain" ? btn("Record provider receipt", "resolve-delivery-form", "small", `${attr("id", id)} ${attr("destination", row.destination)}`) : ""}
       ${inspect ? '<div data-inspection-content></div>' : deliveryBody(item)}</details>`;
   }).join("");
 }
@@ -954,11 +890,11 @@ function editBody(edit) {
 function activityContent() {
   return `<section class="panel"><h2>Event log</h2>${state.events.map((item) => `<div class="box-row">
     <span class="meta">${esc(stamp(item.stamp))}</span><h3>${esc(item.kind)}</h3><div class="preserve">${esc(item.detail)}</div></div>`).join("")}</section>
-    <section class="panel outbox-panel"><h2>${isDemo() ? "Mock outbox" : "Delivery log"}</h2>${deliveries(state.outbox || [], { controls: !isDemo() }) || '<p class="sub">Approved copies appear here.</p>'}</section>`;
+    <section class="panel outbox-panel"><h2>Delivery log</h2>${deliveries(state.outbox || []) || '<p class="sub">Approved copies appear here.</p>'}</section>`;
 }
 
 function activity() {
-  return top("Activity", isDemo() ? "Inspect simulated delivery receipts and local workspace events." : "Review delivery receipts, session events, and draft quality measurements.")
+  return top("Activity", "Review delivery receipts, session events, and draft quality measurements.")
     + `<div class="grid" id="activity-content">${activityContent()}</div>`
     + (state.metrics ? `<div class="section-title"><h2>Quality measurements</h2></div><section class="panel" id="metrics">${metricsMarkup()}</section>` : "")
     + (state.edits?.length ? `<div class="section-title"><h2>Draft edit history</h2></div>
@@ -975,7 +911,7 @@ function metricsMarkup() {
   const timingLabels = { email: "Follow-up email", brief: "Internal brief", partner_brief: "Partner brief", white_paper: "White paper", deck: "Sales presentation", messaging: "Messaging", task: "Tasks", crm_note: "CRM note" };
   const medians = timings.map(([kind, measurement]) => `<tr><td>${esc(timingLabels[kind] || titleCase(kind))}</td><td>${esc(Math.round(measurement.median_seconds))} s</td><td>${esc(measurement.count)}</td></tr>`).join("");
   const hasApprovals = state.jobs.some((job) => job.stage === "approved");
-  const reviewSet = isDemo() ? "" : `<div class="wrap actions">
+  const reviewSet = `<div class="wrap actions">
     ${btn("Save private review set", "save-evaluation", "small", "", !hasApprovals)}
     <span class="hint">${hasApprovals ? "Keep approved drafts and their original evidence together in your vault for comparison." : "Approve a draft to start a review set in your vault."}</span></div>`;
   return `<dl class="metrics">${Object.entries(names).map(([key, label]) => {
@@ -1056,7 +992,7 @@ function updateRegion(id, markup) {
 function publishShellState() {
   globalThis.webkit?.messageHandlers?.fieldworkSession?.postMessage(!!state.session);
   const label = $("#storage-label");
-  if (!inBrowserDemo && label) label.textContent = state.storage?.label || "Local workspace";
+  if (label) label.textContent = state.storage?.label || "Local workspace";
   const footer = $("#storage-status");
   if (footer) footer.textContent = state.storage?.description || "";
   setText($("#sync-status"), connectionLabel());
@@ -1064,12 +1000,10 @@ function publishShellState() {
 
 function render() {
   if (!state) return;
-  const route = routeFromHash();
-  view = route === "settings" && isDemo() ? "home" : route;
+  view = routeFromHash();
   if (selected === undefined) selected = state.session_account;
-  if (!Object.hasOwn(state.accounts, selected)) selected = isDemo() ? Object.keys(state.accounts)[0] || "" : "";
+  if (!Object.hasOwn(state.accounts, selected)) selected = "";
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hasAttribute("data-workspace-only")) link.hidden = isDemo();
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -1093,7 +1027,7 @@ function render() {
 function refreshLiveRegions() {
   updateRegion("connection", connection());
   setText($("#sync-status"), connectionLabel());
-  if (!isDemo() && selected && !Object.hasOwn(state.accounts, selected)) selected = "";
+  if (selected && !Object.hasOwn(state.accounts, selected)) selected = "";
   if (view === "home") {
     updateRegion("home-workflow", homeWorkflow());
     updateRegion("home-review", homeReview());
@@ -1105,16 +1039,12 @@ function refreshLiveRegions() {
   } else if (view === "queue") refreshQueue();
   else if (view === "vault") {
     if (!searchResults) refreshVault(false);
-    if (!isDemo()) updateRegion("source-maintenance", sourceMaintenance(
+    updateRegion("source-maintenance", sourceMaintenance(
       $("#merge-kind")?.value, $("#merge-primary")?.value, $("#merge-duplicate")?.value,
     ));
-  }
-  else if (view === "connections") {
-    if (isDemo()) updateRegion("demo-connections", demoConnections());
-    else {
-      updateRegion("sync-summary", syncSummary());
-      updateRegion("connection-cards", connectionCards());
-    }
+  } else if (view === "connections") {
+    updateRegion("sync-summary", syncSummary());
+    updateRegion("connection-cards", connectionCards());
   } else if (view === "activity") {
     updateRegion("activity-content", activityContent());
     updateRegion("metrics", metricsMarkup());
@@ -1179,11 +1109,11 @@ function inline(value, job) {
     const entry = recordForPointer(pointer, candidates);
     const name = entry?.title || display || "Vault note";
     const index = job?.pack?.findIndex(({ id }) => id === entry?.id) ?? -1;
-    if (!entry) return isDemo() || !job?.pack ? formattedText(segment)
+    if (!entry) return !job?.pack ? formattedText(segment)
       : `<span class="unresolved-source" title="${esc(pointer)}">[Source unavailable]</span>`;
     const number = index + 1;
     const label = number ? `Source ${number}: ${name}` : name;
-    return btn(number && !isDemo() ? `[${number}]` : name, "source", "linkbtn inline-source",
+    return btn(number ? `[${number}]` : name, "source", "linkbtn inline-source",
       `${attr("id", entry.id)} ${job?.id ? attr("return-job", job.id) : ""} aria-label="${esc(label)}" title="${esc(name)}"`);
   }).join("");
 }
@@ -1313,8 +1243,7 @@ function fileLinks(job) {
   const known = { md: "Markdown", docx: "Word", pdf: "PDF", pptx: "PowerPoint", json: "JSON" };
   const unavailable = Object.values(job.output?.unavailable_formats || {});
   return `<div class="wrap exports"><span class="meta">Download</span>${formats.map((format) =>
-    inBrowserDemo ? btn(known[format] || format.toUpperCase(), "export", "small", `${attr("id", job.id)} ${attr("format", format)}`)
-      : `<a class="action small" href="/api/export?id=${encodeURIComponent(job.id)}&amp;format=${encodeURIComponent(format)}" download>${esc(known[format] || format.toUpperCase())}</a>`,
+    `<a class="action small" href="/api/export?id=${encodeURIComponent(job.id)}&amp;format=${encodeURIComponent(format)}" download>${esc(known[format] || format.toUpperCase())}</a>`,
   ).join("")}</div>${unavailable.map((reason) => `<p class="hint">${esc(reason)}</p>`).join("")}`;
 }
 
@@ -1354,7 +1283,7 @@ function reviewControls(job) {
 
 function approvalLabel(job) {
   const destination = approvalDestination(job);
-  if (destination === "Gmail sent") return isDemo() ? "Approve and simulate send" : "Approve and send email";
+  if (destination === "Gmail sent") return "Approve and send email";
   return `Approve to ${destination}`;
 }
 
@@ -1544,7 +1473,7 @@ function paintDetail(job, key) {
     ${exam.length ? `<div class="callout"><strong>${reviewable.includes(job.stage) ? "Open critic findings" : "Critic findings"}</strong><ul>${exam.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       ${reviewable.includes(job.stage) && warnings(job).length ? '<label class="check"><input id="ack" type="checkbox"> I reviewed these findings.</label>' : ""}</div>` : ""}
     ${reviewControls(job)}</aside></div>
-    ${!isDemo() && deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job), { controls: true })}</section>` : ""}${jobTrace(job)}`);
+    ${deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job))}</section>` : ""}${jobTrace(job)}`);
   $("#details").fieldworkKey = key;
   if (previous) {
     for (const [name, value, checked] of previous.fields) {
@@ -1561,9 +1490,9 @@ function paintDetail(job, key) {
 }
 
 function reviewAvailability(job) {
-  if (!state.online) return state.sync_enabled === false && !isDemo() ? "Resume sync in Connections to approve." : "Reconnect to approve.";
+  if (!state.online) return state.sync_enabled === false ? "Resume sync in Connections to approve." : "Reconnect to approve.";
   if (state.syncing) return "Wait for source sync to finish before approving.";
-  if (!isDemo() && state.sync_error) return "Check Connections and retry source sync before approving.";
+  if (state.sync_error) return "Check Connections and retry source sync before approving.";
   return sourceBlock(job) || job.output?.delivery_issue || waitingForProvider(job);
 }
 
@@ -1699,7 +1628,6 @@ function showResolutionForm(id, destination) {
 }
 
 async function exchange(args) {
-  if (browserDesk) return (await browserDesk).exchange(args);
   const validator = state?.validator;
   const response = args === undefined ? await fetch("/api/state?view=desktop", {
     cache: "no-store", headers: validator ? { "If-None-Match": validator } : undefined,
@@ -1763,13 +1691,8 @@ function applyMutation(action, previous, args, origin) {
     return;
   }
   if (action === "select_session_account") return;
-  if (action === "connection" && isDemo() && state.online && !previous.online) {
-    refreshLiveRegions();
-    toast("Vault synced. Check the review queue for changed sources.");
-    return;
-  }
   if (action === "connect_source") return;
-  if (!isDemo() && action === "connection") {
+  if (action === "connection") {
     handleReconnect(previous);
     refreshLiveRegions();
     return;
@@ -1790,13 +1713,9 @@ function applyMutation(action, previous, args, origin) {
   if (action === "save_voice_profile") toast("Writing profile saved.");
   if (action === "save_evaluation") toast("Private review set saved in the vault. See the event log for its path.");
   if (action === "retry_delivery") toast("Delivery retry queued.");
-  if (action === "add_source") {
-    searchResults = undefined;
-    toast(state.response?.text || (state.online ? "Record added to the vault." : "Record staged for the next sync."));
-  }
   if (action === "bulk" || action === "merge" || action === "settings" || (action === "sync_policy" && modalType === "retention")) {
     if (ownsDialog) dialog.close();
-    if (action === "bulk") toast(isDemo() ? "Approval recorded in the mock outbox." : "Approval recorded. Check the delivery log for status.");
+    if (action === "bulk") toast("Approval recorded. Check the delivery log for status.");
     if (action === "merge") {
       searchResults = undefined;
       searchText = "";
@@ -1811,12 +1730,10 @@ function applyMutation(action, previous, args, origin) {
       toast("Recipient updated. Refreshing the draft.");
     }
   }
-  if (action === "approve") toast(isDemo() ? "Approval recorded in the mock outbox." : "Approval recorded. Check the delivery log for status.");
-  if (action === "simulate") toast(state.online ? "Reply synced to the vault." : "Reply staged for the next sync.");
+  if (action === "approve") toast("Approval recorded. Check the delivery log for status.");
 }
 
 function handleReconnect(previous) {
-  if (isDemo()) return;
   if (state.online && !previous.online && state.jobs.length) reviewReconnect = true;
   if (!state.online) reviewReconnect = false;
   if (!reviewReconnect || state.syncing || !state.online) return;
@@ -1935,24 +1852,6 @@ window.fieldworkToggleSession = async (active) => {
 };
 window.addEventListener("fieldwork-toggle-session", () => window.fieldworkToggleSession());
 
-function changeConnection(online) {
-  if (state && ((!isDemo() ? state.sync_enabled : state.online) !== online || mutationCount)) return post("connection", { online });
-}
-window.addEventListener("online", () => state && isDemo() && changeConnection(true));
-window.addEventListener("offline", () => state && isDemo() && changeConnection(false));
-
-async function exportArtifact(id, format) {
-  try {
-    const { filename, bytes } = await (await browserDesk).exportArtifact(id, format);
-    const url = URL.createObjectURL(bytes);
-    const link = Object.assign(document.createElement("a"), { href: url, download: filename });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (error) {
-    reportError(error);
-  }
-}
-
 function editorSources(job) {
   const used = new Set(Array.from(job.body.matchAll(/\[\[([^\[\]\n]+)\]\]/g), (match) => match[1]));
   return (job.pack || []).filter((note) => note.id && !/[\[\]\r\n]/.test(note.id)).map((note, index) => {
@@ -1971,7 +1870,7 @@ function mapEditorCitations(body, sources, toStoredIds) {
 function editDraft() {
   const job = currentJob();
   rememberDraft(job);
-  editSources = isDemo() ? [] : editorSources(job);
+  editSources = editorSources(job);
   openModal("edit", "Edit draft", `<h2>${esc(job.title)}</h2>
     <p class="hint">Your wording is saved locally and verified before approval.</p>
     <label class="label" for="editbody">Draft text</label>
@@ -2011,9 +1910,9 @@ function editEmailHeaders() {
 
 function sendSetting(enabled) {
   if (!enabled) return post("settings", { send_on_approve: false });
-  openModal("settings", "Email delivery", `<h2>${isDemo() ? "Simulate send on approval?" : "Send email on approval?"}</h2>
-    <p>${isDemo() ? "Approving an email will record a send in the mock Gmail outbox." : "When you approve an email, Fieldwork will send it through Gmail. Gmail must grant permission to send."}</p>
-    <div class="wrap actions">${btn(isDemo() ? "Enable simulated sends" : "Enable send on approval", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
+  openModal("settings", "Email delivery", `<h2>Send email on approval?</h2>
+    <p>When you approve an email, Fieldwork will send it through Gmail. Gmail must grant permission to send.</p>
+    <div class="wrap actions">${btn("Enable send on approval", "enable-send", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
 }
 
 async function runRequest(note = false) {
@@ -2021,10 +1920,8 @@ async function runRequest(note = false) {
   if (!state.session || !prompt || pendingRequest) return;
   pendingRequest = true;
   requestError = "";
-  if (!isDemo()) {
-    promptText = "";
-    $("#composer").value = "";
-  }
+  promptText = "";
+  $("#composer").value = "";
   updateRequestControls();
   updateRegion("request-feedback", requestFeedback());
   const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
@@ -2104,11 +2001,6 @@ document.addEventListener("submit", (event) => {
     });
     return;
   }
-  if (event.target.id === "source-intake") {
-    event.preventDefault();
-    post("add_source", Object.fromEntries(new FormData(event.target)));
-    return;
-  }
   if (event.target.id === "sync-policy") {
     event.preventDefault();
     const data = new FormData(event.target);
@@ -2118,7 +2010,7 @@ document.addEventListener("submit", (event) => {
       retention_days: days ? Number(days) : null,
     };
     const previous = state.sync_policy.retention_days;
-    if (!isDemo() && policy.retention_days && (!previous || policy.retention_days < previous)) {
+    if (policy.retention_days && (!previous || policy.retention_days < previous)) {
       openModal("retention", "Vault retention", `<h2>Keep ${esc(policy.retention_days)} days of source records?</h2>
         <p>Applying this setting removes locally synced records that fall outside the retention window.</p>
         <div class="wrap actions">${btn("Apply retention policy", "confirm-retention", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
@@ -2157,10 +2049,6 @@ document.addEventListener("change", (event) => {
     }
     updateRegion("account-context", accountContext());
     if (state.session) post("select_session_account", { session: state.session, account: selected });
-  }
-  if (target.id === "simulate-account") {
-    simulationAccount = target.value;
-    updateRegion("source-maintenance", sourceMaintenance());
   }
   if (target.id === "filter") {
     queueFilter = target.value;
@@ -2220,7 +2108,7 @@ const draftActions = {
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
-  const { action, id, returnJob, preset, example, ids, format, kind, primary, duplicate, destination } = button.dataset;
+  const { action, id, returnJob, preset, example, ids, kind, primary, duplicate, destination } = button.dataset;
   if (dialogActions.has(action)) button.focus({ preventScroll: true });
   if (action === "connection-form") return connectionForm(id);
   if (action === "clear-drive-form") return clearDriveForm();
@@ -2277,7 +2165,7 @@ document.addEventListener("click", (event) => {
   }
   if (action === "jump-review-actions") return focusReviewSection($("#review-controls-title"));
   if (action === "preset" || action === "example") {
-    promptText = action === "preset" ? presets()[Number(preset)] : draftExamples[example];
+    promptText = action === "preset" ? workspacePresets[Number(preset)] : draftExamples[example];
     $("#composer").value = promptText;
     $("#composer").focus();
     updateRequestControls();
@@ -2308,19 +2196,7 @@ document.addEventListener("click", (event) => {
   if (action === "merge") return post("merge", { kind, primary, duplicate });
   if (action === "enable-send") return post("settings", { send_on_approve: true });
   if (action === "cancel-dialog") return $("#modal").close();
-  if (action === "simulate") return post("simulate", { account: id });
-  if (action === "connection" && !mutationCount) {
-    const next = !(isDemo() ? state.online : state.sync_enabled);
-    const from = view;
-    const change = changeConnection(next);
-    if (isDemo() && next) change?.then((updated) => {
-      if (updated?.online && view === from && document.activeElement === $('[data-action="connection"]')) {
-        navigate("#queue");
-      }
-    });
-    return;
-  }
-  if (action === "export") return exportArtifact(id, format);
+  if (action === "connection" && !mutationCount) return post("connection", { online: !state.sync_enabled });
   if (action === "research-account") {
     const item = account(selected);
     const prompt = `What do I know about ${item.person || item.org} and ${item.org}?`;
@@ -2426,7 +2302,7 @@ async function initialize() {
   try {
     state = await exchange();
     sessionResponse = state.response;
-    promptText = isDemo() ? presets()[0] : "";
+    promptText = "";
     render();
     schedule();
   } catch (error) {

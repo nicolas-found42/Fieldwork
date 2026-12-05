@@ -1,6 +1,6 @@
 # Fieldwork browser review
 
-These historical captures show the hosted demo and the installed laptop workspace during development. The installed personal workspace kept its nine saved account setups across a clean restart. Its **Settings** screen shows the encrypted workspace, the selected Gemma revision, the embedding model, and email approval preferences. The development workspaces used fictional records for drafting, editing, import, and simulated delivery checks. All captures were taken in the Codex in-app browser.
+These historical captures record how the laptop workspace and its test builds looked during development. The installed personal workspace kept its nine saved account setups across a clean restart. Its **Settings** screen shows the encrypted workspace, the selected Gemma revision, the embedding model, and email approval preferences. The development workspaces used fictional records for drafting, editing, import, and simulated delivery checks. All captures were taken in the Codex in-app browser.
 
 [Start using Fieldwork](../quick-starts.md) · [Learn the review queue](../learn.md#review-queue) · [Check measured draft quality](offline-acceptance.md)
 
@@ -8,7 +8,7 @@ These historical captures show the hosted demo and the installed laptop workspac
 
 | Workflow | Browser evidence |
 | --- | --- |
-| First launch and setup | [Original demo](01-baseline.jpg) · [Connection setup in progress](02-connections-in-progress.jpg) · [Personal connection setups](10-encrypted-connections.jpg) |
+| First launch and setup | [Connection setup in progress](02-connections-in-progress.jpg) · [Personal connection setups](10-encrypted-connections.jpg) |
 | Drafting from local records | [Job queue](03-workspace-queue.jpg) · [Initial brief review](04-brief-first-review.jpg) · [Synced vault](05-synced-vault.jpg) · [Offline partner brief](06-partner-brief-offline.jpg) |
 | Reconnecting and approving | [Inspect a cited source](07-source-inspection.jpg) · [Approval and pending deliveries](08-approval-audit.jpg) · [Reconnected queue](09-reconnected-review-queue.jpg) |
 | Compact laptop window | [Original navigation](11-compact-before.jpg) · [All destinations after the layout fix](11-compact-window.jpg) |

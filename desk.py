@@ -190,7 +190,11 @@ class Desk:
                 # All workspaces predating live accounts used simulated providers.
                 stored_mode = "demo"
             if mode == "demo" and stored_mode == "workspace":
-                raise ValueError("Choose a separate directory for the fictional demo.")
+                raise ValueError("Choose a separate directory for the test fixtures.")
+            if mode == "workspace" and stored_mode == "demo":
+                raise ValueError(
+                    "This folder contains a retired demo workspace. Choose a new workspace location."
+                )
             self.mode = stored_mode or mode or "demo"
             if self.mode not in ("demo", "workspace"):
                 raise ValueError("Unknown workspace mode.")

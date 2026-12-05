@@ -1,4 +1,11 @@
 <!doctype html>
+{% macro outline_links(toc) %}
+<ul>
+  {% for t in toc %}
+  <li><a href="#{{ t.id }}">{{ t.text }}</a></li>
+  {% endfor %}
+</ul>
+{% endmacro %}
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -7,7 +14,7 @@
     <title>{{ title }}{% if not home %} · Fieldwork documentation{% endif %}</title>
     <meta name="description" content="{{ description }}">
     <link rel="canonical" href="{{ canonical }}">
-    <link rel="icon" href="{{ demo }}favicon.svg">
+    <link rel="icon" href="{{ base }}assets/favicon.svg">
     <link rel="stylesheet" href="{{ base }}assets/docs.css">
     <script src="{{ base }}assets/search.js" defer></script>
   </head>
@@ -17,23 +24,25 @@
       <div class="top-inner">
         <a class="brand" href="{{ base }}"><i aria-hidden="true">F</i>Fieldwork <span>Documentation</span></a>
         <nav aria-label="Related sites">
-          <a href="{{ demo }}">Open demo <span aria-hidden="true">↗</span></a>
-          <a href="{{ repo }}">GitHub <span aria-hidden="true">↗</span></a>
+          {% if not home and section_label != "Quick starts" %}
+          <a href="{{ base }}quick-starts/">Start here</a>
+          {% endif %}
+          <a href="{{ repo }}">GitHub</a>
         </nav>
       </div>
     </header>
     <div class="layout">
-      <aside class="side">
+      <aside class="side" aria-label="Manual navigation">
+        <div class="manual-search" role="search" aria-label="Documentation">
+          <label class="search-label" for="doc-search">Search the manual</label>
+          <input class="search-box" type="search" id="doc-search" placeholder="Search the manual…" autocomplete="off" aria-controls="results" enterkeyhint="search">
+          <p class="search-status" role="status"></p>
+          <ul id="results" hidden></ul>
+        </div>
         <button class="mobile-toggle" type="button" aria-expanded="false" aria-controls="sidebar-menu">
-          Browse documentation <span aria-hidden="true">⌄</span>
+          Browse documentation
         </button>
         <div id="sidebar-menu">
-          <label class="search-label" for="doc-search">Find a page</label>
-          <div class="search-box">
-            <input type="search" id="doc-search" placeholder="Find a page…" autocomplete="off" aria-controls="results">
-            <kbd aria-hidden="true">/</kbd>
-          </div>
-          <div id="results" hidden></div>
           <nav aria-label="Documentation">
             {% for group, pages in navigation %}
             <section>
@@ -48,30 +57,33 @@
           </nav>
         </div>
       </aside>
+      {% if toc %}
+      <nav class="outline" aria-label="On this page">
+        <h2>On this page</h2>
+        {{ outline_links(toc) }}
+      </nav>
+      {% endif %}
       <main id="content" tabindex="-1" class="{{ 'home' if home else 'reading' }}">
         {% if not home %}
         <nav aria-label="Breadcrumb" class="crumb">
           <a href="{{ base }}">Documentation</a> <span aria-hidden="true">/</span> {{ group }}
         </nav>
         {% endif %}
-        <article>{{ body|safe }}</article>
+        <article>
+          {{ article_intro|safe }}
+          {% if toc %}
+          <details class="inline-outline">
+            <summary>On this page</summary>
+            <nav aria-label="On this page">{{ outline_links(toc) }}</nav>
+          </details>
+          {% endif %}
+          {{ body|safe }}
+        </article>
         <footer>
-          <a href="{{ edit_url }}">View page source on GitHub <span aria-hidden="true">↗</span></a>
-          <a href="#content">Back to top ↑</a>
+          <a href="{{ edit_url }}">View page source on GitHub</a>
+          <a href="#content">Back to top</a>
         </footer>
       </main>
-      {% if toc %}
-      <aside class="outline">
-        <nav aria-label="On this page">
-          <h2>On this page</h2>
-          <ul>
-            {% for t in toc %}
-            <li><a href="#{{ t.id }}">{{ t.text }}</a></li>
-            {% endfor %}
-          </ul>
-        </nav>
-      </aside>
-      {% endif %}
     </div>
   </body>
 </html>

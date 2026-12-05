@@ -135,6 +135,26 @@ class Site:
 
     def validate(self):
         errors = []
+        expected = {".nojekyll", "index.html", "404.html", "offline.js", "docs"}
+        actual = {path.name for path in self.root.iterdir()}
+        if actual != expected:
+            errors.append(
+                "The Pages artifact must contain only the manual and its entry files. "
+                f"Missing: {sorted(expected - actual)}. Unexpected: {sorted(actual - expected)}."
+            )
+        for name in ("index.html", "404.html"):
+            path = self.root / name
+            if not path.is_file():
+                continue
+            try:
+                self.follow(path, "")
+                for link in self.parse(path).select("[href]"):
+                    self.follow(path, link["href"])
+            except ValueError as exc:
+                errors.append(f"{name}: {exc}")
+        index = self.root / "index.html"
+        if index.is_file() and not self.parse(index).select_one('meta[http-equiv="refresh"]'):
+            errors.append("index.html must redirect to the manual.")
         inventory = {"README.md"}
         inventory.update(
             f"README.md#{quoted_anchor(anchor)}"

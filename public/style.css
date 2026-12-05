@@ -60,7 +60,6 @@ a { color: inherit; text-decoration: none; }
 .i-connection::before { content: "\e37f"; }
 .i-activity::before { content: "\e038"; }
 .i-settings::before { content: "\e154"; }
-.i-docs::before { content: "\e05f"; }
 .i-arrow::before { content: "\e049"; }
 .i-file::before { content: "\e0cc"; }
 .i-search::before { content: "\e151"; }
@@ -362,7 +361,6 @@ dialog h2 {
 .home-link { display: inline-flex; align-items: center; gap: 8px; }
 .home-link .glyph { transition: transform 150ms var(--ease); }
 .home-link:hover .glyph { transform: translateX(3px); }
-.demo-sync-policy { margin-top: 20px; }
 
 .rule {
   border-top: 1px solid var(--line);
@@ -855,23 +853,6 @@ summary {
   display: grid;
   gap: 3px;
 }
-.source-intake {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 11px 16px;
-  max-width: 780px;
-  padding-top: 12px;
-}
-.source-intake > div {
-  display: grid;
-  gap: 4px;
-}
-.source-intake .full-width {
-  grid-column: 1 / -1;
-}
-.source-intake .full-width:last-child {
-  justify-items: start;
-}
 .connection-cards {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
 }
@@ -1342,7 +1323,7 @@ details > summary::marker { color: #76556f; }
   .top { margin-bottom: 16px; padding-bottom: 13px; }
   .top h1 { margin-bottom: 5px; }
   .top p { font-size: 14px; }
-  .grid, .settings-grid, .source-intake { grid-template-columns: minmax(0, 1fr); }
+  .grid, .settings-grid { grid-template-columns: minmax(0, 1fr); }
   .section-title, .row, .form-row { flex-wrap: wrap; }
   .review-layout { grid-template-columns: minmax(0, 1fr); }
   .table td, .table th { padding: 10px 11px; }

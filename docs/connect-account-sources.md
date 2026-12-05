@@ -1,6 +1,6 @@
 # Connect account sources
 
-These steps apply to the [laptop workspace](learn.md#workspace). To try the workflow with fictional records, use the [browser demo](quick-starts.md#browser-demo).
+These steps apply to the [laptop workspace](learn.md#workspace).
 
 Open **Connections** in the laptop workspace. Select a provider and save its configuration. Saved providers without a credential stay ready for setup. Add credentials when you have access to the provider. Fieldwork stores connector credentials in macOS Keychain, scoped to this workspace. An account replacement gives new data a new identity and temporarily hides the previous account’s cached records.
 

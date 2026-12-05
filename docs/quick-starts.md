@@ -1,71 +1,103 @@
 # Quick starts
 
-Choose the browser demo, the Python server on a laptop, or the macOS menu bar app.
-
-<a name="quick-start--browser"></a>
-
-## Browser demo
-
-Use fictional records to draft offline and download an editable [PowerPoint deck](reference.md#export-pptx). The first visit needs a connection to load and cache the demo.
-
-1. Open the [Fieldwork demo](https://nicolas-found42.github.io/Fieldwork/). From **Home**, open **gtm-agent**, select **Fenwick Supply**, and choose **Start session**.
-2. Visit **Connections** to see the fictional sources. Open **Home** and choose **Resume session** to return to Fenwick Supply. Use **Go offline** if the demo is online.
-3. Enter “Create a sales deck for the partner meeting.” in **Request**, then choose **Run request**. [Sales presentations](reference.md#output-deck)
-4. Open **Review queue** and select **Fenwick Supply sales presentation** when the draft is ready. Open a numbered citation to inspect its source. Under **Download**, choose **PowerPoint** to save the deck with its speaker notes. [Downloads](reference.md#downloads)
-5. Open **Vault** to search across the fictional records, then return to **gtm-agent**. Choose **Reconnect & sync** to check the draft for changed sources. **Activity** shows simulated delivery when you approve a draft. [Delivery](learn.md#delivery)
-
-Reopen the cached demo offline in the same browser profile. [How browser workspaces differ from laptop workspaces](learn.md#workspace)
+Open Fieldwork on your own computer. Start with the laptop instructions if this is your first time using Terminal. You can add the macOS menu bar app later.
 
 <a name="laptop"></a>
 <a name="open-the-flight-desk"></a>
+<a name="run-the-python-server-on-a-laptop"></a>
 <a name="quick-start--laptop"></a>
+<a name="browser-demo"></a>
+<a name="quick-start--browser"></a>
 
-## Run the Python server on a laptop
+## Open Fieldwork on your laptop
 
-Open the laptop workspace and start work from a local source. Install Git and Python 3.11 or newer. Install and start Ollama, then clone Fieldwork and download the models. The downloads need a connection the first time. [Install Ollama](https://ollama.com/download) · [Python launch reference](reference.md#app)
+You’ll open your [local workspace](learn.md#workspace) and save your first note. You can do this with Python alone.
 
-```sh
-git clone https://github.com/nicolas-found42/Fieldwork.git
-cd Fieldwork
-ollama pull gemma4:26b
-ollama pull all-minilm:22m
-```
+### 1. Download and unpack Fieldwork
 
-On macOS, start the server with its default workspace. [Local writer modes](reference.md#app-writer)
+1. [Download Fieldwork as a ZIP](https://github.com/nicolas-found42/Fieldwork/archive/refs/heads/main.zip). The download normally appears in **Downloads**.
+2. Double-click the ZIP to unpack it. Open the new **Fieldwork-main** folder and check that it contains [**app.py**](reference.md#app).
+3. Move the **Fieldwork-main** folder into your home folder. On macOS, open Finder and choose **Go → Home** to find it. On Linux, choose **Home** in your file manager. Keep the folder name **Fieldwork-main** so the commands below work as written.
 
-```sh
-python3 app.py
-```
+### 2. Open Terminal and check Python
 
-On Linux, start the server with an explicit plaintext workspace directory. [Choose a workspace directory](reference.md#app-data)
+**Terminal** is where you paste the setup commands. On macOS, press **Command–Space**, type **Terminal**, and press **Return**. On Linux, open **Terminal** from your applications menu.
 
-```sh
-python3 app.py --data "$HOME/fieldwork-workspace"
-```
-
-1. Open the loopback URL printed in the terminal.
-2. Open **Connections** and choose [**Local folders**](reference.md#connector-folders) to add a folder of working documents. If you prefer to use a provider, follow the [account connection guide](connect-account-sources.md).
-3. Open **gtm-agent**, select an account, and choose **Start session**. If the account is new, choose **Add account** first. Enter a brief request under **Request**, then choose **Run request**. Open **Review queue** when the draft is ready. [Review queue](learn.md#review-queue)
-
-To try the Python server with fictional data, use [demo mode](reference.md#app-demo) in a [separate folder](reference.md#app-data) with the [recorded writer](reference.md#app-writer).
+Copy the line below into Terminal. Press **Return** to run it. When the guide shows several lines, run each line in order and wait for it to finish.
 
 ```sh
-python3 app.py --demo --data "$(mktemp -d)" --writer recorded
+python3 --version
 ```
 
-For an administrator-enrolled laptop, use the [managed workspace installation](managed-pilot.md#install-on-a-mac).
+If Terminal prints a version of **3.11 or newer**, continue. If Python is missing or older, run the [macOS Python installer](https://www.python.org/downloads/macos/) or install Python 3.11 or newer through your Linux distribution. Close and reopen Terminal after installing it, then run the version check again.
+
+### 3. Start Fieldwork
+
+Enter the folder you moved in step 1.
+
+```sh
+cd "$HOME/Fieldwork-main"
+```
+
+Terminal usually prints nothing when you change folders successfully. If it says **No such file or directory**, check the folder name and location in Finder or your file manager before continuing.
+
+The next command starts the [local Fieldwork service](reference.md#app) with the [built-in writer](reference.md#app-writer).
+
+**On macOS**, run this command. The default workspace uses an encrypted disk image. macOS may ask you to unlock your login keychain.
+
+```sh
+python3 app.py --writer recorded
+```
+
+**On Linux**, run this command to use a folder under your home directory. This option stores ordinary local files. See [workspace storage](reference.md#app-data).
+
+```sh
+python3 app.py --data "$HOME/fieldwork-workspace" --writer recorded
+```
+
+Wait for a line beginning **Fieldwork is ready at**. Open the address it prints in your browser. It normally looks like [http://127.0.0.1:8741/](http://127.0.0.1:8741/). That address opens the workspace on your own computer.
+
+Keep the Terminal window open while you use Fieldwork. When you’re done, click the Terminal window and press **Control–C**. To start again, repeat the same launch command. Your [workspace](learn.md#workspace) keeps its records and settings.
+
+If you see **Address already in use**, open [http://127.0.0.1:8741/](http://127.0.0.1:8741/) to check if Fieldwork is already running. If you see something else there, add [`--port 0`](reference.md#app-port) to the end of your launch command and open the new address Fieldwork prints.
+
+### 4. Save your first note
+
+1. From **Home**, choose **Open gtm-agent**, then **Start session**.
+2. In **Request**, type a line such as **Send the updated checklist after review**.
+3. Choose [**Save as note**](reference.md#session-note). The note appears in the **Session notebook** on the same page.
+
+You can now [add your own files](guides.md#connect-your-sources) or [set up the local model](guides.md#use-the-selected-local-model) for model-assisted drafts. The [recorded writer](reference.md#app-writer) in the launch commands lets you start without Ollama.
+
+For a computer enrolled by your administrator, follow the [managed workspace installation](managed-pilot.md#install-on-a-mac).
 
 <a name="macos-menu-bar"></a>
 <a name="quick-start--macos-menu-bar"></a>
 
 ## Build the macOS menu bar app
 
-Open the same laptop workspace from the **Fieldwork** menu bar item. Use macOS 12 or later with Apple Command Line Tools and Python 3.11 or newer. Provision the models as in the [laptop quick start](#laptop). From a source checkout, build to an unused `.app` path. [Native build reference](reference.md#macos-build)
+Use this route on macOS 12 or newer. Complete the laptop steps through the Python version check first. If Fieldwork is running in Terminal, press **Control–C** before opening the menu bar app. Both use the same default workspace.
+
+### 1. Install Apple’s Command Line Tools
+
+Open Terminal and run this line. If macOS opens an installer, follow its prompts and wait for it to finish. If it says the tools are already installed, continue.
 
 ```sh
+xcode-select --install
+```
+
+### 2. Build Fieldwork.app
+
+Run these lines one at a time. The [build command](reference.md#macos-build) prints **Built** and the application path when it finishes.
+
+```sh
+cd "$HOME/Fieldwork-main"
 macos/build.sh "$HOME/Applications/Fieldwork.app"
 ```
 
-1. Open **Fieldwork.app** in Finder.
-2. Choose **Open Fieldwork** from the Fieldwork menu bar item. Choose **Start session** or **End session** from the same menu. To enable **Control–Shift–Space**, select **Global session shortcut** in the menu. [Desktop controls](reference.md#desktop)
-3. Use **Connections** to add sources and **gtm-agent** to start your first session. The native app uses your local Python installation and starts the server for you. [Encrypted workspace options](reference.md#app-encrypted-image) · [Connect your sources](guides.md#connect-your-sources)
+### 3. Open Fieldwork from the menu bar
+
+1. In Finder choose **Go → Go to Folder**. Paste `~/Applications` and press **Return**. Double-click [**Fieldwork.app**](reference.md#desktop). If Finder shows a confirmation, choose **Open**.
+2. Find **Fieldwork** in the menu bar at the top of the screen. Choose **Open Fieldwork** to see **Home**. Use **Quit Fieldwork** in that menu when you’re done.
+
+If the build says **Choose a new bundle path**, choose another app filename in the build command or move the old app aside in Finder. To start drafting with the menu bar app’s default writer, follow [Set up the local model](guides.md#use-the-selected-local-model).

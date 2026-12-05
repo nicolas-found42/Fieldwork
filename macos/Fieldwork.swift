@@ -189,8 +189,6 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         if let profile = env["FIELDWORK_MANAGED_PROFILE"] {
             arguments += ["--managed-profile", NSString(string: profile).expandingTildeInPath]
             managingWorkspace = true
-        } else if let lab = env["FIELDWORK_MANAGED_LAB"], let device = env["FIELDWORK_DEVICE"] {
-            arguments += ["--managed-lab", lab, "--device", device]
         } else if let workspace = env["FIELDWORK_DATA"] {
             arguments += ["--data", workspace]
         } else if let image = env["FIELDWORK_ENCRYPTED_IMAGE"] {
@@ -510,8 +508,8 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     func probeImmediateQuit() -> Bool {
         // A caller must explicitly select disposable data for this terminal-only probe.
         let environment = ProcessInfo.processInfo.environment
-        guard environment["FIELDWORK_DATA"] != nil, environment["FIELDWORK_MANAGED_PROFILE"] == nil,
-              environment["FIELDWORK_MANAGED_LAB"] == nil else { return false }
+        guard environment["FIELDWORK_DATA"] != nil,
+              environment["FIELDWORK_MANAGED_PROFILE"] == nil else { return false }
         startServer()
         guard let process = server else { return false }
         quitting = true
