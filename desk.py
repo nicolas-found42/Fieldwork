@@ -12,6 +12,7 @@ from textwrap import shorten
 from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import chat
 import data_lab
 import decisions
 import experiments
@@ -203,7 +204,7 @@ class Desk:
         with self.tx() as db:
             db.executescript(
                 SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA
-                + practice.SCHEMA
+                + practice.SCHEMA + chat.SCHEMA
             )
             workflow_files.prepare(db)
             stored_mode = get(db, "workspace_mode")
@@ -1427,9 +1428,7 @@ class Desk:
             if raw["revision"] != revision:
                 raise ValueError("The story changed. Open its latest revision.")
             story = {key: value for key, value in raw.items() if key not in {"revision", "saved"}}
-        configured = self.harness.roles.get("writer", "")
-        model = configured.removeprefix("ollama:") if configured.startswith("ollama:") else WRITER_MODEL
-        pin = self.harness.config.get("model_digests", {}).get(model, WRITER_DIGEST if model == WRITER_MODEL else None)
+        model, pin = self.workspace_writer()
         if action == "generate_scene":
             request, branch_fields = studio.generation(story, fields, model)
         else:
@@ -1454,6 +1453,12 @@ class Desk:
         with self.tx() as db:
             workflow_entries.version(db, "studio", identity, revision)
 
+    def workspace_writer(self):
+        configured = self.harness.roles.get("writer", "")
+        model = configured.removeprefix("ollama:") if configured.startswith("ollama:") else WRITER_MODEL
+        pin = self.harness.config.get("model_digests", {}).get(model, WRITER_DIGEST if model == WRITER_MODEL else None)
+        return model, pin
+
     def studio_export(self, identity, revision):
         with self.tx() as db:
             story = workflow_entries.version(db, "studio", identity, revision)
@@ -1470,10 +1475,10 @@ class Desk:
             return {
                 **entry, "id": identity, "included": journal.using(entry, records),
                 "candidate_evidence": journal.timeline(entry, records),
-                "sources": list(journal.SOURCES), "coverage": self.journal_coverage(db, entry["providers"]),
+                "sources": list(journal.SOURCES), "coverage": self.workflow_coverage(db, entry["providers"]),
             }
 
-    def journal_coverage(self, db, providers):
+    def workflow_coverage(self, db, providers):
         return [
             {key: row[key] for key in ("name", "status", "count", "last_sync", "catching_up")}
             for row in self.vault.sources(db) if row["name"] in providers
@@ -1490,7 +1495,7 @@ class Desk:
                 filters = journal.scope(args.get("data"))
                 return {
                     **journal.timeline(filters, records),
-                    "coverage": self.journal_coverage(db, filters["providers"]),
+                    "coverage": self.workflow_coverage(db, filters["providers"]),
                 }
             previous = workflow_entries.version(db, "journal", identity) if identity else None
             if previous and previous["revision"] != revision:
@@ -1518,6 +1523,92 @@ class Desk:
         with self.tx() as db:
             entry = workflow_entries.version(db, "journal", identity, revision)
             return journal.export(entry, workflow_sources(self.vault, db)).encode()
+
+    def chat_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if row["source"] in chat.SOURCES},
+            **journal.shared_records(db),
+        }
+
+    def chat_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = self.chat_sources(db)
+            available = {
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items()
+                ],
+            }
+            if not identity:
+                rows = workflow_entries.summaries(db, "chat", query)
+                return {**available, "records": rows[:100], "more": len(rows) > 100}
+            thread = workflow_entries.version(db, "chat", identity)
+            return {
+                **chat.display(db, identity, thread, records), **available, "id": identity,
+                "coverage": self.workflow_coverage(db, {row["source"] for row in thread["packet"]}),
+            }
+
+    def chat_action(self, args):
+        action = args["action"]
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest conversation revision before continuing.")
+        if action == "send_topic_chat":
+            return self.chat_send(identity, revision, args)
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "chat", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The conversation changed. Open its latest revision.")
+            thread = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if action == "save_topic_chat":
+                updated = chat.save_thread(args.get("data"), thread, self.chat_sources(db))
+            elif not thread:
+                raise ValueError("Save the conversation before continuing.")
+            elif action == "refresh_topic_chat":
+                updated = chat.refresh(thread, self.chat_sources(db))
+            elif action in {"pin_topic_chat", "remove_topic_chat_pin"}:
+                updated = chat.pin(thread, args.get("data"), remove=action == "remove_topic_chat_pin")
+            elif action == "review_topic_chat":
+                updated = chat.review(thread)
+            else:
+                raise ValueError("Choose a conversation action.")
+            return {"id": workflow_entries.save(db, "chat", identity, revision, updated)}
+
+    def chat_send(self, identity, revision, args):
+        with self.tx() as db:
+            saved = workflow_entries.version(db, "chat", identity)
+            if saved["revision"] != revision:
+                raise ValueError("The conversation changed. Open its latest revision.")
+            thread = {key: value for key, value in saved.items() if key not in {"revision", "saved"}}
+            coverage = self.workflow_coverage(db, {row["source"] for row in thread["packet"]})
+            turn = chat.prepare_turn(thread, self.chat_sources(db), args.get("message"), coverage)
+        if args.get("local_suggestions") is True:
+            model, pin = self.workspace_writer()
+            try:
+                turn["suggestion"] = generate(chat.model_request(turn, model), timeout=30, expected_digest=pin)[:3000]
+            except (OSError, ValueError):
+                turn["suggestion_issue"] = "The configured local model is unavailable. The evidence passages are available below."
+        used = {item["source"] for item in turn["observations"]}
+        with self.tx(write=True) as db:
+            current = self.chat_sources(db)
+            if any(
+                row["id"] in used and chat.availability(row, current) == "unavailable"
+                for row in turn["packet"]
+            ):
+                raise ValueError("Evidence access changed while answering. Check the packet and try again.")
+            thread["turn_count"] += 1
+            thread["review"] = None
+            workflow_entries.save(db, "chat", identity, revision, thread)
+            chat.append(db, identity, turn, thread["turn_count"])
+        return {"id": identity, "turn": thread["turn_count"]}
+
+    def chat_export(self, identity, revision):
+        with self.tx() as db:
+            saved = workflow_entries.version(db, "chat", identity)
+            if saved["revision"] != revision or not saved["review"]:
+                raise ValueError("Review the current conversation before exporting its transcript.")
+            view = chat.display(db, identity, saved, self.chat_sources(db))
+            return chat.transcript(view).encode()
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

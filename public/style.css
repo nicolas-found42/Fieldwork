@@ -943,6 +943,9 @@ summary {
 .journal-panel { min-width: 0; overflow-wrap: anywhere; }
 .journal-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
 .journal-panel :is(select, textarea) { max-width: 100%; }
+.topic-chat-panel { min-width: 0; overflow-wrap: anywhere; }
+.topic-chat-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
+.topic-chat-panel :is(input, select, textarea) { max-width: 100%; }
 @media (min-width: 840px) {
   .studio-comparison.is-comparing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 }
@@ -1356,7 +1359,8 @@ details > summary::marker { color: #76556f; }
   .brand { padding: 0 5px; }
   .shell nav { grid-area: auto; display: grid; align-content: start; }
   .shell nav a { gap: 10px; padding-inline: 10px; }
-  .workflow-links { position: static; margin-inline-start: 10px; max-height: none; padding: 0; border: 0; }
+  .workflow-links { position: static; margin-inline-start: 10px; max-height: min(40dvh, 420px); padding: 0; border: 0; }
+  .shell nav .workflow-links a { min-height: 34px; padding-block: 5px; }
   .shell-status {
     justify-content: flex-start;
     align-self: end;

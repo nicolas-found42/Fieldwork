@@ -30,6 +30,8 @@ Open **Studio** from **Workflows** to write fiction, scripts, or game narrative.
 
 Open **Journal** from **Workflows** to write privately and choose records from a day or week. Include individual timeline items and accept evidence-based themes only when they fit your reflection. Refreshing the local timeline preserves your prose. Review an export with or without the selected evidence, or explicitly allow the saved reflection text to be selected in Chat.
 
+Open **Chat** from **Workflows** to name a conversation and select local records. Each answer preserves its evidence packet and shows what came from the sources. Refresh the packet explicitly and pin only user statements you want to carry into later turns. Optional local suggestions appear separately, and you can review a transcript for download.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault
