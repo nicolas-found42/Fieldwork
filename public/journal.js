@@ -151,8 +151,9 @@ export function createJournal({ esc, top, stamp, button, active, repaint, naviga
   function sharingAndExport() {
     return `<section class="panel journal-panel"><h2>Local access and export</h2>
       <p>${loaded.shared ? "The saved reflection is available for deliberate selection in Chat." : "Private reflection. Chat access is off."}</p>
-      <p class="meta">Chat access applies to the saved reflection text. Selected timeline evidence stays in Journal.</p>
+      <p class="meta">Access applies to the saved reflection text. Selected timeline evidence stays in Journal.</p>
       <button type="button" class="secondary" data-journal-action="share">${loaded.shared ? "Withdraw Chat access" : "Allow reflection in Chat"}</button>
+      <button type="button" class="secondary" data-journal-action="share-ideas">${loaded.additional_access.includes("ideas") ? "Withdraw Ideas access" : "Allow reflection in Ideas"}</button>
       <details class="box-row"><summary>Reading preview</summary>
         <p class="preserve">${esc(draft.prose || "No reflection text yet.")}</p>
       </details>
@@ -257,6 +258,10 @@ export function createJournal({ esc, top, stamp, button, active, repaint, naviga
       case "suggest": return void mutate("suggest_journal_themes", {}, "Theme proposals ready.");
       case "approve": return void mutate("approve_journal_theme", { label: element.dataset.label }, "Theme label accepted.");
       case "share": return void mutate("share_journal", { allowed: !loaded.shared }, loaded.shared ? "Chat access withdrawn." : "Saved reflection available in Chat.");
+      case "share-ideas": {
+        const allowed = !loaded.additional_access.includes("ideas");
+        return void mutate("share_journal", { allowed, scope: "ideas" }, allowed ? "Saved reflection available in Ideas." : "Ideas access withdrawn.");
+      }
       default: return;
     }
   }

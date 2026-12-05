@@ -30,6 +30,7 @@ THEMES = {
     "Coordination": (r"\b(?:coordination|coordinate|handover)\b",),
 }
 EXCERPT_LIMIT = 500
+SHARING_SCOPES = {"chat", "ideas", "collaborators"}
 
 
 def _text(value, label, size):
@@ -206,10 +207,15 @@ def normalize(fields, previous, records):
     }
     if previous and previous["sharing"] == _permissions_key(result):
         result["sharing"] = previous["sharing"]
+    result["secondary_sharing"] = {
+        key: consent
+        for key, consent in (previous or {}).get("secondary_sharing", {}).items()
+        if consent == _permissions_key(result)
+    }
     if previous and all(
         result[key] == previous[key]
         for key in result
-        if key not in {"sharing", "review"}
+        if key not in {"sharing", "secondary_sharing", "review"}
     ):
         result["review"] = previous["review"]
     return result
@@ -296,21 +302,41 @@ def approve_theme(entry, label, records):
     return {**entry, "approved_themes": [*approved, candidate], "review": None}
 
 
-def share(entry, allowed):
+def share(entry, allowed, scope="chat"):
     if type(allowed) is not bool or allowed and not entry["prose"].strip():
-        raise ValueError("Save a reflection before enabling its use in Chat.")
-    return {**entry, "sharing": _permissions_key(entry) if allowed else ""}
+        raise ValueError(
+            "Save a reflection before enabling its use in another workflow."
+        )
+    if scope not in SHARING_SCOPES:
+        raise ValueError("Choose where the saved reflection may be selected.")
+    if scope == "chat":
+        return {**entry, "sharing": _permissions_key(entry) if allowed else ""}
+    secondary = entry.get("secondary_sharing", {}).copy()
+    if allowed:
+        secondary[scope] = _permissions_key(entry)
+    else:
+        secondary.pop(scope, None)
+    return {**entry, "secondary_sharing": secondary}
 
 
-def shared_records(db):
+def shared_records(db, scope="chat"):
+    if scope not in SHARING_SCOPES:
+        raise ValueError("Choose a journal sharing scope.")
+    path = "$.sharing" if scope == "chat" else f"$.secondary_sharing.{scope}"
     result = {}
     for row in db.execute(
         """select e.id,v.saved,v.data from workflow_entries e
            join workflow_versions v on v.entry=e.id and v.revision=e.revision
-           where e.kind='journal' and json_extract(v.data,'$.sharing')!=''"""
+           where e.kind='journal' and coalesce(json_extract(v.data,?),'')!=''""",
+        (path,),
     ):
         entry = json.loads(row["data"])
-        if entry["sharing"] != _permissions_key(entry):
+        consent = (
+            entry["sharing"]
+            if scope == "chat"
+            else entry.get("secondary_sharing", {}).get(scope)
+        )
+        if consent != _permissions_key(entry):
             continue
         identity = "journal-" + row["id"]
         result[identity] = {

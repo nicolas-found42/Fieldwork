@@ -32,6 +32,8 @@ Open **Journal** from **Workflows** to write privately and choose records from a
 
 Open **Chat** from **Workflows** to name a conversation and select local records. Each answer preserves its evidence packet and shows what came from the sources. Refresh the packet explicitly and pin only user statements you want to carry into later turns. Optional local suggestions appear separately, and you can review a transcript for download.
 
+Open **Ideas** from **Workflows** to save a question or observation and attach relevant records. Confirm the connections you see, then compare starter concepts, local model proposals, or your own alternatives. Each concept keeps its original motivating evidence. Choose one for local export or prepare an evidence-backed brief in the [Review queue](#review-queue).
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault

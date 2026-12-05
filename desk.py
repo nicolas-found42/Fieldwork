@@ -17,6 +17,7 @@ import data_lab
 import decisions
 import experiments
 import followup_edit
+import ideas
 import journal
 import knowledge
 import meetings
@@ -1472,6 +1473,7 @@ class Desk:
             entry = workflow_entries.version(db, "journal", identity)
             records = workflow_sources(self.vault, db)
             entry["shared"] = bool(entry.pop("sharing"))
+            entry["additional_access"] = sorted(entry.pop("secondary_sharing", {}))
             return {
                 **entry, "id": identity, "included": journal.using(entry, records),
                 "candidate_evidence": journal.timeline(entry, records),
@@ -1512,7 +1514,7 @@ class Desk:
             elif action == "approve_journal_theme":
                 result = journal.approve_theme(entry, args.get("label"), records)
             elif action == "share_journal":
-                result = journal.share(entry, args.get("allowed"))
+                result = journal.share(entry, args.get("allowed"), args.get("scope", "chat"))
             elif action == "review_journal":
                 result = journal.review(entry, args.get("include_evidence"))
             else:
@@ -1609,6 +1611,107 @@ class Desk:
                 raise ValueError("Review the current conversation before exporting its transcript.")
             view = chat.display(db, identity, saved, self.chat_sources(db))
             return chat.transcript(view).encode()
+
+    def idea_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if row["source"] in ideas.SOURCES},
+            **journal.shared_records(db, "ideas"),
+        }
+
+    def idea_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            records = self.idea_sources(db)
+            choices = [
+                {"id": key, "title": row["title"], "source": row["source"]}
+                for key, row in records.items()
+            ]
+            if not identity:
+                rows = workflow_entries.summaries(db, "idea", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "choices": choices}
+            entry = workflow_entries.version(db, "idea", identity, revision)
+            return {
+                **entry, "id": identity, "choices": choices, "roles": ideas.ROLES, "fields": ideas.CONCEPT,
+                "evidence": [ideas.source_view(row, records) for row in entry["evidence"]],
+                "concepts": [ideas.concept_view(row, records) for row in entry["concepts"]],
+                "link_candidates": ideas.candidate_links(entry, records),
+                "versions": workflow_entries.revision_index(db, "idea", identity),
+                "coverage": self.workflow_coverage(db, {row["source"] for row in entry["evidence"]}),
+            }
+
+    def idea_action(self, args):
+        action = args["action"]
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest idea revision before continuing.")
+        if action == "generate_idea_options":
+            return self.idea_local_action(identity, revision)
+        with self.tx(write=True) as db:
+            prior = workflow_entries.version(db, "idea", identity) if identity else None
+            if prior and prior["revision"] != revision:
+                raise ValueError("The idea changed. Open its latest revision.")
+            entry = {key: value for key, value in prior.items() if key not in {"revision", "saved"}} if prior else None
+            records = self.idea_sources(db)
+            fields = args.get("data")
+            if action == "save_idea":
+                result = ideas.save(fields, entry, records)
+            elif not entry:
+                raise ValueError("Save the idea topic before continuing.")
+            elif action == "confirm_idea_link":
+                result = ideas.confirm_link(entry, fields)
+            elif action == "propose_idea_options":
+                result = ideas.add_proposals(entry, ideas.proposals(entry, records))
+            elif action == "save_idea_concept":
+                result = ideas.save_concept(entry, fields, records)
+            elif action == "choose_idea_concept":
+                result = ideas.choose(entry, args.get("concept"))
+            elif action == "review_idea":
+                result = ideas.review(entry)
+            elif action == "recapture_idea_sources":
+                result = ideas.recapture(entry, records)
+            elif action == "queue_idea_brief":
+                title, body, pack, proposal_lines = ideas.shared_brief(
+                    entry, records, self.harness.budget("brief").tokens
+                )
+                job = self.queue_workflow_output(
+                    db, identity, revision, f"Idea brief · {title}", pack,
+                    label="idea-brief", workflow_type="idea", body=body, proposal_lines=proposal_lines,
+                )
+                return {"id": identity, "job": job}
+            else:
+                raise ValueError("Choose an idea action.")
+            return {"id": workflow_entries.save(db, "idea", identity, revision, result)}
+
+    def idea_local_action(self, identity, revision):
+        with self.tx() as db:
+            prior = workflow_entries.version(db, "idea", identity)
+            if prior["revision"] != revision:
+                raise ValueError("The idea changed. Open its latest revision.")
+            entry = {key: value for key, value in prior.items() if key not in {"revision", "saved"}}
+            records = self.idea_sources(db)
+        model, pin = self.workspace_writer()
+        request = ideas.model_request(entry, records, model)
+        try:
+            output = generate(request, timeout=40, expected_digest=pin)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Local writer unavailable. {error}") from error
+        proposals = ideas.model_proposals(output, entry, records)
+        if not proposals:
+            raise ValueError("The local model did not return a usable concept. Try the starter proposals or revise the topic.")
+        with self.tx(write=True) as db:
+            current = self.idea_sources(db)
+            if any(
+                row["confirmed"] and ideas.available(row, records) != "unavailable"
+                and ideas.available(row, current) == "unavailable"
+                for row in entry["evidence"]
+            ):
+                raise ValueError("Source access changed while drafting. Review the evidence and try again.")
+            result = ideas.add_proposals(entry, proposals)
+            return {"id": workflow_entries.save(db, "idea", identity, revision, result)}
+
+    def idea_export(self, identity, revision):
+        with self.tx() as db:
+            entry = workflow_entries.version(db, "idea", identity, revision)
+            return ideas.export(entry, self.idea_sources(db)).encode()
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:
@@ -1793,7 +1896,7 @@ class Desk:
 
     def queue_workflow_output(
         self, db, identity, revision, title, pack, *, kind="brief", label="brief",
-        profile=None, workflow_type="decision", body=None,
+        profile=None, workflow_type="decision", body=None, proposal_lines=(),
     ):
         reference = f"fieldwork:{label}:{identity}:{revision}"
         if profile and profile.get("email"):
@@ -1815,6 +1918,8 @@ class Desk:
             "trace": [{"stage": "Workflow draft requested", "time": now()}],
             **self.offline_flags(db),
         }
+        if proposal_lines:
+            data["proposal_lines"] = proposal_lines
         stage = "drafting"
         if kind == "brief":
             data["body"] = body if body is not None else self.harness.extractive(
@@ -3076,7 +3181,7 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
-            if data.get("workflow_type") in {"meeting", "knowledge", "project"} and target != output["destination"]:
+            if data.get("workflow_type") in {"meeting", "knowledge", "project", "idea"} and target != output["destination"]:
                 continue
             if self.deliveries:
                 payload.update(
@@ -3244,6 +3349,7 @@ class Desk:
             "offline_uninterrupted",
             "offline_completed",
             "first_review_body",
+            "proposal_lines",
         ):
             if name in data:
                 fresh[name] = data[name]

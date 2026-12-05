@@ -3302,6 +3302,8 @@ class Harness:
         template = TEMPLATES[kind]
         headings = {template.title, *self.sections(kind, data or {})}
         allowed = set(SCAFFOLDING)
+        if kind == "brief" and data and data.get("workflow_type") == "idea":
+            allowed.update(normalize_claim(line) for line in data.get("proposal_lines", ()))
         contact = contact_name(account, data)
         if kind == "email":
             first = contact.split()[0] if contact else ""

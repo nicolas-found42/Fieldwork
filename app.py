@@ -138,9 +138,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in {
             "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
             "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio", "/api/journal", "/api/topic-chat",
+            "/api/ideas",
         }:
             try:
-                versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel"}
+                versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel", "/api/ideas"}
                 params = parse_qs(url.query, max_num_fields=3 if versioned else 2)
                 [identity] = params.get("id", [""])
                 [query] = params.get("query", [""])
@@ -158,6 +159,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/studio": self.server.desk.studio_records,
                     "/api/journal": self.server.desk.journal_records,
                     "/api/topic-chat": self.server.desk.chat_records,
+                    "/api/ideas": self.server.desk.idea_records,
                 }[path]
                 if versioned and "revision" in params:
                     [revision] = params["revision"]
@@ -181,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
             return self.respond(200, data, mime, filename=filename)
-        if path in {"/api/studio-export", "/api/journal-export", "/api/topic-chat-export"}:
+        if path in {"/api/studio-export", "/api/journal-export", "/api/topic-chat-export", "/api/idea-export"}:
             try:
                 params = parse_qs(url.query, max_num_fields=2)
                 [identity], [revision] = params.get("id", []), params.get("revision", [])
@@ -191,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/studio-export": (self.server.desk.studio_export, "story.md"),
                     "/api/journal-export": (self.server.desk.journal_export, "journal.md"),
                     "/api/topic-chat-export": (self.server.desk.chat_export, "conversation.md"),
+                    "/api/idea-export": (self.server.desk.idea_export, "concept.md"),
                 }[path]
                 data = export(identity, int(revision))
             except ValueError as exc:
@@ -281,6 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             "/studio.js": ("studio.js", "text/javascript"),
             "/journal.js": ("journal.js", "text/javascript"),
             "/topic-chat.js": ("topic-chat.js", "text/javascript"),
+            "/ideas.js": ("ideas.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -430,6 +434,12 @@ class Handler(BaseHTTPRequestHandler):
                 "remove_topic_chat_pin", "send_topic_chat", "review_topic_chat",
             }:
                 return self.respond(200, self.server.desk.chat_action(args))
+            if args["action"] in {
+                "save_idea", "confirm_idea_link", "propose_idea_options", "generate_idea_options",
+                "save_idea_concept", "choose_idea_concept", "review_idea", "recapture_idea_sources",
+                "queue_idea_brief",
+            }:
+                return self.respond(200, self.server.desk.idea_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",
