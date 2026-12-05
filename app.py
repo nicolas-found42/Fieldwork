@@ -138,10 +138,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in {
             "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
             "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio", "/api/journal", "/api/topic-chat",
-            "/api/ideas",
+            "/api/ideas", "/api/collaborators",
         }:
             try:
-                versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel", "/api/ideas"}
+                versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel", "/api/ideas", "/api/collaborators"}
                 params = parse_qs(url.query, max_num_fields=3 if versioned else 2)
                 [identity] = params.get("id", [""])
                 [query] = params.get("query", [""])
@@ -160,6 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/journal": self.server.desk.journal_records,
                     "/api/topic-chat": self.server.desk.chat_records,
                     "/api/ideas": self.server.desk.idea_records,
+                    "/api/collaborators": self.server.desk.collaborator_records,
                 }[path]
                 if versioned and "revision" in params:
                     [revision] = params["revision"]
@@ -285,6 +286,7 @@ class Handler(BaseHTTPRequestHandler):
             "/journal.js": ("journal.js", "text/javascript"),
             "/topic-chat.js": ("topic-chat.js", "text/javascript"),
             "/ideas.js": ("ideas.js", "text/javascript"),
+            "/collaborators.js": ("collaborators.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -440,6 +442,8 @@ class Handler(BaseHTTPRequestHandler):
                 "queue_idea_brief",
             }:
                 return self.respond(200, self.server.desk.idea_action(args))
+            if args["action"] in {"find_collaborators", "save_collaborator", "merge_collaborators", "split_collaborator"}:
+                return self.respond(200, self.server.desk.collaborator_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",

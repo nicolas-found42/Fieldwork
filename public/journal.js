@@ -154,6 +154,7 @@ export function createJournal({ esc, top, stamp, button, active, repaint, naviga
       <p class="meta">Access applies to the saved reflection text. Selected timeline evidence stays in Journal.</p>
       <button type="button" class="secondary" data-journal-action="share">${loaded.shared ? "Withdraw Chat access" : "Allow reflection in Chat"}</button>
       <button type="button" class="secondary" data-journal-action="share-ideas">${loaded.additional_access.includes("ideas") ? "Withdraw Ideas access" : "Allow reflection in Ideas"}</button>
+      <button type="button" class="secondary" data-journal-action="share-collaborators">${loaded.additional_access.includes("collaborators") ? "Withdraw Collaborators access" : "Allow reflection in Collaborators"}</button>
       <details class="box-row"><summary>Reading preview</summary>
         <p class="preserve">${esc(draft.prose || "No reflection text yet.")}</p>
       </details>
@@ -261,6 +262,10 @@ export function createJournal({ esc, top, stamp, button, active, repaint, naviga
       case "share-ideas": {
         const allowed = !loaded.additional_access.includes("ideas");
         return void mutate("share_journal", { allowed, scope: "ideas" }, allowed ? "Saved reflection available in Ideas." : "Ideas access withdrawn.");
+      }
+      case "share-collaborators": {
+        const allowed = !loaded.additional_access.includes("collaborators");
+        return void mutate("share_journal", { allowed, scope: "collaborators" }, allowed ? "Saved reflection available in Collaborators." : "Collaborators access withdrawn.");
       }
       default: return;
     }

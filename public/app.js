@@ -16,6 +16,7 @@ import { createStudio } from "./studio.js";
 import { createJournal } from "./journal.js";
 import { createTopicChat } from "./topic-chat.js";
 import { createIdeas } from "./ideas.js";
+import { createCollaborators } from "./collaborators.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -35,6 +36,7 @@ const views = { home, [salesRoute]: sales, today: () => todayView.render(), deci
   journal: () => journalView.render(),
   chat: () => topicChatView.render(),
   ideas: () => ideasView.render(),
+  collaborators: () => collaboratorsView.render(),
   "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
 const wideNavigation = matchMedia("(min-width: 1030px)");
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
@@ -178,6 +180,9 @@ const topicChatView = createTopicChat({
 const ideasView = createIdeas({
   esc, top, stamp, button: btn, active: () => view === "ideas", repaint: render, navigate,
   refresh: () => schedule(0),
+});
+const collaboratorsView = createCollaborators({
+  esc, top, stamp, button: btn, externalURL, active: () => view === "collaborators", repaint: render, navigate,
 });
 const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
   (state.sources || []).map(({ name, status, count }) => [name, status, count]),
@@ -2085,6 +2090,7 @@ document.addEventListener("input", (event) => {
   if (view === "journal") journalView.input(event.target);
   if (view === "chat") topicChatView.input(event.target);
   if (view === "ideas") ideasView.input(event.target);
+  if (view === "collaborators") collaboratorsView.input(event.target);
   if (event.target.id === "composer") {
     promptText = event.target.value;
     updateRequestControls();
@@ -2116,6 +2122,7 @@ document.addEventListener("submit", (event) => {
   if (view === "journal" && journalView.submit(event)) return;
   if (view === "chat" && topicChatView.submit(event)) return;
   if (view === "ideas" && ideasView.submit(event)) return;
+  if (view === "collaborators" && collaboratorsView.submit(event)) return;
   if (view === "data-lab" && dataLabView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
@@ -2185,6 +2192,7 @@ document.addEventListener("change", (event) => {
   if (view === "travel") travelView.change(event.target);
   if (view === "studio") studioView.change(event.target);
   if (view === "ideas") ideasView.change(event.target);
+  if (view === "collaborators") collaboratorsView.change(event.target);
   if (view === "data-lab") void dataLabView.change(event);
   const target = event.target;
   if (target.id === "email-to") {
@@ -2296,6 +2304,8 @@ document.addEventListener("click", (event) => {
   if (view === "chat" && topicChatAction) return topicChatView.click(topicChatAction);
   const ideasAction = event.target.closest("[data-ideas-action]");
   if (view === "ideas" && ideasAction) return ideasView.click(ideasAction);
+  const collaboratorAction = event.target.closest("[data-collaborator-action]");
+  if (view === "collaborators" && collaboratorAction) return collaboratorsView.click(collaboratorAction);
   const analysisAction = event.target.closest("[data-lab-action]")?.dataset.labAction;
   if (analysisAction && view === "data-lab") return dataLabView.click(analysisAction);
   const decisionAction = event.target.closest('[data-decision-action="draft"]');
@@ -2488,6 +2498,8 @@ function openWorkflowRoute() {
   else topicChatView.leave();
   if (route === "ideas") void ideasView.enter(detail && revision ? detail + "/" + revision : detail);
   else ideasView.leave();
+  if (route === "collaborators") void collaboratorsView.enter(detail && revision ? detail + "/" + revision : detail);
+  else collaboratorsView.leave();
   if (route === "data-lab") void dataLabView.enter(detail);
 }
 

@@ -13,6 +13,7 @@ from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import chat
+import collaborators
 import data_lab
 import decisions
 import experiments
@@ -1712,6 +1713,107 @@ class Desk:
         with self.tx() as db:
             entry = workflow_entries.version(db, "idea", identity, revision)
             return ideas.export(entry, self.idea_sources(db)).encode()
+
+    def collaborator_sources(self, db):
+        return {
+            **{key: row for key, row in workflow_sources(self.vault, db).items() if collaborators.eligible(row)},
+            **journal.shared_records(db, "collaborators"),
+        }
+
+    def collaborator_index(self, db, query=""):
+        return [
+            dict(row) for row in db.execute(
+                """select e.id,e.title,e.revision,e.updated,json_extract(v.data,'$.merged_into') as merged_into
+                   from workflow_entries e join workflow_versions v on v.entry=e.id and v.revision=e.revision
+                   where e.kind='collaborator' and instr(lower(e.title),lower(?))>0
+                   order by e.title collate nocase,e.id limit 101""", (query,),
+            )
+        ]
+
+    def collaborator_records(self, identity="", query="", *, revision=None):
+        with self.tx() as db:
+            records = self.collaborator_sources(db)
+            shared = [{"id": key, "title": row["title"]} for key, row in records.items() if row["source"] == "Shared journal"]
+            available = {"sources": sorted(collaborators.SOURCES - {"Shared journal"}), "shared": shared}
+            if not identity:
+                rows = self.collaborator_index(db, query)
+                return {**available, "records": rows[:100], "more": len(rows) > 100}
+            profile = workflow_entries.version(db, "collaborator", identity, revision)
+            return {
+                **profile, **available, "id": identity,
+                "contributions": [collaborators.visible(row, records) for row in profile["contributions"]],
+                "versions": workflow_entries.revision_index(db, "collaborator", identity),
+                "coverage": self.workflow_coverage(db, {row["source"] for row in profile["contributions"]}),
+                "profiles": self.collaborator_index(db)[:100],
+            }
+
+    def collaborator_action(self, args):
+        action, fields = args["action"], args.get("data", {})
+        identity, revision = args.get("id", ""), args.get("revision")
+        if not isinstance(fields, dict) or not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest collaborator revision before continuing.")
+        with self.tx(write=action != "find_collaborators") as db:
+            if action == "find_collaborators":
+                providers, query, shared = collaborators.filters(fields)
+                profiles = self.collaborator_sources(db)
+                return {
+                    **collaborators.candidates(profiles, providers, query, shared),
+                    "coverage": self.workflow_coverage(db, providers),
+                }
+            previous = workflow_entries.version(db, "collaborator", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The profile changed. Open its latest revision.")
+            profile = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if profile and profile["merged_into"]:
+                raise ValueError("Open the active profile before making changes.")
+            if action == "save_collaborator":
+                providers, _, shared = collaborators.filters(fields.get("scope", {}))
+                wanted = fields.get("contributions", [])
+                if not isinstance(wanted, list) or any(not isinstance(key, str) for key in wanted):
+                    raise ValueError("Choose saved contribution identifiers.")
+                new_ids = set(wanted) - {row["id"] for row in (profile or {}).get("contributions", [])}
+                sources = self.collaborator_sources(db) if new_ids else {}
+                results = collaborators.candidates(sources, providers, "", shared, wanted=new_ids)
+                contexts = fields.get("contexts", {})
+                if not isinstance(contexts, dict):
+                    raise TypeError("Supply exact supporting passages for the chosen contributions.")
+                allowed = {}
+                for row in results["contributions"]:
+                    context = contexts.get(row["id"], "")
+                    record = sources[row["source_id"]]
+                    if context and (
+                        not isinstance(context, str) or len(context) > 450 or row["metadata_only"]
+                        or row["source"] == "HubSpot" or context not in record["body"]
+                    ):
+                        raise ValueError("A supporting passage changed. Search the source again before saving.")
+                    allowed[row["id"]] = {**row, "context": context}
+                result = collaborators.save(fields, profile, allowed)
+                return {"id": workflow_entries.save(db, "collaborator", identity, revision, result)}
+            if not profile:
+                raise ValueError("Save a collaborator profile before continuing.")
+            if action == "merge_collaborators":
+                source_id, source_revision = fields.get("source"), fields.get("revision")
+                if (
+                    not isinstance(source_id, str) or source_id == identity or type(source_revision) is not int
+                    or fields.get("confirmed") is not True
+                ):
+                    raise ValueError("Confirm the two active profiles identify the same person before merging.")
+                old = workflow_entries.version(db, "collaborator", source_id)
+                if source_revision != old["revision"]:
+                    raise ValueError("The other profile changed. Review the latest revision before merging.")
+                source = {key: value for key, value in old.items() if key not in {"revision", "saved"}}
+                target, alias = collaborators.merge(profile, source, source_id, identity)
+                workflow_entries.save(db, "collaborator", source_id, source_revision, alias)
+                workflow_entries.save(db, "collaborator", identity, revision, target)
+                return {"id": identity}
+            if action == "split_collaborator":
+                remaining, moved = collaborators.split(profile, fields.get("contributions"), fields.get("title"))
+                child = workflow_entries.save(db, "collaborator", "", None, {**moved, "related": [identity]})
+                workflow_entries.save(
+                    db, "collaborator", identity, revision, {**remaining, "related": [*remaining["related"], child]}
+                )
+                return {"id": identity, "split": child}
+            raise ValueError("Choose a collaborator action.")
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

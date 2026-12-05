@@ -34,6 +34,8 @@ Open **Chat** from **Workflows** to name a conversation and select local records
 
 Open **Ideas** from **Workflows** to save a question or observation and attach relevant records. Confirm the connections you see, then compare starter concepts, local model proposals, or your own alternatives. Each concept keeps its original motivating evidence. Choose one for local export or prepare an evidence-backed brief in the [Review queue](#review-queue).
 
+Open **Collaborators** from **Workflows** to find people through attributed contributions in the local Vault. Inspect the difference between a document byline, ownership, a task assignment, a transcript statement, and a scheduled invitation. Save a profile from the evidence you choose, and review identity matches explicitly before merging or splitting profiles.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault
