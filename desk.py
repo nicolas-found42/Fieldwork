@@ -17,6 +17,7 @@ import decisions
 from attention import SOURCES as ATTENTION_SOURCES
 from attention import build as attention_items
 import followup_edit
+import knowledge
 import meetings
 import workflow_entries
 from context_excerpt import block_fingerprints, changed_passage, excerpt
@@ -46,7 +47,7 @@ from outputs import (
 )
 from scenarios import CASES, KINDS, REQUESTS, heading, writer
 from vault import Vault, digest, frontmatter, now
-from vault_index import apply_dense_updates, prepare_search, rank_search
+from vault_index import apply_dense_updates, prepare_search, rank_search, search as vault_search
 from vault_sources import SHARING_FIELDS
 from workflow_evidence import source_records as workflow_sources
 
@@ -1020,6 +1021,77 @@ class Desk:
         return {
             "id": identity, "revision": saved["revision"], "saved": saved["saved"], **analysis,
         }
+
+    def knowledge_records(self, identity="", query=""):
+        with self.tx() as db:
+            coverage = [
+                {key: row[key] for key in ("name", "status", "count", "last_sync")}
+                for row in self.vault.sources(db)
+                if row["name"] in knowledge.SOURCES
+            ]
+            if not identity:
+                rows = workflow_entries.summaries(db, "knowledge", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "coverage": coverage}
+            entry = workflow_entries.version(db, "knowledge", identity)
+            sources = knowledge.eligible(workflow_sources(self.vault, db))
+            return {"id": identity, "coverage": coverage, **knowledge.display(entry, sources)}
+
+    def knowledge_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest saved answer before continuing.")
+        with self.tx(write=True) as db:
+            previous = workflow_entries.version(db, "knowledge", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("This answer changed. Reopen the current version.")
+            sources = knowledge.eligible(workflow_sources(self.vault, db))
+            if action == "ask_knowledge":
+                question = args.get("question", "")
+                providers = args.get("providers", sorted(knowledge.SOURCES))
+                if not isinstance(question, str) or not 0 < len(question.strip()) <= 400:
+                    raise ValueError("Enter a question of up to 400 characters.")
+                if (
+                    not isinstance(providers, list) or not providers or len(providers) > len(knowledge.SOURCES)
+                    or any(not isinstance(provider, str) or provider not in knowledge.SOURCES for provider in providers)
+                ):
+                    raise ValueError("Choose at least one available source type.")
+                question = question.strip()
+                filtered = [row for row in sources.values() if row["source"] in providers]
+                candidates = vault_search(db, filtered, question, 8, self.vault.embeddings)
+                data = knowledge.build(question, candidates)
+                data["providers"] = list(dict.fromkeys(providers))
+                if previous and previous["question"] == question:
+                    updated = {source["id"]: source["digest"] for source in data["sources"] if source["content_available"]}
+                    data["governing"] = [
+                        source["id"] for source in previous["sources"]
+                        if source["id"] in previous["governing"] and updated.get(source["id"]) == source["digest"]
+                    ]
+                elif previous:
+                    identity, revision = "", None
+                return {"id": workflow_entries.save(db, "knowledge", identity, revision, data)}
+            if previous is None:
+                raise ValueError("Ask a question before continuing.")
+            if action == "designate_knowledge_policy":
+                data = knowledge.designate(previous, args.get("governing"))
+                # A designation applies to the reviewed source version.
+                for source in data["sources"]:
+                    if source["id"] not in data["governing"]:
+                        continue
+                    current = sources.get(source["id"])
+                    if not current or digest(current["body"]) != source["digest"]:
+                        raise ValueError("Refresh the answer before designating changed or unavailable policy.")
+                data["providers"] = previous["providers"]
+                return {"id": workflow_entries.save(db, "knowledge", identity, revision, data)}
+            if action != "draft_handbook":
+                raise ValueError("Choose a Knowledge action.")
+            pack = knowledge.handbook_pack(previous, sources)
+            job = self.queue_workflow_output(
+                db, identity, revision, f"Handbook draft · {previous['title']}", pack,
+                label="handbook", workflow_type="knowledge",
+            )
+            return {"id": identity, "job": job}
 
     def meeting_records(self, identity="", query=""):
         with self.tx() as db:
@@ -2414,7 +2486,7 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
-            if data.get("workflow_type") == "meeting" and target != output["destination"]:
+            if data.get("workflow_type") in {"meeting", "knowledge"} and target != output["destination"]:
                 continue
             if self.deliveries:
                 payload.update(

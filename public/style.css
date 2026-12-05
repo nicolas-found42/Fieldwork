@@ -916,9 +916,13 @@ summary {
 .today-content { display: grid; gap: 16px; margin-block-start: 16px; }
 #lab-status:empty, #lab-error:empty { margin: 0; padding: 0; border: 0; }
 #meeting-status:empty, #meeting-error:empty { margin: 0; padding: 0; border: 0; }
+#knowledge-status:empty, #knowledge-error:empty { margin: 0; padding: 0; border: 0; }
 .meeting-panel { margin-block: 12px; min-width: 0; }
 .meeting-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
 .meeting-panel select { max-width: 100%; }
+.knowledge-panel { margin-block-start: 16px; min-width: 0; }
+.knowledge-panel blockquote { margin: 8px 0; }
+.knowledge-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
 .lab-result { margin-block-start: 16px; min-width: 0; }
 .lab-result .settings-form, .lab-result fieldset { grid-template-columns: minmax(0, 1fr); }
 .lab-result :is(input, select, button) { max-width: 100%; }

@@ -316,6 +316,11 @@ COMPARISON_LEAD = re.compile(
     r"(?=(?:use|compare|score|measure|count|select|review|retain|include|exclude|record|collect|sample)\b)",
     re.IGNORECASE,
 )
+PROCEDURE_LEAD = re.compile(
+    r"^To [^,;.!?]{2,85},\s+"
+    r"(?=(?:open|choose|select|click|submit|check|use|create|enter|save|review|record|attach)\b)",
+    re.IGNORECASE,
+)
 EVIDENCE_MAX_WORDS = 27
 VOICE_MAX_WORDS = 30
 TWO_MEASURE_CLAIM = re.compile(
@@ -1274,7 +1279,7 @@ def style_issues(body, known_headings, style=None):
         punctuation = (
             measures.groups()
             if (measures := TWO_MEASURE_CLAIM.fullmatch(text))
-            else (COMPARISON_LEAD.sub("", text, count=1),)
+            else (PROCEDURE_LEAD.sub("", COMPARISON_LEAD.sub("", text, count=1), count=1),)
         )
         if any(
             (series := OXFORD.search(part))

@@ -134,17 +134,18 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(desk.vault.embeddings, "model", None),
                 ),
             )
-        if path in {"/api/decisions", "/api/meetings"}:
+        if path in {"/api/decisions", "/api/meetings", "/api/knowledge"}:
             try:
                 params = parse_qs(url.query, max_num_fields=2)
                 [identity] = params.get("id", [""])
                 [query] = params.get("query", [""])
                 if len(identity) > 128 or len(query) > 160:
                     raise ValueError("This search is too long.")
-                load = (
-                    self.server.desk.decision_records if path == "/api/decisions"
-                    else self.server.desk.meeting_records
-                )
+                load = {
+                    "/api/decisions": self.server.desk.decision_records,
+                    "/api/meetings": self.server.desk.meeting_records,
+                    "/api/knowledge": self.server.desk.knowledge_records,
+                }[path]
                 result = load(identity, query.strip())
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a workspace record."})
@@ -211,6 +212,7 @@ class Handler(BaseHTTPRequestHandler):
             "/today.js": ("today.js", "text/javascript"),
             "/data-lab.js": ("data-lab.js", "text/javascript"),
             "/meetings.js": ("meetings.js", "text/javascript"),
+            "/knowledge.js": ("knowledge.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -303,6 +305,9 @@ class Handler(BaseHTTPRequestHandler):
                 "draft_meeting_email", "draft_meeting_tasks",
             }:
                 result = self.server.desk.meeting_action(args)
+                return self.respond(200, result)
+            if args["action"] in {"ask_knowledge", "designate_knowledge_policy", "draft_handbook"}:
+                result = self.server.desk.knowledge_action(args)
                 return self.respond(200, result)
             if args["action"] == "connect_source" and self.server.desk.connections:
                 source = args["source"]
