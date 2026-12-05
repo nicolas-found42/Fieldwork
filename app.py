@@ -134,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(desk.vault.embeddings, "model", None),
                 ),
             )
-        if path in {"/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments"}:
+        if path in {"/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments", "/api/projects"}:
             try:
                 params = parse_qs(url.query, max_num_fields=3 if path == "/api/experiments" else 2)
                 [identity] = params.get("id", [""])
@@ -146,6 +146,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/meetings": self.server.desk.meeting_records,
                     "/api/knowledge": self.server.desk.knowledge_records,
                     "/api/experiments": self.server.desk.experiment_records,
+                    "/api/projects": self.server.desk.project_records,
                 }[path]
                 if path == "/api/experiments" and "revision" in params:
                     [revision] = params["revision"]
@@ -235,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             "/meetings.js": ("meetings.js", "text/javascript"),
             "/knowledge.js": ("knowledge.js", "text/javascript"),
             "/experiments.js": ("experiments.js", "text/javascript"),
+            "/projects.js": ("projects.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -331,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             if args["action"] in {"ask_knowledge", "designate_knowledge_policy", "draft_handbook"}:
                 result = self.server.desk.knowledge_action(args)
                 return self.respond(200, result)
+            if args["action"] in {"save_project", "draft_project_update"}:
+                return self.respond(200, self.server.desk.project_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",

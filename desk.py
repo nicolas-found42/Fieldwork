@@ -15,12 +15,13 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import data_lab
 import decisions
 import experiments
-from attention import SOURCES as ATTENTION_SOURCES
-from attention import build as attention_items
 import followup_edit
 import knowledge
 import meetings
+import projects
 import workflow_entries
+from attention import SOURCES as ATTENTION_SOURCES
+from attention import build as attention_items
 from context_excerpt import block_fingerprints, changed_passage, excerpt
 from evaluation import approved_edit_pairs, readout
 from followup_writer import verified_sources
@@ -48,7 +49,8 @@ from outputs import (
 )
 from scenarios import CASES, KINDS, REQUESTS, heading, writer
 from vault import Vault, digest, frontmatter, now
-from vault_index import apply_dense_updates, prepare_search, rank_search, search as vault_search
+from vault_index import apply_dense_updates, prepare_search, rank_search
+from vault_index import search as vault_search
 from vault_sources import SHARING_FIELDS
 from workflow_evidence import source_records as workflow_sources
 
@@ -193,7 +195,7 @@ class Desk:
         self.last_sync = monotonic()
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
-            db.executescript(SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA)
+            db.executescript(SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA)
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -1045,6 +1047,124 @@ class Desk:
             data = experiments.apply(args["action"], args.get("data", {}), previous, sources)
             return {"id": workflow_entries.save(db, "experiment", identity, revision, data)}
 
+    def project_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = workflow_sources(self.vault, db)
+            sources = self.vault.sources(db)
+            catalog = projects.read_catalog(records, sources, self.vault.adapters)
+            coverage = [
+                {key: source[key] for key in ("name", "status", "last_sync", "catching_up")}
+                for source in sources
+                if source["name"] in projects.SUPPORT | {projects.ASANA, projects.DRAGON}
+            ]
+            online = bool(get(db, "online"))
+            if not identity:
+                saved = {
+                    row["project"]: row["title"]
+                    for row in db.execute(
+                        """select p.project,e.title from project_workspaces p
+                           join workflow_entries e on e.id=p.entry"""
+                    )
+                }
+                rows = [
+                    {**project, "available": True, "saved": key in saved}
+                    for key, project in catalog.items()
+                ]
+                rows.extend(
+                    {"id": key, "title": title, "available": False, "saved": True}
+                    for key, title in saved.items()
+                    if key not in catalog
+                )
+                rows = sorted(
+                    (row for row in rows if query.casefold() in row["title"].casefold()),
+                    key=lambda row: (not row["saved"], row["title"].casefold(), row["id"]),
+                )
+                return {"records": rows[:100], "more": len(rows) > 100, "coverage": coverage, "online": online}
+            entry = projects.saved_identity(db, identity)
+            saved = workflow_entries.version(db, "project", entry) if entry else None
+            project = catalog.get(identity)
+            if not project and not saved:
+                raise ValueError("This project is unavailable in the local cache.")
+            if project:
+                result = projects.summarize(project, saved, records, catalog)
+                result.pop("state")
+            else:
+                result = {
+                    "project": saved["project"], "tasks": [], "milestones": [],
+                    "related": projects.related_sources(saved, records),
+                    "changes": [], "issue": "The project is unavailable in the current cache.",
+                    "baseline_at": saved["update_baseline"]["at"] if saved["update_baseline"] else None,
+                }
+            drafts = [
+                dict(row)
+                for row in db.execute(
+                    """select id,stage,created from jobs
+                       where json_extract(data,'$.workflow_entry')=?
+                       order by rowid desc limit 50""",
+                    (entry,),
+                )
+            ] if entry else []
+            return {
+                **result, "available": bool(project), "online": online, "coverage": coverage,
+                "revision": saved["revision"] if saved else None,
+                "notes": saved["notes"] if saved else "",
+                "last_draft": saved["last_draft"] if saved else None,
+                "drafts": drafts,
+                "choices": [
+                    {"id": key, "title": row["title"], "source": row["source"]}
+                    for key, row in records.items() if row["source"] in projects.SUPPORT
+                ],
+            }
+
+    def project_action(self, args):
+        identity, revision = args.get("id"), args.get("revision")
+        if not isinstance(identity, str) or (revision is not None and type(revision) is not int):
+            raise ValueError("Open a project before continuing.")
+        with self.lock, self.tx(write=True) as db:
+            records = workflow_sources(self.vault, db)
+            catalog = projects.read_catalog(records, self.vault.sources(db), self.vault.adapters)
+            project = catalog.get(identity)
+            if not project:
+                raise ValueError("This project is unavailable in the local cache.")
+            entry = projects.saved_identity(db, identity)
+            previous = workflow_entries.version(db, "project", entry) if entry else None
+            if revision != (previous["revision"] if previous else None):
+                raise ValueError("The project record changed. Open it again before continuing.")
+            action = args["action"]
+            if action == "save_project":
+                data = projects.normalize(project, args.get("data"), records, previous)
+                saved = workflow_entries.save(db, "project", entry or "", revision, data)
+                if not entry:
+                    db.execute("insert into project_workspaces values (?,?)", (identity, saved))
+                return {"id": identity}
+            if action != "draft_project_update":
+                raise ValueError("Choose a project action.")
+            if not previous:
+                raise ValueError("Save the project evidence before preparing an update.")
+            review = projects.summarize(project, previous, records, catalog)
+            body, pack = projects.weekly_draft(review, records, self.harness.budget("brief").tokens)
+            identity_hash = digest(json.dumps({
+                "project": project,
+                "state": review["state"],
+                "related": [source["digest"] for source in previous["related"]],
+                "week": list(datetime.now(UTC).isocalendar()[:2]),
+            }, sort_keys=True))
+            last = previous["last_draft"]
+            if last and last["digest"] == identity_hash:
+                return {"id": identity, "job": last["job"]}
+            job = self.queue_workflow_output(
+                db, entry, revision, f"Weekly project update · {project['title']}", pack,
+                label="project-update", workflow_type="project", body=body,
+            )
+            previous.pop("revision")
+            previous.pop("saved")
+            previous.update(
+                update_baseline={"at": now(), "tasks": review["state"]},
+                last_draft={"job": job, "digest": identity_hash, "changes": review["changes"]},
+            )
+            workflow_entries.save(db, "project", entry, revision, previous)
+            return {"id": identity, "job": job}
+
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:
             coverage = [
@@ -1228,7 +1348,7 @@ class Desk:
 
     def queue_workflow_output(
         self, db, identity, revision, title, pack, *, kind="brief", label="brief",
-        profile=None, workflow_type="decision",
+        profile=None, workflow_type="decision", body=None,
     ):
         reference = f"fieldwork:{label}:{identity}:{revision}"
         if profile and profile.get("email"):
@@ -1252,7 +1372,9 @@ class Desk:
         }
         stage = "drafting"
         if kind == "brief":
-            data["body"] = self.harness.extractive(None, kind, data, self.harness.budget(kind, data))
+            data["body"] = body if body is not None else self.harness.extractive(
+                None, kind, data, self.harness.budget(kind, data)
+            )
             data["reviewer_verification"] = True
             stage = "verifying"
         db.execute(
@@ -2509,7 +2631,7 @@ class Desk:
             send_email=send,
             verified_source_ids=self.followup_sources(row, data),
         ).items():
-            if data.get("workflow_type") in {"meeting", "knowledge"} and target != output["destination"]:
+            if data.get("workflow_type") in {"meeting", "knowledge", "project"} and target != output["destination"]:
                 continue
             if self.deliveries:
                 payload.update(

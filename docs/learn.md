@@ -14,6 +14,8 @@ Open **Today** to check upcoming meetings, due or blocked tasks, and recent requ
 
 Open **Meetings** from **Workflows** to prepare for a scheduled event. Select the records you want to use and save the meeting. When a transcript is available, verify the match and inspect the excerpts before preparing a recap, a [Gmail draft](reference.md#connector-gmail), or tasks. These drafts go through the [Review queue](#review-queue).
 
+Open **Projects** from **Workflows** to choose a [tracked project](reference.md#connector-asana) and save related conversations, transcripts, and plans. Expand a blocked item to check its dependency, owner, and latest source observations. Compare tracker and plan dates before preparing a weekly update in the [Review queue](#review-queue). Each update saves a tracker snapshot for the next comparison.
+
 Open **Knowledge** to find internal guidance in the vault. Inspect the excerpts and their dates before identifying a document as governing policy. When guidance exists only in conversations, prepare a handbook draft for the [Review queue](#review-queue).
 
 Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to verify the delimiter and column names, then try an operation such as `sum Amount by Vendor`. Expand a result’s source rows to see how it was calculated. Save the analysis before downloading the CSV results and their transformation record.

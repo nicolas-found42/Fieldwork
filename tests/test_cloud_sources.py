@@ -719,6 +719,7 @@ class CloudSourceTest(unittest.TestCase):
 
     def test_asana_project_task_and_subtask_versions(self):
         state = {"when": "2026-07-01T00:00:00.000Z"}
+        reads = []
 
         def http(url, **kwargs):
             route = url.removeprefix(ASANA + "/")
@@ -741,12 +742,19 @@ class CloudSourceTest(unittest.TestCase):
             if route == "tasks/child/subtasks":
                 return {"data": []}
             if route in ("tasks/parent", "tasks/child"):
+                reads.append(route)
+                self.assertIn("dependencies.gid", kwargs["query"]["opt_fields"])
                 return {
                     "data": {
                         "gid": route.split("/")[-1],
                         "name": "Plan the call",
                         "due_on": "2026-07-03",
                         "notes": state["when"],
+                        **({
+                            "projects": [{"gid": "blue", "name": "Project Blue"}],
+                            "resource_subtype": "milestone",
+                            "dependencies": [{"gid": "child"}],
+                        } if route == "tasks/parent" else {}),
                     }
                 }
             self.fail(url)
@@ -754,8 +762,18 @@ class CloudSourceTest(unittest.TestCase):
         _, asana = self.connection("asana", http, project_ids="blue")
         initial = asana.pull({}, {})
         self.assertEqual(set(initial.cursor["inventory"]), {"parent", "child"})
+        self.assertEqual(initial.cursor["state"]["project_names"], {"blue": "Project Blue"})
+        parent = next(row for row in initial.changes if row["source_id"] == "parent")
+        self.assertTrue(parent["asana_milestone"])
+        self.assertEqual(parent["asana_dependencies"], ["child"])
+        self.assertEqual(parent["asana_projects"], [{"id": "blue", "name": "Project Blue"}])
+        initial.cursor["state"].pop("project_fields")
+        reads.clear()
+        migrated = asana.pull({}, initial.cursor)
+        self.assertEqual(set(reads), {"tasks/parent", "tasks/child"})
+        self.assertEqual(migrated.cursor["state"]["project_fields"], 1)
         state["when"] = "2026-07-02T00:00:00.000Z"
-        [change] = asana.pull({}, initial.cursor).changes
+        [change] = asana.pull({}, migrated.cursor).changes
         self.assertEqual(change["source_id"], "parent")
         self.assertIn("Due: 2026-07-03", change["body"])
 

@@ -514,7 +514,7 @@ def asana_pages(request, endpoint, **params):
 
 ASANA_TASK_FIELDS = (
     "gid,name,notes,completed,due_on,due_at,modified_at,permalink_url,"
-    "assignee.name,assignee.email,projects.name,num_subtasks"
+    "assignee.name,assignee.email,projects.gid,projects.name,resource_subtype,dependencies.gid,num_subtasks"
 )
 
 
@@ -532,7 +532,7 @@ def asana_children(request, parent, parents, seen):
 
 
 def read_asana(request, settings, sync):
-    projects = set(list_option(settings.get("project_ids")))
+    projects = {gid: "" for gid in list_option(settings.get("project_ids"))}
     assigned = []
     if not projects:
         workspace = settings.get("workspace_id")
@@ -547,7 +547,7 @@ def read_asana(request, settings, sync):
         )
         for workspace in workspaces:
             projects.update(
-                row["gid"]
+                (str(row["gid"]), str(row.get("name") or ""))
                 for row in asana_pages(
                     request, f"workspaces/{escaped(workspace)}/projects"
                 )
@@ -563,15 +563,21 @@ def read_asana(request, settings, sync):
                 )
             )
     seen = {}
-    previous = sync.state.get("tasks", {})
+    previous = sync.state.get("tasks", {}) if sync.state.get("project_fields") == 1 else {}
+    previous_memberships = sync.state.get("project_memberships", {})
+    memberships = {}
+    project_names = {**sync.state.get("project_names", {}), **{key: name for key, name in projects.items() if name}}
     parents = set()
-    for group in [
-        assigned,
+    for project, group in [
+        ("", assigned),
         *(
-            asana_pages(
-                request,
-                f"projects/{escaped(project)}/tasks",
-                opt_fields="gid,modified_at,num_subtasks",
+            (
+                project,
+                asana_pages(
+                    request,
+                    f"projects/{escaped(project)}/tasks",
+                    opt_fields="gid,modified_at,num_subtasks",
+                ),
             )
             for project in sorted(projects)
         ),
@@ -581,11 +587,17 @@ def read_asana(request, settings, sync):
             if not identity:
                 continue
             seen[identity] = task.get("modified_at", "")
+            if project:
+                memberships.setdefault(identity, set()).add(project)
             if task.get("num_subtasks"):
                 asana_children(request, identity, parents, seen)
     missing = set()
     for identity, version in sync.track(seen.items(), "tasks"):
-        if version and previous.get(identity) == version and identity in sync.inventory:
+        listed = sorted(memberships.get(identity, ()))
+        if (
+            version and previous.get(identity) == version and identity in sync.inventory
+            and previous_memberships.get(identity, []) == listed
+        ):
             continue
         try:
             item = data(
@@ -601,16 +613,20 @@ def read_asana(request, settings, sync):
             continue
         if not isinstance(item, dict):
             raise ProviderError("Asana did not return the requested task.")
-        projects = ", ".join(
-            project.get("name", "")
-            for project in item.get("projects", [])
-            if project.get("name")
+        linked = {
+            str(project["gid"]): str(project.get("name") or "")
+            for project in item.get("projects", []) if project.get("gid")
+        }
+        project_names.update({key: name for key, name in linked.items() if name})
+        project_labels = ", ".join(
+            str(project["name"])
+            for project in item.get("projects", []) if project.get("name")
         )
         body = labeled_body(
             (
                 ("Status", "Complete" if item.get("completed") else "Open"),
                 ("Due", item.get("due_at") or item.get("due_on")),
-                ("Projects", projects),
+                ("Projects", project_labels),
                 ("Notes", item.get("notes")),
             )
         )
@@ -623,6 +639,15 @@ def read_asana(request, settings, sync):
                 url=item.get("permalink_url", ""),
                 stamp=item.get("modified_at"),
                 participants=people([item.get("assignee")]),
+                asana_projects=[
+                    {"id": key, "name": project_names.get(key, "")}
+                    for key in sorted(set(listed) | (linked.keys() & projects.keys()))
+                ],
+                asana_dependencies=[
+                    str(dependency["gid"]) for dependency in item.get("dependencies", [])
+                    if dependency.get("gid")
+                ],
+                asana_milestone=item.get("resource_subtype") == "milestone",
             )
         )
     sync.reconcile(set(seen) - missing)
@@ -631,3 +656,8 @@ def read_asana(request, settings, sync):
         for identity, version in seen.items()
         if identity not in missing
     }
+    sync.state.update(
+        project_fields=1,
+        project_memberships={key: sorted(ids) for key, ids in memberships.items() if key not in missing},
+        project_names={key: project_names.get(key, "") for key in projects},
+    )
