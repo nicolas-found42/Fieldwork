@@ -40,7 +40,7 @@ python3 managed_workspace.py enroll "$profile" pilot-laptop-01 https://pilot.exa
 python3 app.py --managed-profile "$profile" --port 8741
 ```
 
-For a per-user menu bar install, build to an unused app path with the same profile. Follow the [laptop quick start](quick-starts.md#laptop) to prepare Python and the local models before the first offline session. Dictation uses the [local voice setup](guides.md#dictate-a-request-on-apple-silicon). The native app includes the menu bar and Control–Option–Space session controls.
+For a per-user menu bar install, build to an unused app path with the same profile. Follow the [laptop quick start](quick-starts.md#laptop) to prepare Python and the local models before the first offline session. Dictation uses the [local voice setup](guides.md#dictate-a-request-on-apple-silicon). The Fieldwork menu has session controls and an optional Control–Shift–Space shortcut.
 
 ```sh
 mkdir -p "$HOME/Applications"

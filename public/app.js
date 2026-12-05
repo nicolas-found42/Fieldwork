@@ -14,6 +14,9 @@ const reviewable = ["ready", "blocked", "snoozed"];
 const gtmRoute = "gtm-agent";
 const views = { home, [gtmRoute]: desk, vault, connections, queue, activity, settings };
 const routeAliases = { desk: gtmRoute };
+const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
+  "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
+  "authorize-source"]);
 const destinationConnections = {
   "Gmail drafts": "gmail", "Gmail sent": "gmail", "Drive documents": "drive", "Drive presentations": "drive",
   "Google Slides": "drive", "HubSpot notes": "hubspot", "HubSpot tasks": "hubspot", "Asana tasks": "asana",
@@ -73,6 +76,7 @@ let inspectionSequence = 0;
 let modalType;
 let modalTrigger;
 let modalReturn;
+let modalVersion = 0;
 let draftReturn;
 let bulkSelection;
 let pollTimer;
@@ -195,9 +199,21 @@ function glyph(name) {
 
 function toast(message) {
   clearTimeout(toastTimer);
-  $("#toast").textContent = message;
-  $("#toast").classList.add("show");
-  toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 5000);
+  const global = $("#toast");
+  const local = $("#modal-toast");
+  const notification = $("#modal").open ? local : global;
+  global.classList.toggle("visually-hidden", notification !== global);
+  if (notification !== local) setText(local, "");
+  else setText(global, "");
+  setText(notification, message);
+  toastTimer = setTimeout(() => {
+    if (notification.id === "toast") notification.classList.add("visually-hidden");
+    notification.textContent = "";
+  }, 5000);
+}
+
+function setText(element, text) {
+  if (element && element.textContent !== text) element.textContent = text;
 }
 
 function status(job) {
@@ -238,12 +254,15 @@ function belongsToAccount(entry, key) {
   return isDemo() && !entry.account && entry.org === account(key).org;
 }
 
+function connectionLabel() {
+  if (isDemo()) return state.online ? "Simulated connection" : "Offline";
+  return state.syncing ? "Syncing sources" : state.sync_enabled === false ? "Sync paused" : state.online ? "Online" : "Offline";
+}
+
 function connection() {
-  if (!isDemo()) {
-    const label = state.syncing ? "Syncing sources" : state.sync_enabled === false ? "Sync paused" : state.online ? "Online" : "Offline";
-    return `<span class="connection-indicator" role="status">${badge(label, state.online ? "" : "neutral")}</span>`;
-  }
-  return `${badge(state.online ? "Simulated connection" : "Offline", state.online ? "" : "neutral")}${btn(
+  const indicator = badge(connectionLabel(), state.online ? "" : "neutral");
+  if (!isDemo()) return `<span class="connection-indicator">${indicator}</span>`;
+  return `${indicator}${btn(
     state.online ? "Go offline" : "Reconnect & sync", "connection", "small",
   )}`;
 }
@@ -263,18 +282,20 @@ function jobSummary(job) {
   return [stamp(job.created), excerpt].filter(Boolean).join(" · ");
 }
 
-function table(jobs, message = "Your requests will appear here as soon as they are queued.", showDestination = true) {
+function table(jobs, destination = "") {
+  const showDestination = !destination;
   if (!jobs.length) {
-    return emptyState("No drafts here yet", message);
+    return emptyState("No drafts here yet", "Your requests will appear here as soon as they are queued.");
   }
   const titles = groupBy(jobs, (job) => job.title);
-  return `<div class="listbox"><table class="table">
+  return `<div class="listbox"><table class="table" aria-label="${esc(destination ? `${destination} drafts` : "Recent drafts")}">
     <thead><tr><th scope="col">Draft</th><th scope="col">Account</th>${showDestination ? '<th scope="col">Destination</th>' : ""}<th scope="col">Status</th></tr></thead>
     <tbody>${jobs.map((job) => `<tr>
-      <td class="draft-cell">${btn(job.title, "detail", "linkbtn", attr("id", job.id))}
-      ${titles.get(job.title).length > 1 ? `<div class="meta draft-summary">${esc(jobSummary(job))}</div>` : ""}
+      <td class="draft-cell">${btn(job.title, "detail", "linkbtn", attr("id", job.id) + (titles.get(job.title).length > 1
+        ? ` aria-describedby="draft-context-${esc(job.id)}"` : ""))}
+      ${titles.get(job.title).length > 1 ? `<div class="meta draft-summary" id="draft-context-${esc(job.id)}">${esc(jobSummary(job))}</div>` : ""}
       ${job.priority && job.priority !== "normal" ? `<div class="meta">${esc(titleCase(job.priority))} priority</div>` : ""}
-      <span class="mobile-cell">${esc(account(job.account).org)}${showDestination ? ` · ${esc(job.destination)}` : ""}</span></td>
+      <span class="mobile-cell"><span class="visually-hidden">Account: </span>${esc(account(job.account).org)}${showDestination ? ` · <span class="visually-hidden">Destination: </span>${esc(job.destination)}` : ""}</span></td>
       <td class="desktop-cell">${esc(account(job.account).org)}</td>
       ${showDestination ? `<td class="desktop-cell">${esc(job.destination)}</td>` : ""}
       <td>${status(job)}${job.stage === "snoozed" && job.snoozed_until ? `<div class="meta">Until ${esc(stamp(job.snoozed_until))}</div>` : ""}</td>
@@ -296,10 +317,10 @@ function sessionControls() {
     processing: "Stop dictation", stopping: "Finishing dictation…",
   }[voiceStatus] || "Stop dictation";
   const disabled = pendingRequest || !promptText?.trim();
-  return btn("Run request", "run", "primary", "", disabled)
-    + btn("Save as note", "note", "", "", disabled)
-    + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", "", ["starting", "stopping"].includes(voiceStatus)) : "")
-    + btn("End session", "session", "quiet", "", !!sessionTransition);
+  return btn("Run request", "run", "primary", `aria-disabled="${disabled}"`)
+    + btn("Save as note", "note", "", `aria-disabled="${disabled}"`)
+    + (voiceAvailable() ? btn(voiceLabel, "dictate", "quiet", `aria-disabled="${["starting", "stopping"].includes(voiceStatus)}"`) : "")
+    + btn("End session", "session", "quiet", `aria-disabled="${!!sessionTransition}"`);
 }
 
 function voiceMessage() {
@@ -371,7 +392,7 @@ function notebookEntry(note) {
 function notebook() {
   if (!state.notes?.length) return '<p class="sub">Requests and notes are saved to the local vault.</p>';
   const groups = groupBy(state.notes, (note) => note.session);
-  return `<div class="panel notebook">${[...groups].map(([sessionId, notes], index) => `<details ${index === 0 ? "open" : ""}>
+  return `<div class="panel notebook">${[...groups].map(([sessionId, notes], index) => `<details ${attr("focus-key", sessionId)} ${index === 0 ? "open" : ""}>
       <summary>${sessionId === state.session ? "Current session" : `Session · ${esc(stamp(notes.at(-1).stamp))}`} <span class="meta">· ${notes.length} ${notes.length === 1 ? "entry" : "entries"}</span></summary>
       ${notes.slice().reverse().map((note) => `<div class="box-row"><div class="meta">${esc([
         stamp(note.stamp), state.accounts[note.account]?.org, note.input ? titleCase(note.input) : "",
@@ -416,15 +437,15 @@ function desk() {
     ? "Work offline with fictional customer records. Drafts wait in your review queue."
     : "Draft from your local vault. Review the work when you reconnect.")
     + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
-      <span id="session-state">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
+      <span id="session-state" role="status">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
       <div class="composer-shell">
       <div class="between composer-label"><label class="label" for="composer">Request</label>
-        ${state.session ? '<span class="shortcut" id="request-shortcut">Run <kbd>' + (/Mac/.test(navigator.platform) ? "⌘" : "Ctrl") + '</kbd><kbd>↵</kbd></span>' : ""}</div>
-      <textarea class="composer" id="composer" maxlength="8000" placeholder="Draft a follow-up or ask about this account" spellcheck="true">${esc(promptText)}</textarea>
+        ${state.session ? `<span class="shortcut" id="request-shortcut">Run <kbd>${/Mac/.test(navigator.platform) ? "Command" : "Ctrl"}</kbd>+<kbd>Enter</kbd></span>` : ""}</div>
+      <textarea class="composer" id="composer" ${state.session ? 'aria-describedby="request-shortcut"' : ""} maxlength="8000" placeholder="Draft a follow-up or ask about this account" spellcheck="true">${esc(promptText)}</textarea>
       <div class="wrap presets">${requestLabels.map((label, index) => btn(label, "preset", "small quiet", attr("preset", index))).join("")}</div></div>
       <div id="session-controls" class="wrap actions" aria-busy="${pendingRequest}">${sessionControls()}</div>
-      <div id="request-feedback" class="request-feedback" aria-live="polite">${requestFeedback()}</div>
+      <div id="request-feedback" class="request-feedback" role="status">${requestFeedback()}</div>
       <details class="draft-examples"><summary>Other draft types</summary>
         <div class="wrap actions">${Object.keys(draftExamples).map((label) => btn(label, "example", "small quiet", attr("example", label))).join("")}</div>
       </details>
@@ -443,11 +464,14 @@ function queueOrder(a, b) {
     || Number(!!needsAttention(b)) - Number(!!needsAttention(a));
 }
 
-function queueContent() {
-  const jobs = state.jobs.filter((job) => (
+function filteredJobs() {
+  return state.jobs.filter((job) => (
     queueFilter === "All"
     || (queueFilter === "Needs attention" ? needsAttention(job) || deliveryReceipts(job).some(isDeliveryIssue) : job.stage === queueFilter.toLowerCase())
   )).sort(queueOrder);
+}
+
+function queueContent(jobs = filteredJobs()) {
   if (!jobs.length) {
     if (!state.jobs.length) return emptyState("No drafts here yet", "Start a work session to create your first draft.",
       '<a class="home-link" href="#gtm-agent">Open gtm-agent</a>', "review");
@@ -456,10 +480,18 @@ function queueContent() {
   }
   return [...groupBy(jobs, (job) => job.destination)].map(([destination, rows]) => {
     const ready = rows.filter((job) => canApprove(job) && !warningCount(job));
+    const label = `Approve ready (${ready.length})`;
     return `<div class="section-title"><h2>${esc(destination)}</h2>
-      ${btn(`Approve ready (${ready.length})`, "bulk-form", "small", attr("ids", ready.map((job) => job.id).join(",")), !ready.length)}</div>
-      ${table(rows, undefined, false)}`;
+      ${btn(label, "bulk-form", "small", `${attr("ids", ready.map((job) => job.id).join(","))} aria-label="${esc(`${label} for ${destination}`)}"`, !ready.length)}</div>
+      ${table(rows, destination)}`;
   }).join("");
+}
+
+function refreshQueue() {
+  const jobs = filteredJobs();
+  updateRegion("queue-content", queueContent(jobs));
+  const ready = jobs.filter((job) => job.stage === "ready").length;
+  setText($("#queue-status"), `${jobs.length} ${jobs.length === 1 ? "draft" : "drafts"}. ${ready} ready to review.`);
 }
 
 function queue() {
@@ -471,6 +503,7 @@ function queue() {
       ${state.settings && isDemo() ? `<label class="check"><input type="checkbox" id="send-on-approve" ${state.settings.send_on_approve ? "checked" : ""}> Simulate sending email on approval</label>` : ""}
     </div>
     <p class="hint" id="approval-mode">${approvalMode()}</p>
+    <p class="visually-hidden" id="queue-status" role="status"></p>
     <div id="queue-content">${queueContent()}</div>`;
 }
 
@@ -495,13 +528,16 @@ function sourceCard(entry) {
   </article>`;
 }
 
-function sourceResults() {
+function scopedSources() {
   const all = new Map([...entities(), ...records()].map((entry) => [entry.id, entry]));
   const results = searchResults || [...all.values()];
-  const scoped = results.filter((entry) => (
+  return results.filter((entry) => (
     searchScope === "all"
     || (searchScope === "account" ? belongsToAccount(entry, selected) : entry.kind === searchScope)
   ));
+}
+
+function sourceResults(scoped = scopedSources()) {
   const visible = scoped.slice(0, sourceLimit);
   return scoped.length
     ? `<p class="meta result-count">${visible.length < scoped.length ? `${visible.length} of ` : ""}${scoped.length} ${scoped.length === 1 ? "note" : "notes"}</p>
@@ -514,13 +550,19 @@ function sourceResults() {
         '<a class="home-link" href="#connections">Manage connections</a>', "vault");
 }
 
+function refreshVault(announce = true) {
+  const notes = scopedSources();
+  updateRegion("hits", sourceResults(notes));
+  if (announce) setText($("#vault-status"), $(".result-count")?.textContent || "No matching notes.");
+}
+
 function searchAccount() {
   return searchScope === "account" ? selected : undefined;
 }
 
 function vault() {
   return top("Context vault", "Search people, accounts, deals, and source notes on this device.")
-    + `<div class="vault-tools"><form id="vault-search" class="search-bar" role="search">
+    + `<div class="vault-tools"><form id="vault-search" class="search-bar" role="search" aria-label="Vault">
       <label class="label" for="search">Search vault</label>
       <input type="search" id="search" placeholder="Try a name, company, or topic" value="${esc(searchText)}">
       <label class="visually-hidden" for="source-scope">Filter notes</label>
@@ -529,7 +571,11 @@ function vault() {
       ).join("")}</select>
       <button type="submit">Search</button>
     </form>${btn("Manage sources", "jump-source-maintenance", "linkbtn")}</div>
-    <section id="hits" aria-label="Vault results">${sourceResults()}</section>
+    <section aria-labelledby="vault-results-heading">
+      <h2 class="visually-hidden" id="vault-results-heading">Vault results</h2>
+      <p class="visually-hidden" id="vault-status" role="status"></p>
+      <div id="hits">${sourceResults()}</div>
+    </section>
     <div class="section-title"><h2 id="maintenance-heading" tabindex="-1">Source maintenance</h2></div>
     <section class="panel stack" id="source-maintenance">${sourceMaintenance()}</section>`;
 }
@@ -666,6 +712,8 @@ function connectionCards() {
     const configured = item.configured || item.status === "connected";
     const oauthReady = item.oauth && item.client_id && state.online;
     const credentials = (item.setup_links || []).find(([, url]) => externalURL(url));
+    const action = (label, name, css = "small", disabled = false) => btn(label, name, css,
+      `${attr("id", item.key || item.name)} aria-label="${esc(`${label} · ${item.name}`)}"`, disabled);
     return `<article class="panel connection-card">
       <div class="between"><h2>${esc(item.name)}</h2>${badge(label, color)}</div>
       ${item.account_label ? `<p class="muted">${esc(item.account_label)}</p>` : ""}
@@ -678,11 +726,11 @@ function connectionCards() {
         <summary>${esc(sync.skipped_count)} ${Number(sync.skipped_count) === 1 ? "file skipped" : "files skipped"}</summary>
         ${Array.isArray(sync.skipped_detail) ? `<ul>${sync.skipped_detail.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`
           : `<p class="hint preserve">${esc(sync.skipped_detail || "Some files could not be imported.")}</p>`}</details>` : ""}
-      <div class="wrap actions">${btn(configured ? "Configure" : "Set up", "connection-form", "small", attr("id", item.key || item.name))}
+      <div class="wrap actions">${action(configured ? "Configure" : "Set up", "connection-form")}
         ${!configured && credentials ? `<a class="quiet-link" href="${esc(externalURL(credentials[1]))}" target="_blank" rel="noopener noreferrer">${esc(credentials[0])}</a>` : ""}
-        ${oauthReady ? btn(item.status === "connected" ? "Authorize again" : "Authorize", "authorize-source", "small quiet", attr("id", item.key)) : ""}
-        ${item.key === "drive" && sync?.cached_count ? btn("Clear local records", "clear-drive-form", "small quiet", "", state.sync_enabled || state.syncing) : ""}
-        ${configured ? btn("Disconnect", "disconnect-form", "small quiet", attr("id", item.key || item.name)) : ""}</div>
+        ${oauthReady ? action(item.status === "connected" ? "Authorize again" : "Authorize", "authorize-source", "small quiet") : ""}
+        ${item.key === "drive" && sync?.cached_count ? action("Clear local records", "clear-drive-form", "small quiet", state.sync_enabled || state.syncing) : ""}
+        ${configured ? action("Disconnect", "disconnect-form", "small quiet") : ""}</div>
     </article>`;
   }).join("");
 }
@@ -732,11 +780,10 @@ function managedSettings() {
 }
 
 function modelCheck() {
-  const button = btn(checkingModels ? "Checking local models…" : "Check local models", "check-models", "small", "", checkingModels);
-  if (!localModels) return button;
-  if (!localModels.available) return `${button}<p class="hint" role="status">Ollama is unavailable on this device. Start Ollama and check again.</p>`;
+  if (!localModels) return "";
+  if (!localModels.available) return '<p class="hint">Ollama is unavailable on this device. Start Ollama and check again.</p>';
   const labels = { installed: "Installed", missing: "Missing locally", revision_mismatch: "Different revision installed" };
-  return `${button}<dl class="local-models" aria-live="polite">${localModels.models.map((model) =>
+  return `<dl class="local-models">${localModels.models.map((model) =>
     `<dt>${esc(model.name)}</dt><dd>${esc(labels[model.status])} · ${esc(model.roles.map(titleCase).join(", "))}
     ${model.revision ? `<span class="meta" title="${esc(model.revision)}">Revision ${esc(model.revision.slice(0, 12))}</span>` : ""}</dd>`
   ).join("")}</dl>`;
@@ -745,14 +792,20 @@ function modelCheck() {
 async function checkModels() {
   if (checkingModels) return;
   checkingModels = true;
-  updateRegion("local-model-check", modelCheck());
+  const button = $('[data-action="check-models"]');
+  button?.setAttribute("aria-disabled", "true");
+  setText($("#local-model-status"), "Checking local models…");
   try {
     localModels = await inspect("models", {});
+    updateRegion("local-model-check", modelCheck());
+    setText($("#local-model-status"), localModels.available
+      ? "Local model check complete." : "Ollama is unavailable on this device. Start Ollama and check again.");
   } catch (error) {
     reportError(error);
   } finally {
     checkingModels = false;
-    updateRegion("local-model-check", modelCheck());
+    $('[data-action="check-models"]')?.removeAttribute("aria-disabled");
+    if ($("#local-model-status")?.textContent === "Checking local models…") setText($("#local-model-status"), "");
   }
 }
 
@@ -771,6 +824,8 @@ function settings() {
         ${state.storage?.path ? `<p class="meta note-path">${esc(state.storage.path)}</p>` : ""}
         <p class="hint">${esc(voiceAvailable() ? "On-device dictation is available." : "On-device dictation is unavailable.")}</p>
         <p class="hint">${esc(state.storage?.description)}</p>
+        ${btn("Check local models", "check-models", "small", `aria-disabled="${checkingModels}"`)}
+        <p class="visually-hidden" id="local-model-status" role="status"></p>
         <div id="local-model-check">${modelCheck()}</div></section>
       <section class="panel settings-panel"><h2>Writing profile</h2>
         <p class="hint">Set the greeting, closing, and signature for new email drafts.</p>
@@ -869,7 +924,7 @@ function deliveries(receipts, { controls = false } = {}) {
     const id = row.job || row.job_id;
     const waiting = row.status === "awaiting_connection";
     const inspect = state.compact && row.has_content ? inspectionAttrs("delivery", id, row.destination) : "";
-    return `<details class="delivery-receipt" ${inspect}><summary>${esc(row.destination)}${item.title ? ` · ${esc(item.title)}` : ""}
+    return `<details class="delivery-receipt" ${attr("focus-key", JSON.stringify([id, row.destination]))} ${inspect}><summary>${esc(row.destination)}${item.title ? ` · ${esc(item.title)}` : ""}
       ${row.status && row.status !== "simulated" ? badge(deliveryLabel(row), isDeliveryIssue(row) ? "warn" : pending ? "neutral" : "") : ""}</summary>
       <span class="meta">${esc(stamp(row.stamp))}${item.mode ? ` · ${esc(titleCase(item.mode))}` : ""}</span>
       ${row.detail ? `<p class="preserve">${esc(row.detail)}</p>` : ""}
@@ -926,41 +981,50 @@ function metricsMarkup() {
   return `<dl class="metrics">${Object.entries(names).map(([key, label]) => {
     const metric = state.metrics?.[key];
     const measured = metric?.rate != null && metric.denominator > 0;
-    return `<div><dt>${label}</dt><dd${measured ? "" : ' class="unmeasured"'}>${measured ? `${Math.round(metric.rate * 100)}%` : "Unmeasured"}</dd>
-      ${measured ? `<div class="meta">${esc(metric.numerator)} of ${esc(metric.denominator)}</div>` : ""}</div>`;
-  }).join("")}${audits ? `<div><dt>Unsupported claims</dt><dd${audits.audited_drafts ? "" : ' class="unmeasured"'}>${audits.audited_drafts ? esc(audits.count) : "Unmeasured"}</dd><div class="meta">${esc(audits.audited_drafts)} customer-facing ${audits.audited_drafts === 1 ? "draft" : "drafts"} audited</div></div>` : ""}</dl>
+    return `<div><dt>${label}</dt><dd${measured ? "" : ' class="unmeasured"'}>${measured ? `${Math.round(metric.rate * 100)}%` : "Unmeasured"}
+      ${measured ? `<span class="meta">${esc(metric.numerator)} of ${esc(metric.denominator)}</span>` : ""}</dd></div>`;
+  }).join("")}${audits ? `<div><dt>Unsupported claims</dt><dd${audits.audited_drafts ? "" : ' class="unmeasured"'}>${audits.audited_drafts ? esc(audits.count) : "Unmeasured"}<span class="meta">${esc(audits.audited_drafts)} customer-facing ${audits.audited_drafts === 1 ? "draft" : "drafts"} audited</span></dd></div>` : ""}</dl>
     ${medians ? `<details><summary>Time from request to review</summary><table class="timings"><thead><tr><th>Draft type</th><th>Median</th><th>Drafts</th></tr></thead><tbody>${medians}</tbody></table></details>` : ""}${reviewSet}`;
 }
 
+const focusable = "a[href], button, textarea, select, input, summary, [tabindex]";
+
 function focusWithin(region) {
   const active = document.activeElement;
-  if (!region.contains(active)) return null;
-  const peers = active.hasAttribute("data-action") ? matchingActions(region, active.dataset.action, focusKey(active)) : [];
+  if (active === region || !region.contains(active)) return null;
+  const key = focusKey(active);
   return {
-    id: active.id,
-    action: active.dataset?.action,
-    key: focusKey(active),
-    position: peers.indexOf(active),
+    key,
+    position: matchingControls(region, key).indexOf(active),
     selection: active.matches("textarea, input[type=search], input[type=text]")
       ? [active.selectionStart, active.selectionEnd] : null,
   };
 }
 
 function focusKey(element) {
-  const { id, preset, ids, example } = element.dataset || {};
-  return id || preset || ids || example;
+  if (element.id) return element.id;
+  const { action, id, preset, ids, example, destination, current } = element.dataset;
+  const group = element.closest("[data-focus-key]")?.dataset.focusKey || element.closest("form")?.id;
+  const label = element.getAttribute("aria-label") || element.textContent.trim();
+  return JSON.stringify([element.localName, group,
+    action ? [action, id, preset, ids, example, destination, current]
+      : element.getAttribute("href") || element.name || (element.matches("summary") && element.parentElement.hasAttribute("data-focus-key") ? null : label)]);
 }
 
-function matchingActions(region, action, key) {
-  return [...region.querySelectorAll("[data-action]")].filter((element) => element.dataset.action === action && focusKey(element) === key);
+function matchingControls(region, key) {
+  return [...region.querySelectorAll(focusable)].filter((element) => focusKey(element) === key);
 }
 
-function restoreFocus(region, previous) {
-  if (!previous) return;
-  const replacement = previous.id ? document.getElementById(previous.id)
-    : matchingActions(region, previous.action, previous.key)[Math.max(0, previous.position)];
+function restoreFocus(region, previous, fallback) {
+  if (!previous) return false;
+  const replacement = matchingControls(region, previous.key)[Math.max(0, previous.position)];
   replacement?.focus({ preventScroll: true });
-  if (previous.selection && replacement?.setSelectionRange) replacement.setSelectionRange(...previous.selection);
+  if (replacement && document.activeElement === replacement) {
+    if (previous.selection && replacement.setSelectionRange) replacement.setSelectionRange(...previous.selection);
+    return true;
+  }
+  fallback?.focus({ preventScroll: true });
+  return false;
 }
 
 function updateRegion(id, markup) {
@@ -968,21 +1032,25 @@ function updateRegion(id, markup) {
   if (!element || element.fieldworkMarkup === markup) return;
   const focus = focusWithin(element);
   const parts = [...element.querySelectorAll("details")];
-  const open = parts.map((section) => section.open);
+  const open = new Map(parts.map((section, index) => [section.dataset.focusKey || index, section.open]));
   const inspected = new Map(parts.filter((section) => section.dataset.inspection)
     .map((section) => [inspectionKey(section), section]));
   element.innerHTML = markup;
   element.fieldworkMarkup = markup;
-  if (open.length) [...element.querySelectorAll("details")].forEach((section, index) => {
+  if (open.size) [...element.querySelectorAll("details")].forEach((section, index) => {
     const previous = inspected.get(inspectionKey(section));
     if (previous?.dataset.loaded) {
       section.querySelector("[data-inspection-content]").replaceWith(previous.querySelector("[data-inspection-content]"));
       section.dataset.loaded = "true";
     }
     if (section.dataset.inspection) section.open = !!previous?.open;
-    else if (index < open.length) section.open = open[index];
+    else if (open.has(section.dataset.focusKey || index)) section.open = open.get(section.dataset.focusKey || index);
   });
-  restoreFocus(element, focus);
+  if (focus && !restoreFocus(element, focus)) {
+    // Keep Tab near a control that went away, even if this region no longer has controls.
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+  }
 }
 
 function publishShellState() {
@@ -991,6 +1059,7 @@ function publishShellState() {
   if (!inBrowserDemo && label) label.textContent = state.storage?.label || "Local workspace";
   const footer = $("#storage-status");
   if (footer) footer.textContent = state.storage?.description || "";
+  setText($("#sync-status"), connectionLabel());
 }
 
 function render() {
@@ -1008,12 +1077,12 @@ function render() {
   if (currentTab) document.title = `Fieldwork · ${currentTab.getAttribute("aria-label") || currentTab.textContent}`;
   const main = $("#main");
   const changedView = main.dataset.view && view !== main.dataset.view;
-  const focus = focusWithin(main);
+  const focus = !changedView && focusWithin(main);
   main.dataset.view = view;
   main.removeAttribute("aria-busy");
   main.innerHTML = views[view]();
   if (view === "home") drawSurvey(main.querySelector("canvas"));
-  restoreFocus(main, focus);
+  restoreFocus(main, focus, main);
   if (changedView && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     main.animate([{ opacity: 0.68, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
       { duration: 180, easing: "cubic-bezier(.22,.7,.25,1)" });
@@ -1023,6 +1092,7 @@ function render() {
 
 function refreshLiveRegions() {
   updateRegion("connection", connection());
+  setText($("#sync-status"), connectionLabel());
   if (!isDemo() && selected && !Object.hasOwn(state.accounts, selected)) selected = "";
   if (view === "home") {
     updateRegion("home-workflow", homeWorkflow());
@@ -1032,9 +1102,9 @@ function refreshLiveRegions() {
     updateRegion("recent-drafts", table(state.jobs.slice(0, 5)));
     updateRegion("notebook", notebook());
     updateRegion("account-context", accountContext());
-  } else if (view === "queue") updateRegion("queue-content", queueContent());
+  } else if (view === "queue") refreshQueue();
   else if (view === "vault") {
-    if (!searchResults) updateRegion("hits", sourceResults());
+    if (!searchResults) refreshVault(false);
     if (!isDemo()) updateRegion("source-maintenance", sourceMaintenance(
       $("#merge-kind")?.value, $("#merge-primary")?.value, $("#merge-duplicate")?.value,
     ));
@@ -1061,7 +1131,7 @@ function refreshOpenDraft() {
 
 function detailInteraction() {
   const focused = document.activeElement;
-  return $("#details").contains(focused) && focused.matches("input, select, textarea, button, summary");
+  return focused.id !== "modal-title" && $("#details").contains(focused);
 }
 
 function openModal(type, label, html) {
@@ -1076,11 +1146,19 @@ function openModal(type, label, html) {
   modalType = type;
   dialog.dataset.kind = type;
   $("#modal-label").textContent = label;
-  const focus = dialog.open ? focusWithin(details) : null;
+  const focus = newPanel ? null : focusWithin(details);
   details.innerHTML = html;
+  const title = details.querySelector("h2");
+  title.id = "modal-title";
+  title.tabIndex = -1;
+  dialog.setAttribute("aria-labelledby", "modal-label modal-title");
   if (!dialog.open) dialog.showModal();
-  else restoreFocus(details, focus);
-  if (newPanel) dialog.scrollTop = 0;
+  if (newPanel) {
+    modalVersion += 1;
+    setText($("#modal-toast"), "");
+    title.focus({ preventScroll: true });
+    dialog.scrollTop = 0;
+  } else restoreFocus(details, focus, title);
 }
 
 const formattedText = (value) => esc(value).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -1159,6 +1237,7 @@ async function source(id, returnJob, useCurrent = false) {
   const traced = returnJob && loadedTrace?.job === returnJob ? loadedTrace.rows.flatMap((step) => step.chunks || []) : [];
   const captured = [...(job?.pack || []), ...traced].find((item) => item.id === id);
   const ticket = ++inspectionSequence;
+  const wasOpen = $("#modal").open;
   let entry;
   try {
     if (!useCurrent && captured) entry = captured;
@@ -1168,24 +1247,17 @@ async function source(id, returnJob, useCurrent = false) {
     if (ticket === inspectionSequence) reportError(error);
     return;
   }
-  if (ticket !== inspectionSequence) return;
+  if (ticket !== inspectionSequence || (wasOpen && !$("#modal").open)) return;
   if (!entry) {
     toast("This source is no longer in the vault.");
     return;
   }
-  if (job && modalType === "job") {
-    const fields = [...$("#details").querySelectorAll("input[id], textarea[id], select[id]")];
-    draftReturn = {
-      id: job.id, revision: openRevision, focus: focusWithin($("#details")), scroll: $("#modal").scrollTop,
-      fields: fields.map((element) => [element.id, element.value, element.checked]),
-      open: [...$("#details").querySelectorAll("details")].map((element) => element.open),
-    };
-  }
+  if (job && modalType === "job") rememberDraft(job);
   const links = Array.isArray(entry.links) ? entry.links : [];
   const url = externalURL(entry.url);
   const context = { resolveVault: true, id: returnJob };
-  openModal("source", "Vault note", `${returnJob ? btn("Back to draft", "detail", "back-action", `${attr("id", returnJob)} aria-label="Back to draft"`) : ""}
-    <h2>${esc(entry.title || entry.id)}</h2>
+  openModal("source", "Vault note", `<h2>${esc(entry.title || entry.id)}</h2>
+    ${returnJob ? btn("Back to draft", "detail", "back-action", `${attr("id", returnJob)} aria-label="Back to draft"`) : ""}
     <p class="meta note-path">${esc([entry.source, entry.version ? `v${entry.version}` : "", entry.note_path || entry.id].filter(Boolean).join(" · "))}</p>
     ${entry.source_id && entry.source_id !== entry.id ? `<p class="meta note-path">Source record ID · ${esc(entry.source_id)}</p>` : ""}
     ${url || entry.synced_at || entry.last_synced ? `<p class="wrap">${url ? `<a class="quiet-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original source</a>` : ""}
@@ -1196,8 +1268,16 @@ async function source(id, returnJob, useCurrent = false) {
       ${latest && latest.body !== entry.body ? btn("Open current vault note", "source", "linkbtn", `${attr("id", id)} ${attr("return-job", returnJob)} data-current="true"`) : ""}</p>` : ""}
     ${markdown(entry.body, context)}
     ${links.length ? `<p class="meta note-path">Related notes · ${links.map((link) => inline(link, context)).join(" · ")}</p>` : ""}`);
-  $("#modal").scrollTop = 0;
-  if (returnJob) $('#details [data-action="detail"]').focus({ preventScroll: true });
+}
+
+function rememberDraft(job) {
+  const panel = $("#details");
+  draftReturn = {
+    id: job.id, revision: openRevision, focus: focusWithin(panel), scroll: $("#modal").scrollTop,
+    fields: [...panel.querySelectorAll("input[id], textarea[id], select[id]")]
+      .map((field) => [field.id, field.value, field.checked]),
+    open: [...panel.querySelectorAll("details")].map((section) => section.open),
+  };
 }
 
 function toText(value) {
@@ -1250,7 +1330,7 @@ function reviewControls(job) {
       ${job.external_audience ? '<div class="form-row"><label for="claim-count">How many claims lacked source support?</label><input id="claim-count" type="number" min="0" max="10000" step="1" placeholder="Unrated"></div>' : ""}</details>` : ""}
     <div class="wrap actions">
       ${btn(approvalLabel(job),
-        "approve", "primary", "", !canApprove(job) || !!warnings(job).length)}
+        "approve", "primary", `aria-disabled="${!canApprove(job) || !!warnings(job).length}"`)}
       ${btn("Edit", "edit-form", "", "", !job.body)}
       ${btn("Reject", "reject", "quiet")}
     </div>
@@ -1407,10 +1487,11 @@ async function detail(id, background = false) {
   if (!state.compact) return paintDetail(preview, key);
   if (background && jobRequest?.id === id && jobRequest.key === key) return;
   const ticket = ++inspectionSequence;
+  const wasOpen = $("#modal").open;
   jobRequest = { id, key, ticket };
   try {
     const job = await inspect("job", { id });
-    if (ticket !== inspectionSequence) return;
+    if (ticket !== inspectionSequence || (wasOpen && !$("#modal").open) || (background && detailInteraction())) return;
     loadedJob = job;
     if (loadedTrace?.revision !== job.revision) loadedTrace = null;
     paintDetail(job, key);
@@ -1424,7 +1505,7 @@ async function detail(id, background = false) {
 
 function paintDetail(job, key) {
   const id = job.id;
-  const returnFromSource = modalType === "source" && draftReturn?.id === id && draftReturn.revision === job.revision ? draftReturn : null;
+  const previous = draftReturn?.id === id && draftReturn.revision === job.revision ? draftReturn : null;
   draftReturn = null;
   openJob = id;
   openRevision = job.revision;
@@ -1465,16 +1546,16 @@ function paintDetail(job, key) {
     ${reviewControls(job)}</aside></div>
     ${!isDemo() && deliveryReceipts(job).length ? `<section class="job-deliveries"><h3>Approved deliveries</h3>${deliveries(deliveryReceipts(job), { controls: true })}</section>` : ""}${jobTrace(job)}`);
   $("#details").fieldworkKey = key;
-  if (returnFromSource) {
-    for (const [name, value, checked] of returnFromSource.fields) {
+  if (previous) {
+    for (const [name, value, checked] of previous.fields) {
       const field = document.getElementById(name);
       if (!field) continue;
       field.value = value;
       if (field.type === "checkbox") field.checked = checked;
     }
-    [...$("#details").querySelectorAll("details")].forEach((element, index) => { element.open = !!returnFromSource.open[index]; });
-    $("#modal").scrollTop = returnFromSource.scroll;
-    restoreFocus($("#details"), returnFromSource.focus);
+    [...$("#details").querySelectorAll("details")].forEach((element, index) => { element.open = !!previous.open[index]; });
+    $("#modal").scrollTop = previous.scroll;
+    restoreFocus($("#details"), previous.focus, $("#modal-title"));
     updateApproval();
   }
 }
@@ -1492,11 +1573,11 @@ function updateApproval() {
   const approve = $('#details [data-action="approve"]');
   if (!job || !preview || !approve) return;
   const outdated = openRevision !== preview.revision;
-  approve.textContent = approvalLabel(job);
-  approve.disabled = outdated || !canApprove(preview) || (!!warningCount(preview) && !$("#ack")?.checked);
+  setText(approve, approvalLabel(job));
+  approve.setAttribute("aria-disabled", String(outdated || !canApprove(preview) || (!!warningCount(preview) && !$("#ack")?.checked)));
   const notice = outdated ? "This draft changed. Reopen it before approving." : reviewNotice(job, preview);
-  $("#review-status").textContent = notice;
-  $(".review-notice").textContent = notice;
+  setText($("#review-status"), notice);
+  setText($(".review-notice"), notice);
 }
 
 function reviewNotice(job, preview = job) {
@@ -1585,9 +1666,10 @@ function clearDriveForm() {
 function authorizeSource(id) {
   const item = sourceByKey(id);
   if (!item) return;
+  const origin = { view, focus: document.activeElement };
   return post("connect_source", { source: id }).then((updated) => {
     const url = externalURL(updated?.response?.oauth_url || updated?.oauth_url);
-    if (!updated) return;
+    if (!updated || !canOpenResponse(origin)) return;
     if (!url || new URL(url).hostname !== "accounts.google.com") {
       return reportError(Error("Couldn't open Google authorization. Check the desktop OAuth client settings."));
     }
@@ -1647,35 +1729,42 @@ function reportError(error) {
   message.scrollIntoView({ block: "nearest" });
 }
 
-function applyMutation(action, previous, args) {
+function canOpenResponse(origin) {
+  return view === origin.view && document.activeElement === origin.focus && !$("#modal").open;
+}
+
+function applyMutation(action, previous, args, origin) {
   if (action === "request") {
     const reply = state.response;
     sessionResponse = reply || (state.events[0] ? { kind: "notice", text: state.events[0].detail } : null);
     updateRegion("session-response", sessionResponse?.kind === "research" ? responseMarkup() : "");
     updateRegion("request-feedback", requestFeedback());
     refreshLiveRegions();
-    if (reply?.kind === "show" && reply.job_id) detail(reply.job_id);
+    if (reply?.kind === "show" && reply.job_id && canOpenResponse(origin)) detail(reply.job_id);
     return;
   }
   if (action === "search") {
     if (args.query === searchText.trim() && args.account === searchAccount()) {
       searchResults = state.response?.sources || [];
       sourceLimit = 12;
-      updateRegion("hits", sourceResults());
+      refreshVault();
     }
     return;
   }
   if (action === "session") {
+    const enterComposer = state.session && !previous.session
+      && ["session", "voice-session"].includes(document.activeElement?.dataset.action);
     if (state.session !== previous.session) {
       sessionResponse = null;
       requestError = "";
     }
     render();
+    if (enterComposer && view === gtmRoute && !$("#modal").open) $("#composer").focus();
     return;
   }
   if (action === "select_session_account") return;
   if (action === "connection" && isDemo() && state.online && !previous.online) {
-    navigate("#queue");
+    refreshLiveRegions();
     toast("Vault synced. Check the review queue for changed sources.");
     return;
   }
@@ -1690,9 +1779,11 @@ function applyMutation(action, previous, args) {
     toast("Source sync requested.");
     return;
   }
+  const dialog = $("#modal");
+  const ownsDialog = dialog.open && origin.modal === modalVersion;
   if (["configure_connection", "disconnect_source", "clear_drive_records", "add_account", "resolve_delivery"].includes(action)) {
     if (action === "add_account" && state.response?.account) selected = state.response.account;
-    if ($("#modal").open) $("#modal").close();
+    if (ownsDialog) dialog.close();
     toast({ configure_connection: "Connection setup saved.", disconnect_source: "Source disconnected.", clear_drive_records: "Local Google Drive records cleared.",
       add_account: "Account added.", resolve_delivery: "Delivery receipt saved." }[action]);
   }
@@ -1703,8 +1794,8 @@ function applyMutation(action, previous, args) {
     searchResults = undefined;
     toast(state.response?.text || (state.online ? "Record added to the vault." : "Record staged for the next sync."));
   }
-  if (action === "bulk" || action === "merge" || action === "settings") {
-    if ($("#modal").open) $("#modal").close();
+  if (action === "bulk" || action === "merge" || action === "settings" || (action === "sync_policy" && modalType === "retention")) {
+    if (ownsDialog) dialog.close();
     if (action === "bulk") toast(isDemo() ? "Approval recorded in the mock outbox." : "Approval recorded. Check the delivery log for status.");
     if (action === "merge") {
       searchResults = undefined;
@@ -1713,7 +1804,7 @@ function applyMutation(action, previous, args) {
     }
   }
   render();
-  if (openJob && $("#modal").open && (["job", "edit"].includes(modalType)
+  if (openJob && ownsDialog && dialog.open && (["job", "edit"].includes(modalType)
     || (action === "edit_email_headers" && modalType === "headers"))) {
     detail(openJob);
     if (action === "edit_email_headers" && isRunning(currentJob())) {
@@ -1729,29 +1820,24 @@ function handleReconnect(previous) {
   if (state.online && !previous.online && state.jobs.length) reviewReconnect = true;
   if (!state.online) reviewReconnect = false;
   if (!reviewReconnect || state.syncing || !state.online) return;
-  const activeInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
-  if ($("#modal").open || (view === gtmRoute && promptText?.trim()) || activeInput || view === "settings") {
-    toast("Connection restored. The review queue has your drafts.");
-  } else {
-    navigate("#queue");
-    $("#main").focus({ preventScroll: true });
-    window.scrollTo(0, 0);
-    toast(state.sync_error ? "Connection restored. Some sources need attention." : "Connection restored. Review drafts for source changes.");
-  }
+  toast(state.sync_error ? "Connection restored. Some sources need attention." : "Connection restored. Review drafts for source changes.");
   reviewReconnect = false;
 }
 
 function post(action, args = {}, onError = reportError) {
   const packet = { action, revision: openRevision, ...args };
+  const dialog = $("#modal");
+  const origin = { modal: dialog.open ? modalVersion : null, view, focus: document.activeElement };
   mutationCount += 1;
   const operation = writeQueue.then(async () => {
     const previous = state;
     try {
       state = await exchange(packet);
-      applyMutation(action, previous, args);
+      applyMutation(action, previous, args, origin);
       return state;
     } catch (error) {
-      onError(error);
+      if (onError === reportError && dialog.open && origin.modal !== modalVersion) toast(error.message);
+      else onError(error);
       return null;
     } finally {
       mutationCount -= 1;
@@ -1794,10 +1880,10 @@ function schedule() {
 
 function updateVoiceStatus(status) {
   voiceStatus = typeof status === "string" ? status : status.state;
-  $("#mic-indicator").textContent = ["listening", "processing"].includes(voiceStatus) ? "Mic on" : "";
+  setText($("#mic-indicator"), ["listening", "processing"].includes(voiceStatus) ? "Mic on" : "");
   updateRegion("session-controls", sessionControls());
   const message = $("#voice-message");
-  if (message) message.textContent = voiceMessage();
+  setText(message, voiceMessage());
 }
 
 async function toggleVoice() {
@@ -1884,6 +1970,7 @@ function mapEditorCitations(body, sources, toStoredIds) {
 
 function editDraft() {
   const job = currentJob();
+  rememberDraft(job);
   editSources = isDemo() ? [] : editorSources(job);
   openModal("edit", "Edit draft", `<h2>${esc(job.title)}</h2>
     <p class="hint">Your wording is saved locally and verified before approval.</p>
@@ -1895,11 +1982,11 @@ function editDraft() {
       ${btn("Insert citation", "insert-citation", "small")}</div>
       <p class="hint">Place the cursor after a claim to insert its source.</p>` : ""}
     <div class="wrap">${btn("Save edit", "edit", "primary")}${btn("Cancel", "detail", "", attr("id", job.id))}</div>`);
-  $("#editbody").focus();
 }
 
 function editEmailHeaders() {
   const job = currentJob();
+  rememberDraft(job);
   const { to, cc, subject, recipient_options: recipients } = job.output;
   const label = ({ person, email }) => person ? `${person} (${email})` : email;
   openModal("headers", "Edit email headers", `<h2>${esc(job.title)}</h2>
@@ -1920,7 +2007,6 @@ function editEmailHeaders() {
       <div class="wrap actions"><button class="primary" type="submit">Save email headers</button>
       <button type="button" data-action="detail" ${attr("id", job.id)}>Cancel</button></div>
     </form>`);
-  $("#email-subject").focus();
 }
 
 function sendSetting(enabled) {
@@ -1932,7 +2018,7 @@ function sendSetting(enabled) {
 
 async function runRequest(note = false) {
   const prompt = promptText?.trim();
-  if (!prompt || pendingRequest) return;
+  if (!state.session || !prompt || pendingRequest) return;
   pendingRequest = true;
   requestError = "";
   if (!isDemo()) {
@@ -1943,7 +2029,7 @@ async function runRequest(note = false) {
   updateRegion("request-feedback", requestFeedback());
   const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
     requestError = error.message;
-    if (view !== gtmRoute) reportError(error);
+    if (view !== gtmRoute) toast(error.message);
   });
   pendingRequest = false;
   if (!updated && !promptText) {
@@ -1958,7 +2044,7 @@ async function runRequest(note = false) {
 function updateRequestControls() {
   $("#session-controls")?.setAttribute("aria-busy", String(pendingRequest));
   for (const button of document.querySelectorAll('#session-controls [data-action="run"], #session-controls [data-action="note"]')) {
-    button.disabled = pendingRequest || !promptText?.trim();
+    button.setAttribute("aria-disabled", String(pendingRequest || !promptText?.trim()));
   }
 }
 
@@ -1972,7 +2058,7 @@ document.addEventListener("input", (event) => {
     if (!searchText.trim()) {
       searchResults = undefined;
       sourceLimit = 12;
-      updateRegion("hits", sourceResults());
+      refreshVault();
     }
   }
 });
@@ -2038,7 +2124,7 @@ document.addEventListener("submit", (event) => {
         <div class="wrap actions">${btn("Apply retention policy", "confirm-retention", "primary")}${btn("Cancel", "cancel-dialog")}</div>`);
       $('[data-action="confirm-retention"]').onclick = () => {
         if (mutationCount) return;
-        post("sync_policy", policy).then((updated) => { if (updated) $("#modal").close(); });
+        post("sync_policy", policy);
       };
     } else post("sync_policy", policy);
     return;
@@ -2078,17 +2164,17 @@ document.addEventListener("change", (event) => {
   }
   if (target.id === "filter") {
     queueFilter = target.value;
-    updateRegion("queue-content", queueContent());
+    refreshQueue();
   }
   if (target.id === "source-scope") {
     const previous = searchAccount();
     searchScope = target.value;
     sourceLimit = 12;
     if (searchText.trim() && previous !== searchAccount()) {
-      searchResults = [];
       $("#vault-search").requestSubmit();
+    } else {
+      refreshVault();
     }
-    updateRegion("hits", sourceResults());
   }
   if (target.id === "merge-kind" || target.id === "merge-primary") {
     updateRegion("merge-controls", mergeForm($("#merge-kind").value, target.id === "merge-primary" ? target.value : ""));
@@ -2133,8 +2219,9 @@ const draftActions = {
 
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
-  if (!button || button.disabled) return;
+  if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   const { action, id, returnJob, preset, example, ids, format, kind, primary, duplicate, destination } = button.dataset;
+  if (dialogActions.has(action)) button.focus({ preventScroll: true });
   if (action === "connection-form") return connectionForm(id);
   if (action === "clear-drive-form") return clearDriveForm();
   if (action === "clear-drive-records" && !mutationCount) return post("clear_drive_records", { confirm: true });
@@ -2158,8 +2245,10 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "show-more-notes") {
+    const firstNew = sourceLimit;
     sourceLimit += 12;
-    updateRegion("hits", sourceResults());
+    refreshVault();
+    $("#hits").querySelectorAll(".source-card button")[firstNew]?.focus();
     return;
   }
   if (action === "clear-search") {
@@ -2169,14 +2258,14 @@ document.addEventListener("click", (event) => {
     sourceLimit = 12;
     $("#search").value = "";
     $("#source-scope").value = "all";
-    updateRegion("hits", sourceResults());
+    refreshVault();
     $("#search").focus();
     return;
   }
   if (action === "clear-filter") {
     queueFilter = "All";
     $("#filter").value = queueFilter;
-    updateRegion("queue-content", queueContent());
+    refreshQueue();
     $("#filter").focus();
     return;
   }
@@ -2220,7 +2309,17 @@ document.addEventListener("click", (event) => {
   if (action === "enable-send") return post("settings", { send_on_approve: true });
   if (action === "cancel-dialog") return $("#modal").close();
   if (action === "simulate") return post("simulate", { account: id });
-  if (action === "connection" && !mutationCount) return changeConnection(!(isDemo() ? state.online : state.sync_enabled));
+  if (action === "connection" && !mutationCount) {
+    const next = !(isDemo() ? state.online : state.sync_enabled);
+    const from = view;
+    const change = changeConnection(next);
+    if (isDemo() && next) change?.then((updated) => {
+      if (updated?.online && view === from && document.activeElement === $('[data-action="connection"]')) {
+        navigate("#queue");
+      }
+    });
+    return;
+  }
   if (action === "export") return exportArtifact(id, format);
   if (action === "research-account") {
     const item = account(selected);
@@ -2236,8 +2335,9 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (!state || event.repeat || event.isComposing) return;
-  if (event.ctrlKey && event.altKey && event.code === "Space"
+  if (!state || event.defaultPrevented || event.repeat || event.isComposing) return;
+  if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === "Space"
+      && !event.target.closest?.("input, textarea, select, [contenteditable], dialog")
       && !globalThis.webkit?.messageHandlers?.fieldworkSession) {
     event.preventDefault();
     window.fieldworkToggleSession();
@@ -2249,7 +2349,14 @@ document.addEventListener("keydown", (event) => {
 });
 
 $("#close").onclick = () => $("#modal").close();
+$("#modal").addEventListener("cancel", (event) => {
+  if (!draftReturn || modalType === "job") return;
+  event.preventDefault();
+  void detail(draftReturn.id);
+});
 $("#modal").addEventListener("close", () => {
+  const dialog = $("#modal");
+  if (dialog.open) return;
   inspectionSequence += 1;
   openJob = null;
   openRevision = null;
@@ -2257,8 +2364,11 @@ $("#modal").addEventListener("close", () => {
   loadedTrace = null;
   modalType = null;
   draftReturn = null;
-  if (modalTrigger?.isConnected) modalTrigger.focus({ preventScroll: true });
-  else if (modalReturn?.view === view) restoreFocus($("#main"), modalReturn.focus);
+  const focused = document.activeElement;
+  if (modalReturn?.view === view && (focused === document.body || dialog.contains(focused))) {
+    if (modalTrigger?.isConnected) modalTrigger.focus({ preventScroll: true });
+    if (document.activeElement !== modalTrigger) restoreFocus($("#main"), modalReturn.focus, $("#main"));
+  }
   modalReturn = null;
   modalTrigger = null;
 });
@@ -2270,16 +2380,23 @@ function routeFromHash(hash = location.hash) {
 
 function routeChanged() {
   if (location.hash === "#main") return;
+  const previous = view;
   inspectionSequence += 1;
   if ($("#modal").open) $("#modal").close();
   render();
   if (view === "vault" && searchText.trim() && !searchResults) $("#vault-search").requestSubmit();
+  if (previous !== view) focusMain();
 }
 
 function navigate(hash) {
-  if (location.hash === hash) return render();
+  if (location.hash === hash) return focusMain();
   history.pushState(null, "", hash);
   routeChanged();
+}
+
+function focusMain() {
+  $("#main").focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 }
 
 // Commit in-app navigation before a rapid second activation can open a dialog on the old view.
@@ -2295,8 +2412,6 @@ document.addEventListener("click", (event) => {
   if (!Object.hasOwn(views, link.hash.slice(1))) return;
   event.preventDefault();
   navigate(link.hash);
-  $("#main").focus({ preventScroll: true });
-  window.scrollTo(0, 0);
 });
 window.addEventListener("hashchange", routeChanged);
 
@@ -2316,9 +2431,9 @@ async function initialize() {
     schedule();
   } catch (error) {
     main.removeAttribute("aria-busy");
-    main.innerHTML = `<div class="startup"><p role="alert">${esc(error.message)}</p><button type="button" class="primary">Try again</button></div>`;
+    main.innerHTML = `<div class="startup"><h1>Could not open Fieldwork</h1><p role="alert">${esc(error.message)}</p><button type="button" class="primary">Try again</button></div>`;
     main.querySelector("button").onclick = () => {
-      main.setAttribute("aria-busy", "true");
+      if (main.contains(document.activeElement)) main.focus();
       main.innerHTML = loading;
       void initialize();
     };

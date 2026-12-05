@@ -88,6 +88,9 @@ Print a Python command or subcommand’s accepted arguments and exit. The short 
 
 Start the macOS menu bar app. Its local service chooses a free loopback port. When selecting a location from environment variables, it checks [managed profile](#fieldwork-managed-profile), [lab and device](#fieldwork-managed-lab), [plaintext folder](#fieldwork-data), then [encrypted image](#fieldwork-encrypted-image). It next checks an embedded managed profile and otherwise opens the personal workspace.
 
+Use **Start session** and **End session** in the Fieldwork menu. Select **Global session shortcut** in that menu to enable or disable **Control–Shift–Space**. The shortcut starts disabled and Fieldwork remembers your selection. VoiceOver’s **Control–Option–Space** is available for activating the selected control.
+When the menu bar item reports that Fieldwork needs attention, choose **Show Fieldwork status** for details.
+
 [Workspace](learn.md#workspace)
 
 <a id="desktop-self-test"></a>

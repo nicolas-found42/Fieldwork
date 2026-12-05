@@ -113,6 +113,36 @@ class Outputs(unittest.TestCase):
                         self.assertIn(path.lstrip("/"), names)
         return package
 
+    def test_pdf_exports_structured_reading_order_across_pages(self):
+        paragraphs = "\n\n".join(f"Paragraph {i}." for i in range(48))
+        pdf = render_pdf(f"# Review\n\n{paragraphs}\n\n## Actions\n\n- First\n- Second\n\n1. Third")
+        self.assertIn(b"/Lang (en)", pdf)
+        self.assertIn(b"/Marked true", pdf)
+        self.assertIn(b"/DisplayDocTitle true", pdf)
+        self.assertIn("Review".encode("utf-16-be").hex().encode(), pdf)
+        roles = re.findall(rb"/Type /StructElem /S /(\w+)", pdf)
+        self.assertEqual(roles, [b"Document", b"H1", *([b"P"] * 48), b"H2",
+                                 b"L", b"LI", b"LBody", b"LI", b"LBody", b"L", b"LI", b"LBody"])
+        self.assertIn(b"/ListNumbering /Disc", pdf)
+        self.assertIn(b"/ListNumbering /Decimal", pdf)
+        self.assertEqual(re.findall(rb"/StructParents (\d+)", pdf), [b"0", b"1", b"2"])
+        self.assertEqual(pdf.count(b" BDC"), 53)
+        self.assertEqual(pdf.count(b"/Type /MCR"), 53)
+
+    def test_word_uses_native_numbering_for_authored_steps(self):
+        package = self.open_package(render_document("# Review\n\n3. First\n4. Second\n\n8) Third\n\n- Fourth"))
+        w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        ns = {"w": w}
+        document = ET.fromstring(package.read("word/document.xml"))
+        steps = document.findall(".//w:p[w:pPr]", ns)[1:]
+        self.assertEqual([step.find("w:r/w:t", ns).text for step in steps],
+                         ["First", "Second", "Third", "Fourth"])
+        self.assertEqual([step.find("w:pPr/w:numPr/w:numId", ns).get(f"{{{w}}}val") for step in steps],
+                         ["2", "2", "3", "1"])
+        numbering = ET.fromstring(package.read("word/numbering.xml"))
+        self.assertEqual([i.get(f"{{{w}}}val") for i in numbering.findall(".//w:startOverride", ns)], ["3", "8"])
+        self.assertEqual([i.get(f"{{{w}}}val") for i in numbering.findall(".//w:lvlText", ns)], ["•", "%1.", "%1)"])
+
     def test_every_output_declares_formats_and_destination(self):
         for kind, contract in OUTPUTS.items():
             with self.subTest(kind=kind):

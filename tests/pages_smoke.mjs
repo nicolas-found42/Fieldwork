@@ -83,6 +83,7 @@ try {
   const goOffline = page.getByRole("button",{name:"Go offline",exact:true});
   if (await goOffline.isVisible()) await goOffline.click();
   await page.getByRole("button",{name:"Reconnect & sync",exact:true}).waitFor();
+  await page.waitForFunction(() => document.querySelector("#sync-status").textContent === "Offline");
   await context.setOffline(true);
   await page.goto(base + "#desk");
   assert.equal(await nav.getByRole("link",{name:"gtm-agent",exact:true}).getAttribute("aria-current"),"page");
@@ -150,8 +151,13 @@ try {
   await nav.getByRole("link",{name:"gtm-agent",exact:true}).click();
   assert.equal(await account.inputValue(),"fenwick");
   assert.equal((await exchange(null)).session,session);
+  await account.focus();
   await context.setOffline(false);
-  await page.waitForFunction(() => location.hash === "#queue");
+  await page.getByRole("button", {name:"Go offline",exact:true}).waitFor();
+  await page.waitForFunction(() => document.querySelector("#sync-status").textContent === "Simulated connection");
+  assert.equal(new URL(page.url()).hash, "#gtm-agent");
+  assert.ok(await account.evaluate(el => el === document.activeElement), "reconnection preserves working focus");
+  await nav.getByRole("link",{name:"Review queue",exact:true}).click();
   await page.getByRole("button",{name:deck.title,exact:true}).first().click();
   await page.getByText("Sources changed",{exact:true}).first().waitFor();
   assert.equal(await page.locator('dialog [data-action="approve"]').isEnabled(),false);

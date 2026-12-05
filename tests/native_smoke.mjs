@@ -36,6 +36,33 @@ function serviceURL(child) {
   });
 }
 
+async function holdAction(page, action, transform) {
+  const url = "**/api/action?*";
+  let release;
+  let start;
+  const released = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { start = resolve; });
+  const matches = request => request.url().includes("/api/action")
+    && request.postDataJSON()?.action === action;
+  const routeAction = async route => {
+    if (!matches(route.request())) return route.continue();
+    start();
+    await released;
+    if (!transform) return route.continue();
+    if (typeof transform !== "function") return route.fulfill({ json: transform });
+    const response = await route.fetch();
+    const json = transform(await response.json());
+    await route.fulfill({ response, json });
+  };
+  await page.route(url, routeAction);
+  const response = page.waitForResponse(res => matches(res.request()));
+  return { started, async finish() {
+    release();
+    await (await response).finished();
+    await page.unroute(url, routeAction);
+  } };
+}
+
 const scratch = await mkdtemp(join(tmpdir(), "fieldwork-native-smoke-"));
 let server;
 let browser;
@@ -235,12 +262,85 @@ app.serve(Path(sys.argv[1]), 0, "recorded", {"label": "Test workspace"})
   await approve.waitFor();
   if (await ack.isVisible()) await ack.check();
   await approve.click();
-  await page.locator("#toast").getByText("Approval recorded. Check the delivery log for status.").waitFor();
+  await dialog.locator("#modal-toast").getByText("Approval recorded. Check the delivery log for status.").waitFor();
   await page.keyboard.press("Escape");
   await gotoTab("Activity");
   await page.getByText("Waiting for connection",{exact:true}).first().waitFor({timeout:15000});
   const delivered = (await api()).outbox;
   assert.ok(delivered.some(row => row.job === fresh.id && row.status === "awaiting_connection"));
+
+  await gotoTab("gtm-agent");
+  const matchingDraft = current => ({
+    ...current, response: { kind: "show", job_id: fresh.id, text: "Matching draft found." },
+  });
+  const runLookup = async () => {
+    await composer.fill("Show my latest draft");
+    const lookup = await holdAction(page, "request", matchingDraft);
+    await page.getByRole("button", { name: "Run request", exact: true }).click();
+    await lookup.started;
+    return lookup;
+  };
+  const staying = await runLookup();
+  await staying.finish();
+  await dialog.getByRole("heading", { name: fresh.title, exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  const lookup = await runLookup();
+  await gotoTab("Vault");
+  const search = page.getByRole("searchbox", { name: "Search vault" });
+  await search.focus();
+  await lookup.finish();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await dialog.isVisible(), false);
+  assert.ok(await search.evaluate(el => el === document.activeElement));
+  await gotoTab("gtm-agent");
+  await page.getByRole("button", { name: "Open draft", exact: true }).waitFor();
+  console.log("Held draft lookup opens in place and remains available without interrupting Vault activity");
+
+  await gotoTab("Settings");
+  await page.getByRole("checkbox", { name: "Send email on approval", exact: true }).click();
+  const setting = await holdAction(page, "settings");
+  await dialog.getByRole("button", { name: "Enable send on approval", exact: true }).click();
+  await setting.started;
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await gotoTab("gtm-agent");
+  await page.getByRole("button", { name: "Add account", exact: true }).first().click();
+  const accountName = dialog.getByRole("textbox", { name: "Organization name", exact: true });
+  await accountName.fill("Preserve this input");
+  const heading = await page.locator("main h1").elementHandle();
+  await setting.finish();
+  await page.waitForFunction(oldHeading => !oldHeading.isConnected, heading);
+  assert.equal(await accountName.inputValue(), "Preserve this input");
+  assert.ok(await accountName.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  console.log("Held settings save preserved the newer Add account dialog, input and focus");
+
+  const stateWithGmail = await api();
+  stateWithGmail.online = true;
+  stateWithGmail.connections = stateWithGmail.connections.map(connection => connection.key === "gmail"
+    ? { ...connection, oauth: true, client_id: "fictional-local-test", status: "setup required" }
+    : connection);
+  await page.route("**/api/state?view=desktop", route => route.fulfill({ json: stateWithGmail }), { times: 1 });
+  await gotoTab("Connections");
+  await page.reload();
+  const authorize = page.getByRole("button", { name: "Authorize · Gmail", exact: true });
+  const authorizeState = { ...stateWithGmail, response: { oauth_url: "https://accounts.google.com/fieldwork-fixture" } };
+  const authorization = await holdAction(page, "connect_source", authorizeState);
+  await authorize.click();
+  await authorization.started;
+  await gotoTab("Settings");
+  await authorization.finish();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await dialog.isVisible(), false);
+  assert.ok(await page.locator("#main").evaluate(el => el === document.activeElement));
+  await gotoTab("Connections");
+  const retryAuthorization = await holdAction(page, "connect_source", authorizeState);
+  await authorize.click();
+  await retryAuthorization.started;
+  await retryAuthorization.finish();
+  await dialog.getByRole("heading", { name: "Authorize Gmail", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  console.log("Fixture OAuth response respects newer navigation and opens when retried in place");
+
   assert.deepEqual(errors, []);
   assert.deepEqual(outside, []);
   console.log(`Native bridge, Home and shared navigation, offline draft and citation, persisted session, reconnect source checks, and approval with a waiting delivery passed. Pending microphone cleanup exercised: ${initial.voice}.`);

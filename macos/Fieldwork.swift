@@ -4,6 +4,9 @@ import ServiceManagement
 import WebKit
 
 private let hotKeyID = EventHotKeyID(signature: 0x46574B31, id: 1)
+// VoiceOver uses Control–Option–Space to activate the focused item.
+private let sessionShortcutModifiers = UInt32(controlKey | shiftKey)
+private let sessionShortcutPreference = "globalSessionShortcutEnabled"
 
 private let handleHotKey: EventHandlerUPP = { _, event, context in
     guard let event, let context else { return OSStatus(eventNotHandledErr) }
@@ -56,6 +59,9 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var sessionItem: NSMenuItem?
+    private var shortcutItem: NSMenuItem?
+    private var statusMessageItem: NSMenuItem?
+    private var statusMessage: String?
     private var loginItem: NSMenuItem?
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -75,6 +81,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         statusItem = bar
         bar.button?.title = "Fieldwork"
         bar.button?.toolTip = "Fieldwork offline work sessions"
+        bar.button?.setAccessibilityLabel("Fieldwork, session closed")
 
         let menu = NSMenu()
         let openItem = NSMenuItem(title: "Open Fieldwork", action: #selector(openDesk), keyEquivalent: "")
@@ -84,6 +91,19 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         sessionItem.target = self
         menu.addItem(openItem)
         menu.addItem(sessionItem)
+        let status = NSMenuItem(title: "Show Fieldwork status…", action: #selector(showStatus), keyEquivalent: "")
+        status.target = self
+        status.isHidden = true
+        statusMessageItem = status
+        menu.addItem(status)
+        let shortcut = NSMenuItem(title: "Global session shortcut (Control–Shift–Space)",
+            action: #selector(toggleSessionShortcut), keyEquivalent: "")
+        shortcut.target = self
+        shortcutItem = shortcut
+        menu.addItem(shortcut)
+        if UserDefaults.standard.bool(forKey: sessionShortcutPreference), installHotKey() {
+            shortcut.state = .on
+        }
         menu.addItem(.separator())
         if #available(macOS 13.0, *) {
             let item = NSMenuItem(title: "Open at login", action: #selector(toggleLoginItem), keyEquivalent: "")
@@ -94,11 +114,18 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         menu.addItem(withTitle: "Quit Fieldwork", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.delegate = self
         bar.menu = menu
-        if !installHotKey() {
-            let unavailable = NSMenuItem(title: "Ctrl+Option+Space unavailable", action: nil, keyEquivalent: "")
-            menu.insertItem(unavailable, at: 2)
-        }
         startServer()
+    }
+
+    @objc private func toggleSessionShortcut() {
+        if hotKey != nil {
+            removeHotKey()
+        } else if !installHotKey() {
+            report("Control–Shift–Space is unavailable. Use Start session or End session in the Fieldwork menu.")
+        }
+        let enabled = hotKey != nil
+        UserDefaults.standard.set(enabled, forKey: sessionShortcutPreference)
+        shortcutItem?.state = enabled ? .on : .off
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -131,7 +158,18 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         let context = Unmanaged.passUnretained(self).toOpaque()
         let target = GetApplicationEventTarget()
         guard InstallEventHandler(target, handleHotKey, 1, &spec, context, &hotKeyHandler) == noErr else { return false }
-        return RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), hotKeyID, target, 0, &hotKey) == noErr
+        guard RegisterEventHotKey(UInt32(kVK_Space), sessionShortcutModifiers, hotKeyID, target, 0, &hotKey) == noErr else {
+            removeHotKey()
+            return false
+        }
+        return true
+    }
+
+    private func removeHotKey() {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+        hotKey = nil
+        hotKeyHandler = nil
     }
 
     private func startServer() {
@@ -216,7 +254,8 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
             }
             if home == nil, let url = deskURL(from: line) {
                 home = url
-                statusItem?.button?.toolTip = "Fieldwork offline work sessions"
+                statusMessage = nil
+                updateStatusItem()
                 if quitting {
                     stopService()
                 } else if shouldOpen || shouldToggle {
@@ -240,7 +279,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         toggling = false
         shouldToggle = false
         sessionItem?.title = "Start session"
-        statusItem?.button?.title = "Fieldwork"
+        updateStatusItem()
         window?.orderOut(nil)
         window = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "fieldworkSession")
@@ -333,7 +372,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         loaded = true
         active = session
         sessionItem?.title = session ? "End session" : "Start session"
-        statusItem?.button?.title = session ? "Fieldwork ●" : "Fieldwork"
+        updateStatusItem()
         if shouldToggle {
             shouldToggle = false
             setSession(!session)
@@ -489,8 +528,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+        removeHotKey()
         stdout?.fileHandleForReading.readabilityHandler = nil
         if let server, server.isRunning { server.terminate() }
     }
@@ -502,7 +540,31 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
             alert.messageText = text
             alert.beginSheetModal(for: window)
         } else {
-            statusItem?.button?.toolTip = text
+            statusMessage = text
+            updateStatusItem()
+        }
+    }
+
+    private func updateStatusItem() {
+        statusMessageItem?.isHidden = statusMessage == nil
+        let button = statusItem?.button
+        button?.title = statusMessage != nil ? "Fieldwork !" : (active ? "Fieldwork ●" : "Fieldwork")
+        button?.toolTip = statusMessage ?? "Fieldwork offline work sessions"
+        let session = active ? "session active" : "session closed"
+        let attention = statusMessage == nil ? "" : ", attention needed"
+        button?.setAccessibilityLabel("Fieldwork, \(session)\(attention)")
+    }
+
+    @objc private func showStatus() {
+        guard let statusMessage else { return }
+        let alert = NSAlert()
+        alert.messageText = "Fieldwork status"
+        alert.informativeText = statusMessage
+        if let window, window.isVisible {
+            alert.beginSheetModal(for: window)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
     }
 }
@@ -513,7 +575,8 @@ struct FieldworkApp {
         if CommandLine.arguments.contains("--self-test") {
             let valid = deskURL(from: "Fieldwork is ready at http://127.0.0.1:8741/")?.absoluteString == "http://localhost:8741/"
             let foreign = deskURL(from: "Fieldwork is ready at https://example.com:8741/") == nil
-            guard valid && foreign else { exit(1) }
+            let voiceOverModifiers = UInt32(controlKey | optionKey)
+            guard valid && foreign && sessionShortcutModifiers != voiceOverModifiers else { exit(1) }
             print("Fieldwork native shell preflight passed.")
             return
         }

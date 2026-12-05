@@ -20,7 +20,7 @@ INLINE_CODE = re.compile(r"`([^`]+)`")
 BOLD = re.compile(r"\*\*([^*]+)\*\*")
 HEADING = re.compile(r"^(#{1,6})\s+(\S.*)")
 UNORDERED = re.compile(r"^\s*[-*+]\s+")
-ORDERED = re.compile(r"^\s*\d{1,9}[.)]\s+")
+ORDERED = re.compile(r"^\s*(\d{1,9})([.)])\s+")
 WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 WORD_INLINE = re.compile(r"\*\*([^*]+)\*\*|`([^`]+)`")
 CUSTOM_PROPERTIES = "docProps/custom.xml"
@@ -89,12 +89,6 @@ def _markdown_paragraphs(markdown):
         yield 0, False, "".join(parts)
 
 
-def _document_lines(markdown):
-    for level, bullet, value in _markdown_paragraphs(markdown):
-        value = INLINE_CODE.sub(r"\1", BOLD.sub(r"\1", value))
-        yield level, f"• {value}" if bullet else value
-
-
 def _word_styles():
     headings = "".join(
         f'<w:style w:type="paragraph" w:styleId="Heading{level}">'
@@ -109,7 +103,7 @@ def _word_styles():
         f'<w:styles xmlns:w="{WML}">'
         '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
         '<w:name w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="100"/>'
-        '</w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/>'
+        '</w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/><w:lang w:val="en"/>'
         f"</w:rPr></w:style>{headings}</w:styles>"
     )
 
@@ -152,18 +146,45 @@ def _source_properties(source_ids):
     )
 
 
+def _word_numbering(instances):
+    abstract = []
+    for identifier, kind, label in [(0, "bullet", "•"), (1, "decimal", "%1."), (2, "decimal", "%1)")]:
+        abstract.append(
+            f'<w:abstractNum w:abstractNumId="{identifier}"><w:multiLevelType w:val="singleLevel"/>'
+            f'<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="{kind}"/>'
+            f'<w:lvlText w:val="{label}"/><w:lvlJc w:val="left"/>'
+            '<w:pPr><w:ind w:left="420" w:hanging="210"/></w:pPr></w:lvl></w:abstractNum>'
+        )
+    numbers = ['<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>']
+    for identifier, (delimiter, start) in enumerate(instances, 2):
+        numbers.append(
+            f'<w:num w:numId="{identifier}"><w:abstractNumId w:val="{1 if delimiter == "." else 2}"/>'
+            f'<w:lvlOverride w:ilvl="0"><w:startOverride w:val="{start}"/></w:lvlOverride></w:num>'
+        )
+    return f'<w:numbering xmlns:w="{WML}">{"".join(abstract)}{"".join(numbers)}</w:numbering>'
+
+
 def render_document(markdown, *, source_ids=()):
     paragraphs = []
+    ordered_lists = []
+    expected_item = None
     for level, bullet, value in _markdown_paragraphs(markdown):
         if not value:
             continue
-        style = (
-            f'<w:pStyle w:val="Heading{level}"/>'
-            if level
-            else '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
-            if bullet
-            else ""
-        )
+        style = f'<w:pStyle w:val="Heading{level}"/>' if level else ""
+        ordered = ORDERED.match(value) if not level and not bullet else None
+        number_id = 1 if bullet else None
+        if ordered:
+            start, delimiter = int(ordered[1]), ordered[2]
+            if (start, delimiter) != expected_item:
+                ordered_lists.append((delimiter, start))
+            number_id = len(ordered_lists) + 1
+            expected_item = (start + 1, delimiter)
+            value = value[ordered.end():]
+        else:
+            expected_item = None
+        if number_id:
+            style = f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{number_id}"/></w:numPr>'
         runs = "<w:r><w:br/></w:r>".join(_word_runs(line) for line in value.split("\n"))
         paragraphs.append(f"<w:p><w:pPr>{style}</w:pPr>{runs}</w:p>")
     parts = {
@@ -172,13 +193,7 @@ def render_document(markdown, *, source_ids=()):
             ("styles", "styles.xml"), ("numbering", "numbering.xml")
         ),
         "word/styles.xml": _word_styles(),
-        "word/numbering.xml": (
-            f'<w:numbering xmlns:w="{WML}"><w:abstractNum w:abstractNumId="0">'
-            '<w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/>'
-            '<w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/>'
-            '<w:pPr><w:ind w:left="420" w:hanging="210"/></w:pPr></w:lvl></w:abstractNum>'
-            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
-        ),
+        "word/numbering.xml": _word_numbering(ordered_lists),
         "word/document.xml": (
             f'<w:document xmlns:w="{WML}"><w:body>'
             + "".join(paragraphs)
@@ -204,7 +219,8 @@ def render_document(markdown, *, source_ids=()):
 
 def _pdf_stream(lines):
     commands = [b"BT", b"54 728 Td"]
-    for level, value in lines:
+    content_id = 0
+    for _, level, value in lines:
         point_size = 16 if level == 1 else 12 if level else 10
         font_number = 2 if level else 1
         try:
@@ -213,13 +229,13 @@ def _pdf_stream(lines):
             raise ValueError(
                 "This PDF font cannot represent part of the draft. Download the Word file to preserve all characters."
             ) from exc
-        commands.extend(
-            [
-                f"/F{font_number} {point_size} Tf".encode(),
-                b"<" + encoded.hex().encode() + b"> Tj",
-                b"0 -15 Td",
-            ]
-        )
+        if value:
+            commands.append(f"/Span <</MCID {content_id}>> BDC".encode())
+            commands.append(f"/F{font_number} {point_size} Tf".encode())
+            commands.append(b"<" + encoded.hex().encode() + b"> Tj")
+            commands.append(b"EMC")
+            content_id += 1
+        commands.append(b"0 -15 Td")
     commands.append(b"ET")
     body = b"\n".join(commands) + b"\n"
     return f"<< /Length {len(body)} >>\nstream\n".encode() + body + b"endstream"
@@ -232,9 +248,9 @@ def _pdf_pages(lines):
     start = 0
     while start < len(lines):
         end = start + 1
-        if lines[start][0]:
+        if lines[start][1]:
             # Include successive heading fragments, subheadings and their spacing.
-            while end < len(lines) and (lines[end][0] or not lines[end][1].strip()):
+            while end < len(lines) and (lines[end][1] or not lines[end][2].strip()):
                 end += 1
             end = min(end + 1, len(lines))
         length = end - start
@@ -248,35 +264,108 @@ def _pdf_pages(lines):
     return pages
 
 
+def _pdf_structure(objects, blocks, page_refs, marked):
+    # The structure tree owns logical reading order. The parent tree indexes
+    # the same leaves by page and MCID so viewers can also resolve them in reverse.
+    def reserve():
+        objects.append(b"")
+        return len(objects)
+
+    def children(refs):
+        return "[ " + " ".join(f"{ref} 0 R" for ref in refs) + " ]"
+
+    def element(ref, tag, parent, kids, extra=""):
+        objects[ref - 1] = f"<< /Type /StructElem /S /{tag} /P {parent} 0 R /K {kids} {extra}>>".encode()
+
+    root, parent_tree, document = reserve(), reserve(), reserve()
+    document_children, parent_rows = [], [[] for _ in page_refs]
+    lists = []
+    list_style = None
+    for block, (level, style, value) in enumerate(blocks):
+        if not value:
+            continue
+        parent, tag = document, f"H{level}" if level else "P"
+        if style:
+            if style != list_style:
+                list_ref, list_style, items = reserve(), style, []
+                lists.append((list_ref, list_style, items))
+                document_children.append(list_ref)
+            item = reserve()
+            items.append(item)
+            parent, tag = item, "LBody"
+        else:
+            list_style = None
+
+        leaf = reserve()
+        references = []
+        for page, mcid in marked.get(block, ()):
+            parent_rows[page].append(leaf)
+            references.append(f"<< /Type /MCR /Pg {page_refs[page]} 0 R /MCID {mcid} >>")
+        element(leaf, tag, parent, "[ " + " ".join(references) + " ]")
+        if style:
+            element(item, "LI", list_ref, children([leaf]))
+        else:
+            document_children.append(leaf)
+
+    for ref, style, items in lists:
+        element(ref, "L", document, children(items), f"/A << /O /List /ListNumbering /{style} >> ")
+    element(document, "Document", root, children(document_children))
+    nums = " ".join(f"{index} {children(row)}" for index, row in enumerate(parent_rows))
+    objects[parent_tree - 1] = f"<< /Nums [ {nums} ] >>".encode()
+    objects[root - 1] = (
+        f"<< /Type /StructTreeRoot /K {document} 0 R /ParentTree {parent_tree} 0 R "
+        f"/ParentTreeNextKey {len(page_refs)} >>"
+    ).encode()
+    return root
+
+
+def _pdf_text(value):
+    return "<" + (b"\xfe\xff" + value.encode("utf-16-be")).hex() + ">"
+
+
 def render_pdf(markdown, *, source_ids=()):
+    blocks = []
+    for level, bullet, value in _markdown_paragraphs(markdown):
+        style = "Disc" if bullet else "Decimal" if not level and ORDERED.match(value) else None
+        value = INLINE_CODE.sub(r"\1", BOLD.sub(r"\1", value))
+        blocks.append((level, style, f"• {value}" if bullet else value))
     lines = [
-        (level, segment)
-        for level, line in _document_lines(markdown)
+        (index, level, segment)
+        for index, (level, _, line) in enumerate(blocks)
         for physical in line.split("\n")
         for segment in wrap(physical, 52 if level == 1 else 66 if level else 80) or [""]
     ]
     pages = _pdf_pages(lines)
     kids = " ".join(f"{5 + 2 * i} 0 R" for i in range(len(pages)))
     objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"",
         f"<< /Type /Pages /Count {len(pages)} /Kids [ {kids} ] >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>",
     ]
-    for page in pages:
+    page_refs, marked = [], {}
+    for index, page in enumerate(pages):
+        page_refs.append(len(objects) + 1)
         stream_ref = len(objects) + 2
         objects.append(
             (
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-                f"/Contents {stream_ref} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>"
+                f"/StructParents {index} /Contents {stream_ref} 0 R "
+                "/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>"
             ).encode()
         )
         objects.append(_pdf_stream(page))
-    info = ""
-    if source_ids:
-        metadata = (b"\xfe\xff" + _source_mapping(source_ids).encode("utf-16-be")).hex()
-        objects.append(f"<< /Subject <{metadata}> >>".encode())
-        info = f" /Info {len(objects)} 0 R"
+        for mcid, (block, _, _) in enumerate(line for line in page if line[2]):
+            marked.setdefault(block, []).append((index, mcid))
+    structure = _pdf_structure(objects, blocks, page_refs, marked)
+    objects[0] = (
+        f"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot {structure} 0 R "
+        "/Lang (en) /MarkInfo << /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> >>"
+    ).encode()
+    title = next((value for level, _, value in blocks if level == 1), "Fieldwork draft")
+    subject = f" /Subject {_pdf_text(_source_mapping(source_ids))}" if source_ids else ""
+    objects.append(f"<< /Title {_pdf_text(title)}{subject} >>".encode())
+    info = f" /Info {len(objects)} 0 R"
     document = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for number, obj in enumerate(objects, 1):

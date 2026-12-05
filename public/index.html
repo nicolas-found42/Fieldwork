@@ -25,22 +25,24 @@
       <div class="shell-status">
         <span class="local"><i aria-hidden="true"></i><span id="storage-label">Local workspace</span></span>
         <span id="mic-indicator" aria-live="polite"></span>
+        <span class="visually-hidden" id="sync-status" role="status"></span>
       </div>
     </header>
-    <main id="main" tabindex="-1" aria-busy="true">
-      <div class="startup" role="status">
+    <main id="main" tabindex="-1">
+      <div class="startup">
         <span class="mark" aria-hidden="true"></span>
-        <p>Opening your local workspace…</p>
+        <h1>Opening your local workspace…</h1>
         <span class="loading-track" aria-hidden="true"></span>
       </div>
     </main>
     <footer id="storage-status"></footer>
     <dialog id="modal" aria-labelledby="modal-label">
       <div class="modalbar">
-        <span id="modal-label"></span><button id="close" type="button" aria-label="Close">×</button>
+        <div><span id="modal-label"></span><div id="modal-toast" role="status"></div></div>
+        <button id="close" type="button" aria-label="Close">×</button>
       </div>
       <div id="details"></div>
     </dialog>
-    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="toast" class="visually-hidden" role="status"></div>
   </body>
 </html>

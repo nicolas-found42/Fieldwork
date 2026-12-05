@@ -3,17 +3,20 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 assert.ok(process.argv[2], "Usage: node tests/interface_capture.mjs <screenshots>");
 const output = resolve(process.argv[2]);
 const baseline = process.argv.includes("--baseline");
 const fresh = process.argv.includes("--fresh");
 const challenge = process.argv.includes("--challenge");
+const axePath = process.env.AXE_PATH;
+const accessibility = process.argv.includes("--accessibility");
+assert.ok(!accessibility || axePath, "Point AXE_PATH to axe-core/axe.min.js for the accessibility check.");
 const root = resolve(".pages/fieldwork");
 const mime = {
   ".css": "text/css", ".html": "text/html", ".js": "text/javascript",
@@ -38,6 +41,37 @@ const localExit = once(local, "exit");
 const lines = createInterface({ input: local.stdout });
 let browser;
 const errors = [];
+const accessibilityFailures = [];
+const audit = async (page, title) => {
+  if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: axePath });
+  const issues = await page.evaluate(async () => {
+    const axe = window.axe;
+    return (await axe.run({ runOnly: { type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] } })).violations
+      .map(({ id, nodes }) => [id, nodes.map(({ target, failureSummary }) => [target, failureSummary])]);
+  });
+  if (issues.length) accessibilityFailures.push([title, issues]);
+  await writeFile(join(output, title + ".ax.yml"), await page.locator("body").ariaSnapshot());
+  const spacing = await page.addStyleTag({ content: `
+    * { line-height: 1.5 !important; letter-spacing: .12em !important; word-spacing: .16em !important; }
+    p { margin-block-end: 2em !important; }
+  ` });
+  const clipped = await page.evaluate(() => {
+    const dialog = document.querySelector("dialog[open]");
+    const text = [...document.querySelectorAll(".hero-copy h2, .shell nav a, dialog h2")]
+      .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 2)
+      .map(el => el.textContent.trim());
+    if (document.documentElement.scrollWidth > innerWidth) text.push("page overflow");
+    if (dialog && dialog.scrollWidth > dialog.clientWidth) text.push("dialog overflow");
+    return text;
+  });
+  await spacing.evaluate(el => el.remove());
+  if (clipped.length) accessibilityFailures.push([title, { textSpacing: clipped }]);
+  console.log("Accessibility scan", title, issues.length, "axe violations,", clipped.length, "spacing issues");
+};
+
+const accessibilityStates =
+  /^(?:01-|02-|06-home-(?:320|390)$|07-|08-|09-|10-|11-|12-|13-|14-|15-|16-|17-|18-|19-|20-|21-|22-|23-|24-|25-|26-|27-|28-|29-|30-|31-)/;
 const screenshot = async (page, title, fullPage = false) => {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -49,6 +83,7 @@ const screenshot = async (page, title, fullPage = false) => {
     ]);
   });
   await page.screenshot({ path: join(output, title + ".png"), fullPage });
+  if (accessibility && accessibilityStates.test(title)) await audit(page, title);
 };
 const resize = (page, width, height = 900) => page.setViewportSize({ width, height });
 const nav = page => page.getByRole("navigation", { name: "Main navigation" });
@@ -62,6 +97,7 @@ function listen(page) {
   page.on("pageerror", error => errors.push(String(error)));
   page.setDefaultTimeout(15000);
 }
+const focused = locator => locator.evaluate(el => el === document.activeElement);
 try {
   await mkdir(output, { recursive: true });
   server.listen(0, "127.0.0.1");
@@ -78,8 +114,9 @@ try {
     clearTimeout(deadline);
   }
   assert.ok(localURL, "laptop server started");
-  browser = await chromium.launch({
-    headless: true, executablePath: process.env.CHROME_BIN,
+  const useWebKit = process.argv.includes("--webkit");
+  browser = await (useWebKit ? webkit : chromium).launch({
+    headless: true, executablePath: useWebKit ? undefined : process.env.CHROME_BIN,
   });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
@@ -87,16 +124,41 @@ try {
   const base = "http://127.0.0.1:" + server.address().port + "/";
   await page.route("**/runtime/pyodide.mjs", async route => {
     await screenshot(page, "01-loading");
+    if (accessibility) {
+      const motion = await page.locator(".loading-track").evaluate(el => {
+        const { animationIterationCount, animationDuration } = getComputedStyle(el, "::before");
+        return Number(animationIterationCount) * Number.parseFloat(animationDuration);
+      });
+      assert.ok(Number.isFinite(motion) && motion <= 5);
+    }
     await route.continue();
   });
   await page.goto(base);
   const home = page.getByRole("heading", { name: "Home", exact: true });
   await home.waitFor({ timeout: 60000 });
+  if (accessibility) {
+    await page.keyboard.press(useWebKit && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+    assert.equal(await focused(page.getByRole("link", { name: "Skip to main content" })), true);
+    await page.keyboard.press("Enter");
+    assert.equal(await focused(page.locator("#main")), true);
+    await go(page, "Vault");
+    await page.goBack();
+    assert.equal(await focused(page.locator("#main")), true);
+    await page.goForward();
+    assert.equal(await focused(page.locator("#main")), true);
+    await go(page, "Home");
+    console.log("Keyboard skip and Back/Forward focus passed");
+  }
   await screenshot(page, "02-home-1440");
   if (!baseline) {
-    const fonts = await page.evaluate(() => [...document.fonts]
-      .map(font => [font.family.replaceAll('"', ""), font.status]));
-    assert.deepEqual(fonts, [["Fraunces", "loaded"], ["Geist", "loaded"], ["Fieldwork icons", "loaded"]]);
+    const fonts = await page.evaluate(async () => {
+      const samples = [["Fraunces", "Fieldwork"], ["Geist", "Fieldwork"], ["Fieldwork icons", "\ue0f5"]];
+      return Promise.all(samples.map(async ([family, sample]) => {
+        const faces = await document.fonts.load('400 15px "' + family + '"', sample);
+        return [family, faces.map(face => face.status)];
+      }));
+    });
+    assert.deepEqual(fonts, [["Fraunces", ["loaded"]], ["Geist", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
     console.log("Local cover and workspace fonts loaded from the Pages artifact");
   }
   const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
@@ -134,9 +196,27 @@ try {
   await go(page, "gtm-agent");
   await screenshot(page, "08-session-closed");
   await page.locator("#account").selectOption("fenwick");
-  await page.getByRole("button", { name: "Start session", exact: true }).click();
+  const startSession = page.getByRole("button", { name: "Start session", exact: true });
+  await startSession.focus();
+  await page.keyboard.press("Control+Alt+Space");
+  assert.ok(await startSession.isVisible(), "VoiceOver's activation chord leaves the session closed");
+  await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "End session", exact: true }).waitFor();
+  if (accessibility) assert.equal(await focused(page.locator("#composer")), true);
   await screenshot(page, "09-session-active");
+  if (accessibility) {
+    const contrast = await page.getByRole("button", { name: "Follow-up", exact: true }).evaluate(el => {
+      const css = getComputedStyle(el);
+      const luminance = color => color.match(/\d+(?:\.\d+)?/g).slice(0, 3)
+        .map(channel => Number(channel) / 255)
+        .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+      if (css.borderTopColor.startsWith("rgba")) return 0;
+      return (luminance(css.backgroundColor) + 0.05) / (luminance(css.borderTopColor) + 0.05);
+    });
+    assert.ok(contrast >= 3, "visible composer preset boundary meets 3:1 contrast");
+    console.log("Composer preset boundary contrast", contrast.toFixed(2));
+  }
   await resize(page, 390, 844);
   await widthCheck(page, "Active composer 390");
   await screenshot(page, "10-session-mobile");
@@ -169,6 +249,10 @@ try {
   const approve = dialog.locator('[data-action="approve"]');
   await approve.waitFor();
   assert.equal(await approve.isEnabled(), false);
+  if (accessibility) {
+    assert.equal(await focused(dialog.locator("#modal-title")), true);
+    assert.match(await dialog.ariaSnapshot(), /dialog "Draft review .*sales presentation"/);
+  }
   await screenshot(page, "13-review-top");
   const jump = dialog.locator('[data-action="jump-evidence"]');
   await jump.focus();
@@ -184,8 +268,10 @@ try {
   const citation = dialog.locator('button[data-action="source"][data-return-job]').filter({ visible: true }).first();
   await citation.click();
   await screenshot(page, "15-source-inspection");
+  if (accessibility) assert.equal(await focused(dialog.locator("#modal-title")), true);
   await page.getByRole("button", { name: "Back to draft", exact: true }).click();
   await approve.waitFor();
+  if (accessibility) assert.equal(await focused(citation), true);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelector("#queue-content .draft-cell button") === document.activeElement);
@@ -198,6 +284,10 @@ try {
       assert.ok(box.width > 85 && box.height <= 55, "phone queue status stays readable");
     }
     await screenshot(page, "16-queue-mobile");
+    if (accessibility) {
+      const table = await page.getByRole("table", { name: /drafts$/ }).ariaSnapshot();
+      assert.match(table, /Account: Fenwick Supply/);
+    }
     console.log("Queue status fits at 320 and 390 pixels");
   }
   await trigger.click();
@@ -208,7 +298,20 @@ try {
     assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   }
   await screenshot(page, "16-review-mobile");
-  await page.keyboard.press("Escape");
+  if (accessibility) {
+    const focusAfterClose = await page.evaluate(async () => {
+      const modal = document.querySelector("#modal");
+      const closed = new Promise(resolve => modal.addEventListener("close", resolve, { once: true }));
+      modal.close();
+      document.querySelector("#filter").focus();
+      await closed;
+      return document.activeElement.id;
+    });
+    assert.equal(focusAfterClose, "filter", "deferred close leaves newer keyboard focus alone");
+    console.log("Deferred dialog close preserved newer keyboard focus");
+  } else {
+    await page.keyboard.press("Escape");
+  }
   if (challenge) {
     await resize(page, 320, 500);
     await page.locator("#filter").selectOption("Rejected");
@@ -226,6 +329,7 @@ try {
     await screenshot(page, "16-edit-mobile-short");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await approve.waitFor();
+    if (accessibility) assert.equal(await focused(dialog.getByRole("button", { name: "Edit", exact: true })), true);
     assert.equal(await approve.isEnabled(), false);
     await page.keyboard.press("Escape");
     console.log("320×500 challenge: keyboard filter reset, review jump, edit/cancel and offline approval");
@@ -236,6 +340,18 @@ try {
   await screenshot(page, "17-vault-narrow");
   await resize(page, 1440);
   await screenshot(page, "18-vault");
+  if (accessibility) {
+    const sources = page.locator("#hits .source-card button");
+    const showMore = page.getByRole("button", { name: "Show more notes" });
+    while (await showMore.count()) {
+      const next = await sources.count();
+      await showMore.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await focused(sources.nth(next)), true);
+      assert.ok(await sources.nth(next).evaluate(el => el.getBoundingClientRect().height >= 24));
+    }
+    console.log("Vault pagination focused each first newly revealed note");
+  }
   const search = page.locator("#search");
   await search.fill("zzxqvpl9083");
   await search.press("Enter");
@@ -245,13 +361,14 @@ try {
     await page.getByRole("button", { name: "Clear search and filters" }).click();
     assert.equal(await search.inputValue(), "");
     assert.equal(await search.evaluate(el => el === document.activeElement), true);
+    if (accessibility) assert.match(await page.locator("#vault-status").textContent(), /notes?/);
   }
   await go(page, "Connections");
   await screenshot(page, "20-connections");
   await go(page, "Activity");
   await screenshot(page, "21-activity");
 
-  const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce" });
+  const laptop = await browser.newPage({ viewport: { width: 1200, height: 830 }, reducedMotion: "reduce", bypassCSP: accessibility });
   listen(laptop);
   await laptop.goto(localURL);
   await laptop.getByRole("heading", { name: "Home", exact: true }).waitFor();
@@ -264,6 +381,13 @@ try {
   await go(laptop, "Connections");
   await widthCheck(laptop, "Laptop Connections 390");
   await screenshot(laptop, "25-laptop-connections-mobile");
+  if (accessibility) {
+    const buttons = laptop.getByRole("button", { name: /^Set up · / });
+    const names = await buttons.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+    assert.ok(names.length > 1);
+    assert.equal(new Set(names).size, names.length);
+    console.log("Connector setup buttons have distinct accessible names", names.length);
+  }
   await go(laptop, "gtm-agent");
   await screenshot(laptop, "26-laptop-empty-session");
   await laptop.getByRole("button", { name: "Start session", exact: true }).click();
@@ -284,10 +408,12 @@ try {
       await route.continue();
     });
     const save = laptop.getByRole("button", { name: "Save as note", exact: true });
-    await save.click();
+    await save.focus();
+    await laptop.keyboard.press("Enter");
     try {
       await laptop.getByText("Processing your request…").waitFor();
       assert.equal(await save.isEnabled(), false);
+      if (accessibility) assert.equal(await focused(save), true);
       await composer.fill("Second keyboard input while saving.");
       await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
       await screenshot(laptop, "27-laptop-request-pending");
@@ -320,7 +446,7 @@ try {
     await screenshot(laptop, "30-laptop-request-retried");
     console.log("Held request deduplicated; simulated service error replaced old success and retry saved the prompt");
     if (fresh) {
-      const retry = await browser.newPage({ viewport: { width: 390, height: 600 }, reducedMotion: "reduce" });
+      const retry = await browser.newPage({ viewport: { width: 390, height: 600 }, reducedMotion: "reduce", bypassCSP: accessibility });
       listen(retry);
       await retry.route("**/api/state?view=desktop", route => route.fulfill({
         status: 503, json: { error: "Workspace temporarily unavailable." },
@@ -328,11 +454,14 @@ try {
       await retry.goto(localURL);
       await retry.getByRole("alert").getByText("Workspace temporarily unavailable.").waitFor();
       await screenshot(retry, "31-laptop-startup-error");
-      await retry.getByRole("button", { name: "Try again", exact: true }).click();
+      await retry.getByRole("button", { name: "Try again", exact: true }).focus();
+      await retry.keyboard.press("Enter");
       await retry.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      if (accessibility) assert.equal(await focused(retry.locator("#main")), true);
     }
   }
   assert.deepEqual(errors, []);
+  assert.deepEqual(accessibilityFailures, [], JSON.stringify(accessibilityFailures, null, 2));
   console.log("Headless visuals: loading, focus, press, resize, session, draft, review, source return, search and workspace settings.");
 } finally {
   await browser?.close();

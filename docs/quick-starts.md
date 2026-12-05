@@ -67,5 +67,5 @@ macos/build.sh "$HOME/Applications/Fieldwork.app"
 ```
 
 1. Open **Fieldwork.app** in Finder.
-2. Choose **Open Fieldwork** from the Fieldwork menu bar item. **Control–Option–Space** toggles the session. [Desktop controls](reference.md#desktop)
+2. Choose **Open Fieldwork** from the Fieldwork menu bar item. Choose **Start session** or **End session** from the same menu. To enable **Control–Shift–Space**, select **Global session shortcut** in the menu. [Desktop controls](reference.md#desktop)
 3. Use **Connections** to add sources and **gtm-agent** to start your first session. The native app uses your local Python installation and starts the server for you. [Encrypted workspace options](reference.md#app-encrypted-image) · [Connect your sources](guides.md#connect-your-sources)
