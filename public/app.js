@@ -9,9 +9,9 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => escapeC
 const attr = (name, value) => `data-${name}="${esc(value)}"`;
 const archive = ["approved", "rejected"];
 const reviewable = ["ready", "blocked", "snoozed"];
-const gtmRoute = "gtm-agent";
-const views = { home, [gtmRoute]: desk, vault, connections, queue, activity, settings };
-const routeAliases = { desk: gtmRoute };
+const salesRoute = "sales";
+const views = { home, [salesRoute]: sales, vault, connections, queue, activity, settings };
+const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
 const dialogActions = new Set(["detail", "source", "edit-form", "edit-headers-form", "connection-form",
   "clear-drive-form", "disconnect-form", "add-account-form", "resolve-delivery-form", "bulk-form", "merge-form",
   "authorize-source", "reject-form"]);
@@ -397,7 +397,7 @@ function homeWorkflow() {
   const detail = active && selected ? `Pick up your session for ${account(selected).org}.`
     : "Turn meeting notes and account records into follow-ups, briefs, and sales decks you can check against the source.";
   return `<p>${esc(detail)}</p>
-    <a class="action primary" href="#gtm-agent">${active ? "Resume session" : "Open gtm-agent"}${glyph("arrow")}</a>`;
+    <a class="action primary" href="#sales">${active ? "Resume session" : "Open Sales & Market"}${glyph("arrow")}</a>`;
 }
 
 function homeReview() {
@@ -423,9 +423,9 @@ function home() {
     </div>`;
 }
 
-function desk() {
+function sales() {
   const requestLabels = ["Follow-up", "Account brief", "Both drafts", "Queue status"];
-  return top("gtm-agent", "Draft from your local vault. Review the work when you reconnect.")
+  return top("Sales & Market", "Draft from your local vault. Review the work when you reconnect.")
     + `<div class="grid desk-grid"><section class="panel writing-panel"><div class="between"><h2>Work session</h2>
       <span id="session-state" role="status">${badge(state.session ? "Session active" : "Session closed", state.session ? "" : "neutral")}</span></div>
       <div class="form-row" id="desk-accounts">${deskAccountControls()}</div>
@@ -464,7 +464,7 @@ function filteredJobs() {
 function queueContent(jobs = filteredJobs()) {
   if (!jobs.length) {
     if (!state.jobs.length) return emptyState("No drafts here yet", "Start a work session to create your first draft.",
-      '<a class="home-link" href="#gtm-agent">Open gtm-agent</a>', "review");
+      '<a class="home-link" href="#sales">Open Sales & Market</a>', "review");
     return emptyState("No matching drafts", "Show all drafts or choose another status.",
       btn("Show all drafts", "clear-filter", "small"), "review");
   }
@@ -1039,7 +1039,7 @@ function refreshLiveRegions() {
   if (view === "home") {
     updateRegion("home-workflow", homeWorkflow());
     updateRegion("home-review", homeReview());
-  } else if (view === gtmRoute) {
+  } else if (view === salesRoute) {
     updateRegion("desk-accounts", deskAccountControls());
     updateRegion("recent-drafts", table(state.jobs.slice(0, 5)));
     updateRegion("notebook", notebook());
@@ -1696,7 +1696,7 @@ function applyMutation(action, previous, args, origin) {
       if (state.session) voiceError = "";
     }
     render();
-    if (enterComposer && view === gtmRoute && !$("#modal").open) $("#composer").focus();
+    if (enterComposer && view === salesRoute && !$("#modal").open) $("#composer").focus();
     return;
   }
   if (action === "select_session_account") return;
@@ -1812,7 +1812,7 @@ function schedule() {
 function updateMicIndicator() {
   const indicator = $("#mic-indicator");
   const stop = $("#mic-stop");
-  const visible = view !== gtmRoute && (voiceStatus === "starting" || (microphoneActive && voiceStatus !== "stopping"));
+  const visible = view !== salesRoute && (voiceStatus === "starting" || (microphoneActive && voiceStatus !== "stopping"));
   setText(indicator, microphoneActive ? "Mic on" : "");
   indicator.classList.toggle("visually-hidden", visible);
   if (!visible && document.activeElement === stop) $("#main").focus({ preventScroll: true });
@@ -1833,7 +1833,7 @@ function updateVoiceStatus(status) {
 function reportVoiceError(message) {
   voiceError = message;
   setText($("#voice-error"), message);
-  if (message && (view !== gtmRoute || $("#modal").open)) toast(message);
+  if (message && (view !== salesRoute || $("#modal").open)) toast(message);
 }
 
 async function toggleVoice() {
@@ -1888,7 +1888,7 @@ function toggleSession(useVoice = false, active = !state.session) {
 window.fieldworkToggleSession = async (active) => {
   if (!state) return "closed";
   if (active ?? !state.session) {
-    if (view !== gtmRoute) navigate("#" + gtmRoute);
+    if (view !== salesRoute) navigate("#" + salesRoute);
   }
   return toggleSession(voiceAvailable(), active);
 };
@@ -1970,7 +1970,7 @@ async function runRequest({ note = false, researchPrompt } = {}) {
   updateRegion("request-feedback", requestFeedback());
   const updated = await post("request", { account: selected, prompt, input: "typed", note }, (error) => {
     requestError = error.message;
-    if (view !== gtmRoute) toast(error.message);
+    if (view !== salesRoute) toast(error.message);
   });
   pendingRequest = null;
   if (!updated && !promptText && !researchPrompt) {
@@ -1979,7 +1979,7 @@ async function runRequest({ note = false, researchPrompt } = {}) {
   }
   updateRequestControls();
   updateRegion("request-feedback", requestFeedback());
-  if (researchPrompt && view === gtmRoute && document.activeElement?.dataset.action === "research-account") {
+  if (researchPrompt && view === salesRoute && document.activeElement?.dataset.action === "research-account") {
     $(updated?.response?.kind === "research" ? "#research-heading" : "#request-feedback")?.focus();
   }
   return updated;

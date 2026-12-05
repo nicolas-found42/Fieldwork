@@ -171,7 +171,7 @@ desk.sync_workspace(False)
     assert.deepEqual(fonts, [["Newsreader", ["loaded"]], ["Figtree", ["loaded"]], ["Fieldwork icons", ["loaded"]]]);
     console.log("Local cover and workspace fonts loaded from the laptop service");
   }
-  const open = page.getByRole("link", { name: "Open gtm-agent", exact: true });
+  const open = page.getByRole("link", { name: "Open Sales & Market", exact: true });
   await open.hover();
   await page.waitForTimeout(170);
   await screenshot(page, "03-home-hover");
@@ -203,7 +203,7 @@ desk.sync_workspace(False)
   await resize(page, 1440);
   await go(page, "Review queue");
   await screenshot(page, "07-queue-empty");
-  await go(page, "gtm-agent");
+  await go(page, "Sales & Market");
   await screenshot(page, "08-session-closed");
   await page.locator("#account").selectOption({ label: "Fenwick Supply" });
   const startSession = page.getByRole("button", { name: "Start session", exact: true });
@@ -262,7 +262,7 @@ desk.sync_workspace(False)
   await go(page, "Connections");
   await page.getByRole("button", { name: "Pause sync", exact: true }).click();
   await page.getByRole("button", { name: "Resume sync", exact: true }).waitFor();
-  await go(page, "gtm-agent");
+  await go(page, "Sales & Market");
   const composer = page.locator("#composer");
   await composer.fill("Create a sales deck for the partner meeting.");
   await composer.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
@@ -432,7 +432,7 @@ desk.sync_workspace(False)
     assert.equal(new Set(names).size, names.length);
     console.log("Connector setup buttons have distinct accessible names", names.length);
   }
-  await go(laptop, "gtm-agent");
+  await go(laptop, "Sales & Market");
   await screenshot(laptop, "26-laptop-empty-session");
   await laptop.getByRole("button", { name: "Start session", exact: true }).click();
   await laptop.getByRole("button", { name: "Run request", exact: true }).waitFor();
