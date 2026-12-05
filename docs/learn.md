@@ -28,6 +28,8 @@ Open **Travel** from **Workflows** to save a trip and attach cached or uploaded 
 
 Open **Studio** from **Workflows** to write fiction, scripts, or game narrative. Save branches and choose one per scene for export. Approve story references as canon before using them in continuity review. Optional dictation and the installed local writer use the open branch and its selected references.
 
+Open **Journal** from **Workflows** to write privately and choose records from a day or week. Include individual timeline items and accept evidence-based themes only when they fit your reflection. Refreshing the local timeline preserves your prose. Review an export with or without the selected evidence, or explicitly allow the saved reflection text to be selected in Chat.
+
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.
 
 ## Vault

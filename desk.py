@@ -16,6 +16,7 @@ import data_lab
 import decisions
 import experiments
 import followup_edit
+import journal
 import knowledge
 import meetings
 import paperwork
@@ -1457,6 +1458,66 @@ class Desk:
         with self.tx() as db:
             story = workflow_entries.version(db, "studio", identity, revision)
         return studio.export(story).encode()
+
+    def journal_records(self, identity="", query=""):
+        with self.tx() as db:
+            if not identity:
+                rows = workflow_entries.summaries(db, "journal", query)
+                return {"records": rows[:100], "more": len(rows) > 100, "sources": list(journal.SOURCES)}
+            entry = workflow_entries.version(db, "journal", identity)
+            records = workflow_sources(self.vault, db)
+            entry["shared"] = bool(entry.pop("sharing"))
+            return {
+                **entry, "id": identity, "included": journal.using(entry, records),
+                "candidate_evidence": journal.timeline(entry, records),
+                "sources": list(journal.SOURCES), "coverage": self.journal_coverage(db, entry["providers"]),
+            }
+
+    def journal_coverage(self, db, providers):
+        return [
+            {key: row[key] for key in ("name", "status", "count", "last_sync", "catching_up")}
+            for row in self.vault.sources(db) if row["name"] in providers
+        ]
+
+    def journal_action(self, args):
+        identity, revision = args.get("id", ""), args.get("revision")
+        action = args["action"]
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open the latest journal revision before continuing.")
+        with self.tx(write=action not in {"preview_journal", "suggest_journal_themes"}) as db:
+            records = workflow_sources(self.vault, db)
+            if action == "preview_journal":
+                filters = journal.scope(args.get("data"))
+                return {
+                    **journal.timeline(filters, records),
+                    "coverage": self.journal_coverage(db, filters["providers"]),
+                }
+            previous = workflow_entries.version(db, "journal", identity) if identity else None
+            if previous and previous["revision"] != revision:
+                raise ValueError("The journal entry changed. Open its latest revision.")
+            entry = {key: value for key, value in previous.items() if key not in {"revision", "saved"}} if previous else None
+            if action == "save_journal":
+                result = journal.normalize(args.get("data"), entry, records)
+            elif not entry:
+                raise ValueError("Save the journal entry before continuing.")
+            elif action == "refresh_journal":
+                result = journal.refresh(entry, records)
+            elif action == "suggest_journal_themes":
+                return {"proposals": journal.suggestions(entry, records)}
+            elif action == "approve_journal_theme":
+                result = journal.approve_theme(entry, args.get("label"), records)
+            elif action == "share_journal":
+                result = journal.share(entry, args.get("allowed"))
+            elif action == "review_journal":
+                result = journal.review(entry, args.get("include_evidence"))
+            else:
+                raise ValueError("Choose a journal action.")
+            return {"id": workflow_entries.save(db, "journal", identity, revision, result)}
+
+    def journal_export(self, identity, revision):
+        with self.tx() as db:
+            entry = workflow_entries.version(db, "journal", identity, revision)
+            return journal.export(entry, workflow_sources(self.vault, db)).encode()
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

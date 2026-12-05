@@ -13,6 +13,7 @@ import { createPractice } from "./practice.js";
 import { createPaperwork } from "./paperwork.js";
 import { createTravel } from "./travel.js";
 import { createStudio } from "./studio.js";
+import { createJournal } from "./journal.js";
 
 const $ = (selector) => document.querySelector(selector);
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -29,6 +30,7 @@ const views = { home, [salesRoute]: sales, today: () => todayView.render(), deci
   paperwork: () => paperworkView.render(),
   travel: () => travelView.render(),
   studio: () => studioView.render(),
+  journal: () => journalView.render(),
   "data-lab": () => dataLabView.render(), vault, connections, queue, activity, settings };
 const wideNavigation = matchMedia("(min-width: 1030px)");
 const routeAliases = { desk: salesRoute, "gtm-agent": salesRoute };
@@ -162,6 +164,9 @@ const travelView = createTravel({
 const studioView = createStudio({
   esc, top, stamp, active: () => view === "studio", repaint: render, navigate,
   canDictate: voiceAvailable, microphoneBusy: () => voiceStatus !== "idle",
+});
+const journalView = createJournal({
+  esc, top, stamp, button: btn, active: () => view === "journal", repaint: render, navigate,
 });
 const todayRevision = () => JSON.stringify([state.online, state.last_synced, state.sync_error,
   (state.sources || []).map(({ name, status, count }) => [name, status, count]),
@@ -2066,6 +2071,7 @@ document.addEventListener("input", (event) => {
   if (view === "paperwork") paperworkView.input(event.target);
   if (view === "travel") travelView.input(event.target);
   if (view === "studio") studioView.input(event.target);
+  if (view === "journal") journalView.input(event.target);
   if (event.target.id === "composer") {
     promptText = event.target.value;
     updateRequestControls();
@@ -2094,6 +2100,7 @@ document.addEventListener("submit", (event) => {
   if (view === "paperwork" && paperworkView.submit(event)) return;
   if (view === "travel" && travelView.submit(event)) return;
   if (view === "studio" && studioView.submit(event)) return;
+  if (view === "journal" && journalView.submit(event)) return;
   if (view === "data-lab" && dataLabView.submit(event)) return;
   const form = event.target;
   if (form.id === "connection-setup") {
@@ -2267,6 +2274,8 @@ document.addEventListener("click", (event) => {
   if (view === "travel" && travelAction) return travelView.click(travelAction);
   const studioAction = event.target.closest("[data-studio-action]");
   if (view === "studio" && studioAction) return studioView.click(studioAction);
+  const journalAction = event.target.closest("[data-journal-action]");
+  if (view === "journal" && journalAction) return journalView.click(journalAction);
   const analysisAction = event.target.closest("[data-lab-action]")?.dataset.labAction;
   if (analysisAction && view === "data-lab") return dataLabView.click(analysisAction);
   const decisionAction = event.target.closest('[data-decision-action="draft"]');
@@ -2454,6 +2463,7 @@ function openWorkflowRoute() {
   if (route === "travel") void travelView.enter(detail && revision ? detail + "/" + revision : detail);
   if (route === "studio") void studioView.enter(detail);
   else studioView.leave();
+  if (route === "journal") void journalView.enter(detail);
   if (route === "data-lab") void dataLabView.enter(detail);
 }
 

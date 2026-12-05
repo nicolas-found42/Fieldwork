@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path in {
             "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
-            "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio",
+            "/api/projects", "/api/practice", "/api/paperwork", "/api/travel", "/api/studio", "/api/journal",
         }:
             try:
                 versioned = path in {"/api/experiments", "/api/paperwork", "/api/travel"}
@@ -156,6 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/paperwork": self.server.desk.paperwork_records,
                     "/api/travel": self.server.desk.travel_records,
                     "/api/studio": self.server.desk.studio_records,
+                    "/api/journal": self.server.desk.journal_records,
                 }[path]
                 if versioned and "revision" in params:
                     [revision] = params["revision"]
@@ -179,16 +180,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
             return self.respond(200, data, mime, filename=filename)
-        if path == "/api/studio-export":
+        if path in {"/api/studio-export", "/api/journal-export"}:
             try:
                 params = parse_qs(url.query, max_num_fields=2)
                 [identity], [revision] = params.get("id", []), params.get("revision", [])
                 if len(identity) != 32 or len(revision) > 10:
-                    raise ValueError("Choose a saved story revision.")
-                data = self.server.desk.studio_export(identity, int(revision))
+                    raise ValueError("Choose a saved workspace revision.")
+                export = self.server.desk.studio_export if path == "/api/studio-export" else self.server.desk.journal_export
+                data = export(identity, int(revision))
             except ValueError as exc:
-                return self.respond(400, {"error": str(exc) or "Choose a saved story revision."})
-            return self.respond(200, data, "text/markdown", filename="story.md")
+                return self.respond(400, {"error": str(exc) or "Choose a saved workspace revision."})
+            return self.respond(200, data, "text/markdown", filename="story.md" if path == "/api/studio-export" else "journal.md")
         if path == "/api/experiment-export":
             try:
                 params = parse_qs(url.query, max_num_fields=2)
@@ -272,6 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             "/paperwork.js": ("paperwork.js", "text/javascript"),
             "/travel.js": ("travel.js", "text/javascript"),
             "/studio.js": ("studio.js", "text/javascript"),
+            "/journal.js": ("journal.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -411,6 +414,11 @@ class Handler(BaseHTTPRequestHandler):
                 "review_scene", "review_scene_model", "dismiss_continuity", "generate_scene",
             }:
                 return self.respond(200, self.server.desk.studio_action(args))
+            if args["action"] in {
+                "preview_journal", "save_journal", "refresh_journal", "suggest_journal_themes",
+                "approve_journal_theme", "share_journal", "review_journal",
+            }:
+                return self.respond(200, self.server.desk.journal_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",
