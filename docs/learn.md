@@ -18,6 +18,8 @@ Open **Projects** from **Workflows** to choose a [tracked project](reference.md#
 
 Open **Knowledge** to find internal guidance in the vault. Inspect the excerpts and their dates before identifying a document as governing policy. When guidance exists only in conversations, prepare a handbook draft for the [Review queue](#review-queue).
 
+Open **Practice** from **Workflows** to choose local documents and review a question and its criteria. Type an answer or correct the transcript from optional local dictation before choosing **Evaluate answer**. Inspect the passage for each finding and retry a weak criterion. A changed question, material, or set of criteria starts a separate comparison.
+
 Open **Data Lab** to check one or two local CSV files. Use **Read inputs** to verify the delimiter and column names, then try an operation such as `sum Amount by Vendor`. Expand a result’s source rows to see how it was calculated. Save the analysis before downloading the CSV results and their transformation record.
 
 Open **Experiments** to write down a trial plan before recording observations. Record and confirm each measurement, then choose which saved plan to compare it against. Review the result and its limitations before downloading the assessment.

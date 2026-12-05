@@ -134,7 +134,10 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(desk.vault.embeddings, "model", None),
                 ),
             )
-        if path in {"/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments", "/api/projects"}:
+        if path in {
+            "/api/decisions", "/api/meetings", "/api/knowledge", "/api/experiments",
+            "/api/projects", "/api/practice",
+        }:
             try:
                 params = parse_qs(url.query, max_num_fields=3 if path == "/api/experiments" else 2)
                 [identity] = params.get("id", [""])
@@ -147,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/knowledge": self.server.desk.knowledge_records,
                     "/api/experiments": self.server.desk.experiment_records,
                     "/api/projects": self.server.desk.project_records,
+                    "/api/practice": self.server.desk.practice_records,
                 }[path]
                 if path == "/api/experiments" and "revision" in params:
                     [revision] = params["revision"]
@@ -237,6 +241,7 @@ class Handler(BaseHTTPRequestHandler):
             "/knowledge.js": ("knowledge.js", "text/javascript"),
             "/experiments.js": ("experiments.js", "text/javascript"),
             "/projects.js": ("projects.js", "text/javascript"),
+            "/practice.js": ("practice.js", "text/javascript"),
             "/style.css": ("style.css", "text/css"),
             "/startup.js": ("startup.js", "text/javascript"),
             "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -290,10 +295,17 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         if parsed.path == "/api/transcribe":
             try:
-                with self.server.desk.tx() as db:
-                    session = get(db, "session")
-                if not session:
-                    raise ValueError("Start a local session first.")
+                if parsed.query:
+                    params = parse_qs(parsed.query, max_num_fields=2)
+                    [exercise], [revision] = params.get("exercise", []), params.get("revision", [])
+                    if len(exercise) != 32 or not exercise.isalnum() or not 0 < len(revision) <= 10:
+                        raise ValueError("Choose a saved exercise version before recording.")
+                    self.server.desk.practice_transcription(exercise, int(revision))
+                else:
+                    with self.server.desk.tx() as db:
+                        session = get(db, "session")
+                    if not session:
+                        raise ValueError("Start a local session first.")
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 8_000_000:
                     raise ValueError("Recording is too large or empty.")
@@ -335,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             if args["action"] in {"save_project", "draft_project_update"}:
                 return self.respond(200, self.server.desk.project_action(args))
+            if args["action"] in {"preview_practice", "save_practice", "assess_practice"}:
+                return self.respond(200, self.server.desk.practice_action(args))
             if args["action"] in {
                 "save_experiment_plan", "save_experiment_observation", "remove_experiment_observation",
                 "save_experiment_assessment", "review_experiment",

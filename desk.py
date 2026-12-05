@@ -18,6 +18,7 @@ import experiments
 import followup_edit
 import knowledge
 import meetings
+import practice
 import projects
 import workflow_entries
 from attention import SOURCES as ATTENTION_SOURCES
@@ -195,7 +196,9 @@ class Desk:
         self.last_sync = monotonic()
         self.sync_interval = SYNC_INTERVAL
         with self.tx() as db:
-            db.executescript(SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA)
+            db.executescript(
+                SCHEMA + workflow_entries.SCHEMA + meetings.SCHEMA + projects.SCHEMA + practice.SCHEMA
+            )
             stored_mode = get(db, "workspace_mode")
             if stored_mode is None and get(db, "online") is not None:
                 # All workspaces predating live accounts used simulated providers.
@@ -1164,6 +1167,49 @@ class Desk:
             )
             workflow_entries.save(db, "project", entry, revision, previous)
             return {"id": identity, "job": job}
+
+    def practice_records(self, identity="", query=""):
+        with self.tx() as db:
+            records = workflow_sources(self.vault, db)
+            choices = [
+                {"id": key, "title": row["title"], "source": row["source"]}
+                for key, row in records.items() if row["source"] in practice.SOURCES
+            ]
+            if not identity:
+                entries = workflow_entries.summaries(db, "practice", query)
+                return {"records": entries[:100], "more": len(entries) > 100, "choices": choices}
+            versions = workflow_entries.versions(db, "practice", identity)
+            if not versions:
+                raise ValueError("This exercise could not be found.")
+            return {
+                "id": identity, "choices": choices,
+                "versions": practice.display(db, identity, versions, records),
+            }
+
+    def practice_action(self, args):
+        identity = args.get("id", "")
+        revision = args.get("revision")
+        if not isinstance(identity, str) or (identity and type(revision) is not int):
+            raise ValueError("Open a saved exercise version before continuing.")
+        action = args["action"]
+        fields = args.get("data")
+        with self.tx(write=action != "preview_practice") as db:
+            records = workflow_sources(self.vault, db)
+            if action == "preview_practice":
+                return practice.propose(fields, records)
+            if action == "save_practice":
+                saved = practice.save_rubric(fields, records)
+                return {"id": workflow_entries.save(db, "practice", identity, revision, saved)}
+            if action != "assess_practice" or not identity:
+                raise ValueError("Save the reviewed rubric before evaluating an answer.")
+            exercise = workflow_entries.version(db, "practice", identity, revision)
+            position = practice.assess_attempt(db, identity, exercise, fields, records)
+            return {"id": identity, "attempt": position}
+
+    def practice_transcription(self, identity, revision):
+        with self.tx() as db:
+            exercise = workflow_entries.version(db, "practice", identity, revision)
+            practice.require_available(exercise, workflow_sources(self.vault, db))
 
     def knowledge_records(self, identity="", query=""):
         with self.tx() as db:

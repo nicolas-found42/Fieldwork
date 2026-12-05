@@ -927,6 +927,9 @@ summary {
 .experiment-panel { margin-block: 12px; min-width: 0; }
 .experiment-panel .settings-form { grid-template-columns: minmax(0, 1fr); }
 .experiment-panel select { max-width: 100%; }
+.practice-panel { min-width: 0; overflow-wrap: anywhere; }
+.practice-panel :is(.settings-form, fieldset) { grid-template-columns: minmax(0, 1fr); }
+.practice-panel :is(select, textarea) { max-width: 100%; }
 .lab-result { margin-block-start: 16px; min-width: 0; }
 .lab-result .settings-form, .lab-result fieldset { grid-template-columns: minmax(0, 1fr); }
 .lab-result :is(input, select, button) { max-width: 100%; }

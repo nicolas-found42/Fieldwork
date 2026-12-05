@@ -81,6 +81,8 @@ sh tests/check_development.sh
 
 The script runs the Python and JavaScript suites, the eight fictional drafting examples with a temporary configuration directory, and the recorded [development citation audit](prototype-research.md#jev-for-development-reviews). Use [`harness --data`](reference.md#harness-data) to evaluate a specific workspace configuration. See the [offline acceptance report](workspace-review/offline-acceptance.md) for the measured field-acceptance criteria.
 
+Run `python3 tests/practice_walkthrough.py` from the checkout for a fictional troubleshooting exercise. Open the loopback URL from the terminal and choose **Practice**. The walkthrough uses typed answers and discards its temporary workspace when the server exits.
+
 <a name="build-the-documentation-and-browser-demo"></a>
 
 ## Build the documentation
