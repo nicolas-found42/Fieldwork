@@ -100,8 +100,10 @@ try {
     .filter(line => !line.includes("The recorded owner for")).join("\n\n");
   await draft.fill(edited);
   await button("Save edit").click();
-  await review.getByText("The tracker date for Depot launch is 2026-12-11.", { exact: false }).waitFor();
-  await review.getByText("The plan date for Depot launch is 2026-12-15.", { exact: false }).waitFor();
+  const updated = review.locator(".review-document .draft-body");
+  await updated.getByText("The tracker date for Depot launch is 2026-12-11.", { exact: false }).waitFor();
+  await updated.getByText("The plan date for Depot launch is 2026-12-15.", { exact: false }).waitFor();
+  assert.equal(await updated.getByText("The recorded owner for", { exact: false }).count(), 0);
   const state = await (await page.request.get(base + "api/state")).json();
   assert.equal(state.online, false);
   assert.deepEqual(state.accounts, {});
