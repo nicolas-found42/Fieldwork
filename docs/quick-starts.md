@@ -1,6 +1,24 @@
 # Quick starts
 
-Open Fieldwork on your own computer. Start with the laptop instructions if this is your first time using Terminal. You can add the macOS menu bar app later.
+Open Fieldwork on your own computer. Choose the [Mac download](#macos-menu-bar) for Apple silicon or [run Fieldwork from source](#laptop) on macOS or Linux.
+
+<a name="macos-menu-bar"></a>
+<a name="quick-start--macos-menu-bar"></a>
+
+## Install Fieldwork on your Mac
+
+Use a Mac with Apple silicon (an M-series chip) and macOS 12 or later. To check your Mac, choose **Apple menu → About This Mac**. The app includes Python, so you can install it from Finder.
+
+1. [Download Fieldwork for Apple silicon](https://github.com/nicolas-found42/Fieldwork/releases/download/v0.1.0-preview.1/Fieldwork-macOS-arm64.dmg).
+2. Open **Downloads** in Finder and double-click **Fieldwork-macOS-arm64.dmg**. Drag **Fieldwork** onto the **Applications** folder in the window that appears.
+3. Open **Applications** in Finder and double-click **Fieldwork**. If the Mac blocks the preview, follow [Allow the preview to open](#allow-the-preview-to-open) below. Fieldwork opens a window and puts a **Fieldwork** menu at the top of your screen.
+4. On **Home**, choose **Open Sales & Market**, then **Start session**. Type a request and choose [**Save as note**](reference.md#session-note). Look for your note in the **Session notebook**.
+
+Choose **Quit Fieldwork** from the Fieldwork menu when you’re done. For model-assisted drafting, follow [Set up the local model](guides.md#use-the-selected-local-model).
+
+### Allow the preview to open
+
+The preview is awaiting Apple notarization. If macOS says it can’t check the app, close the alert. On macOS 13 or later, choose **Apple menu → System Settings → Privacy & Security**. On macOS 12, choose **Apple menu → System Preferences → Security & Privacy → General**. Select **Open Anyway** for Fieldwork, then confirm. [Apple’s instructions for opening an app](https://support.apple.com/en-us/102445)
 
 <a name="laptop"></a>
 <a name="open-the-flight-desk"></a>
@@ -70,9 +88,6 @@ If you see **Address already in use**, open [http://127.0.0.1:8741/](http://127.
 You can now [add your own files](guides.md#connect-your-sources) or [set up the local model](guides.md#use-the-selected-local-model) for model-assisted drafts. The [recorded writer](reference.md#app-writer) in the launch commands lets you start without Ollama.
 
 For a computer enrolled by your administrator, follow the [managed workspace installation](managed-pilot.md#install-on-a-mac).
-
-<a name="macos-menu-bar"></a>
-<a name="quick-start--macos-menu-bar"></a>
 
 ## Build the macOS menu bar app
 

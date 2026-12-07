@@ -84,9 +84,12 @@ def public_entries(commands=None, terms=None):
     native = (ROOT / "macos/Fieldwork.swift").read_text(encoding="utf-8")
     environment = "\n".join(
         (ROOT / path).read_text(encoding="utf-8")
-        for path in ("macos/Fieldwork.swift", "macos/build.sh", "voice.py")
+        for path in ("macos/Fieldwork.swift", "macos/build.sh", "macos/package.sh", "voice.py")
     )
-    entries = {"desktop", "macos-build", "macos-build-bundle", "cli-help"}
+    entries = {
+        "desktop", "macos-build", "macos-build-bundle", "macos-build-portable",
+        "macos-package", "macos-package-disk-image", "macos-package-preview", "cli-help",
+    }
     entries.update(
         f"desktop-{flag}"
         for flag in re.findall(
@@ -180,7 +183,9 @@ def learning_sections(text):
 
 def command_anchors(text, commands, expected, *, scope=()):
     """Read flags in the scope of their CLI and selected subcommand."""
-    roots = {path: key for key, path in CLI.items()} | {"macos/build.sh": "macos-build"}
+    roots = {path: key for key, path in CLI.items()} | {
+        "macos/build.sh": "macos-build", "macos/package.sh": "macos-package"
+    }
     modules = {path[:-3]: key for key, path in CLI.items() if "/" not in path}
     names = "|".join(map(re.escape, roots))
     module_names = "|".join(map(re.escape, modules))

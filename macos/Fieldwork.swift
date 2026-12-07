@@ -80,6 +80,7 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var quitPreparationCheck: DispatchWorkItem?
     private var downloads: [ObjectIdentifier: (temporary: URL, target: URL, replace: Bool)] = [:]
     private let cancelledDownloads = NSHashTable<WKDownload>.weakObjects()
+    private let bundlesPython = Bundle.main.object(forInfoDictionaryKey: "FieldworkBundledPython") as? Bool == true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -125,6 +126,12 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         menu.delegate = self
         bar.menu = menu
         startServer()
+        if bundlesPython { openDesk() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if bundlesPython { openDesk() }
+        return true
     }
 
     @objc private func toggleSessionShortcut() {
@@ -198,12 +205,16 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         managingWorkspace = false
         workspaceRevoked = false
         guard let python = pythonExecutable(env) else {
-            workspaceFailed("Fieldwork needs Python 3.11 or later. Rebuild it with a local Python installation.")
+            workspaceFailed(bundlesPython
+                ? "Fieldwork can’t find its bundled runtime. Download and reinstall Fieldwork."
+                : "Fieldwork needs Python 3.11 or later. Rebuild it with a local Python installation.")
             return
         }
         process.executableURL = URL(fileURLWithPath: python)
         process.currentDirectoryURL = resources
-        var arguments = [resources.appendingPathComponent("app.py").path, "--port", "0"]
+        let usingBundledPython = bundlesPython && env["FIELDWORK_PYTHON"] == nil
+        let entryPoint = usingBundledPython ? "bundled_service.py" : "app.py"
+        var arguments = [resources.appendingPathComponent(entryPoint).path, "--port", "0"]
         if let profile = env["FIELDWORK_MANAGED_PROFILE"] {
             arguments += ["--managed-profile", NSString(string: profile).expandingTildeInPath]
             managingWorkspace = true
@@ -223,6 +234,11 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         runtimeEnvironment["PATH"] = [URL(fileURLWithPath: python).deletingLastPathComponent().path,
             env["PATH"] ?? "", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
         runtimeEnvironment["PYTHONDONTWRITEBYTECODE"] = "1"
+        if usingBundledPython {
+            runtimeEnvironment["PYTHONHOME"] = resources.appendingPathComponent("python").path
+            runtimeEnvironment["PYTHONPATH"] = nil
+            runtimeEnvironment["PYTHONNOUSERSITE"] = "1"
+        }
         if runtimeEnvironment["FIELDWORK_VOICE_CLI"] == nil,
            let cli = Bundle.main.object(forInfoDictionaryKey: "FieldworkVoiceCLI") as? String {
             runtimeEnvironment["FIELDWORK_VOICE_CLI"] = cli
@@ -258,13 +274,20 @@ private final class FieldworkShell: NSObject, NSApplicationDelegate, NSMenuDeleg
         } catch {
             stdout?.fileHandleForReading.readabilityHandler = nil
             stdout = nil
-            workspaceFailed("Fieldwork could not start. Rebuild it with a working local Python installation.")
+            workspaceFailed(bundlesPython
+                ? "Fieldwork couldn’t start. Download and reinstall Fieldwork."
+                : "Fieldwork could not start. Rebuild it with a working local Python installation.")
         }
     }
 
     private func pythonExecutable(_ environment: [String: String]) -> String? {
         if let explicit = environment["FIELDWORK_PYTHON"] {
             return FileManager.default.isExecutableFile(atPath: explicit) ? explicit : nil
+        }
+        if bundlesPython {
+            guard let bundled = Bundle.main.url(forAuxiliaryExecutable: "FieldworkPython"),
+                  FileManager.default.isExecutableFile(atPath: bundled.path) else { return nil }
+            return bundled.path
         }
         let configured = Bundle.main.object(forInfoDictionaryKey: "FieldworkPython") as? String
         let candidates = [configured, "/opt/homebrew/bin/python3", "/usr/local/bin/python3"].compactMap { $0 }

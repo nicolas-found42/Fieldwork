@@ -2,7 +2,7 @@
 
 Use Fieldwork on your own computer to turn meeting notes and account records into drafts. Review a draft alongside its sources before you approve delivery.
 
-[Start on a laptop](quick-starts.md#laptop) · [Use the macOS menu bar](quick-starts.md#macos-menu-bar)
+[Install on a Mac with Apple silicon](quick-starts.md#macos-menu-bar) · [Run from source](quick-starts.md#laptop)
 
 [![Fieldwork Home with navigation to gtm-agent, Review queue, and Vault](screenshots/fieldwork-home.png)](screenshots/fieldwork-home.png)
 

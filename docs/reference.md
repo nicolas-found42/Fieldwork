@@ -103,7 +103,7 @@ Start and immediately stop the local service. This diagnostic requires [FIELDWOR
 <a id="macos-build"></a>
 ### macos/build.sh
 
-Build the signed macOS bundle from the checkout. The build requires Python 3.11 or later and the Swift compiler.
+Build the signed macOS bundle from the checkout using the Swift compiler. The source build uses Python 3.11 or later from the build Mac. Use [--portable](#macos-build-portable) to bundle Python.
 
 [Workspace](learn.md#workspace)
 
@@ -111,6 +111,34 @@ Build the signed macOS bundle from the checkout. The build requires Python 3.11 
 ### macos/build.sh BUNDLE
 
 Write the app to a new path ending in `.app`. The build rejects an existing file, directory, or symbolic link.
+
+[Workspace](learn.md#workspace)
+
+<a id="macos-build-portable"></a>
+### macos/build.sh --portable
+
+Build on Apple silicon with the bundled Python runtime. The build downloads and checks the pinned runtime archive. It omits the source build’s machine-specific Python, voice, and managed profile paths.
+
+[Workspace](learn.md#workspace)
+
+<a id="macos-package"></a>
+### macos/package.sh
+
+Create the downloadable Apple silicon disk image with Fieldwork and an Applications shortcut. Supply a Developer ID Application certificate through [FIELDWORK_SIGNING_IDENTITY](#fieldwork-signing-identity) and the Apple notary profile through [FIELDWORK_NOTARY_PROFILE](#fieldwork-notary-profile). The command validates the stapled notarization ticket before writing the image to the requested path.
+
+[Workspace](learn.md#workspace)
+
+<a id="macos-package-disk-image"></a>
+### macos/package.sh DISK_IMAGE
+
+Write the disk image to a new path ending in `.dmg`.
+
+[Workspace](learn.md#workspace)
+
+<a id="macos-package-preview"></a>
+### macos/package.sh --preview
+
+Create an ad hoc signed preview disk image for testing without Apple notarization. See [Allow the preview to open](quick-starts.md#allow-the-preview-to-open) for what macOS shows.
 
 [Workspace](learn.md#workspace)
 
@@ -157,7 +185,7 @@ Set the managed desktop profile directory. [The macOS build](#macos-build) also 
 <a id="fieldwork-python"></a>
 ### FIELDWORK_PYTHON
 
-Choose the Python executable. The build resolves the command and stores its path. At desktop launch, an explicit value must be an executable path.
+Choose the Python executable. The source build resolves the command and stores its path. At desktop launch, an explicit value must be an executable path and takes precedence over the bundled runtime.
 
 [Workspace](learn.md#workspace)
 
@@ -165,6 +193,13 @@ Choose the Python executable. The build resolves the command and stores its path
 ### FIELDWORK_SIGNING_IDENTITY
 
 Choose the code-signing identity for [the macOS build](#macos-build). The default is ad hoc signing.
+
+[Workspace](learn.md#workspace)
+
+<a id="fieldwork-notary-profile"></a>
+### FIELDWORK_NOTARY_PROFILE
+
+Select the local `notarytool` Keychain profile for [macOS release packaging](#macos-package).
 
 [Workspace](learn.md#workspace)
 

@@ -2,7 +2,7 @@
 
 A managed Fieldwork installation has its own encrypted workspace, connector credentials, and device ID. The administrator controls which sources sync and how many days of connector records Fieldwork keeps. Fieldwork continues drafting with the last verified policy when the laptop is offline. A separate unmanaged workspace can still be installed on the same Mac.
 
-[Workspace concepts](learn.md#workspace) · [Mac quick start](quick-starts.md#macos-menu-bar) · [Connect account sources](connect-account-sources.md) · [Command reference](reference.md#managed-workspace)
+[Workspace concepts](learn.md#workspace) · [Mac build guide](quick-starts.md#build-the-macos-menu-bar-app) · [Connect account sources](connect-account-sources.md) · [Command reference](reference.md#managed-workspace)
 
 ## Provision the administrator policy
 

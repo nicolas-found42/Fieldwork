@@ -15,7 +15,9 @@ const screenshots = process.argv[3];
 const bin = join(bundle, "Contents/MacOS/Fieldwork");
 const resources = join(bundle, "Contents/Resources");
 const bundleInfo = join(bundle, "Contents/Info.plist");
-const plist = (key) => execFileSync("plutil", ["-extract", key, "raw", bundleInfo], { encoding: "utf8" }).trim();
+const plist = (key) => execFileSync("plutil", ["-extract", key, "raw", bundleInfo], {
+  encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+}).trim();
 
 function serviceURL(child) {
   return new Promise((resolve, reject) => {
@@ -76,8 +78,18 @@ try {
   const [start, end] = JSON.parse(execFileSync(bin, ["--session-commands"], { encoding: "utf8", timeout: 20000 }));
   assert.deepEqual(start.arguments, { active: true });
   assert.deepEqual(end.arguments, { active: false });
-  const python = plist("FieldworkPython");
   const childEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: "1" };
+  const bundledPython = join(bundle, "Contents/MacOS/FieldworkPython");
+  let python;
+  try {
+    python = plist("FieldworkPython");
+  } catch {
+    assert.equal(plist("FieldworkBundledPython"), "true");
+    python = bundledPython;
+    childEnv.PYTHONHOME = join(resources, "python");
+    delete childEnv.PYTHONPATH;
+    childEnv.PYTHONNOUSERSITE = "1";
+  }
   try {
     childEnv.FIELDWORK_VOICE_CLI = plist("FieldworkVoiceCLI");
   } catch {

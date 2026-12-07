@@ -2,9 +2,13 @@
 
 Fieldwork runs on your computer. Use it to turn meeting notes and account records into follow-ups, briefs, and sales decks. Review the draft and its sources before approving delivery.
 
-[Read the Fieldwork manual](https://nicolas-found42.github.io/Fieldwork/docs/) · [Start on a laptop](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#laptop) · [Use the macOS menu bar](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar)
+[Install on a Mac with Apple silicon](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar) · [Read the Fieldwork manual](https://nicolas-found42.github.io/Fieldwork/docs/) · [Run from source](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#laptop)
 
 ## Quick starts
+
+### Quick start — macOS menu bar
+
+Follow [Install Fieldwork on your Mac](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar) to download the app, move it to Applications, and save your first note.
 
 <a name="browser-demo"></a>
 <a name="quick-start--browser"></a>
@@ -38,10 +42,6 @@ Fieldwork runs on your computer. Use it to turn meeting notes and account record
    ```
 
 4. Open the address that appears after **Fieldwork is ready at**. Leave Terminal open while you work. To stop Fieldwork, click Terminal and press **Control–C**.
-
-### Quick start — macOS menu bar
-
-The [macOS instructions](https://nicolas-found42.github.io/Fieldwork/docs/quick-starts/#macos-menu-bar) walk you through building Fieldwork.app, opening it from Finder, and using the Fieldwork menu to open your workspace.
 
 ## Screenshots
 

@@ -8,6 +8,8 @@
     <string>Fieldwork</string>
     <key>CFBundleIdentifier</key>
     <string>com.found42.fieldwork</string>
+    <key>CFBundleIconFile</key>
+    <string>Fieldwork.icns</string>
     <key>CFBundleName</key>
     <string>Fieldwork</string>
     <key>CFBundlePackageType</key>

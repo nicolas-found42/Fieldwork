@@ -124,8 +124,10 @@ docs/quick-starts/#2-open-terminal-and-check-python
 docs/quick-starts/#3-open-fieldwork-from-the-menu-bar
 docs/quick-starts/#3-start-fieldwork
 docs/quick-starts/#4-save-your-first-note
+docs/quick-starts/#allow-the-preview-to-open
 docs/quick-starts/#browser-demo
 docs/quick-starts/#build-the-macos-menu-bar-app
+docs/quick-starts/#install-fieldwork-on-your-mac
 docs/quick-starts/#laptop
 docs/quick-starts/#macos-menu-bar
 docs/quick-starts/#open-fieldwork-on-your-laptop
@@ -191,6 +193,7 @@ docs/reference/#fieldwork-device
 docs/reference/#fieldwork-encrypted-image
 docs/reference/#fieldwork-managed-lab
 docs/reference/#fieldwork-managed-profile
+docs/reference/#fieldwork-notary-profile
 docs/reference/#fieldwork-probe-immediate-quit
 docs/reference/#fieldwork-python
 docs/reference/#fieldwork-reference
@@ -205,6 +208,7 @@ docs/reference/#fieldwork_device
 docs/reference/#fieldwork_encrypted_image
 docs/reference/#fieldwork_managed_lab
 docs/reference/#fieldwork_managed_profile
+docs/reference/#fieldwork_notary_profile
 docs/reference/#fieldwork_python
 docs/reference/#fieldwork_signing_identity
 docs/reference/#fieldwork_voice_cli
@@ -313,8 +317,16 @@ docs/reference/#local-folders
 docs/reference/#look-up-account-evidence
 docs/reference/#macos-build
 docs/reference/#macos-build-bundle
+docs/reference/#macos-build-portable
+docs/reference/#macos-package
+docs/reference/#macos-package-disk-image
+docs/reference/#macos-package-preview
 docs/reference/#macosbuildsh
 docs/reference/#macosbuildsh-bundle
+docs/reference/#macosbuildsh-portable
+docs/reference/#macospackagesh
+docs/reference/#macospackagesh-disk_image
+docs/reference/#macospackagesh-preview
 docs/reference/#managed-devices
 docs/reference/#managed-devices-disconnect
 docs/reference/#managed-devices-disconnect-device
