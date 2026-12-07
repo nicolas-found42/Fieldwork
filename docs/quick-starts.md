@@ -7,18 +7,24 @@ Open Fieldwork on your own computer. Choose the [Mac download](#macos-menu-bar) 
 
 ## Install Fieldwork on your Mac
 
-Use a Mac with Apple silicon (an M-series chip) and macOS 12 or later. To check your Mac, choose **Apple menu → About This Mac**. The app includes Python, so you can install it from Finder.
+You can install Fieldwork in Finder. It includes Python and runs on Mac computers with an Apple M-series chip and macOS 12 or later. To check your Mac, choose **Apple menu → About This Mac**.
 
-1. [Download Fieldwork for Apple silicon](https://github.com/nicolas-found42/Fieldwork/releases/download/v0.1.0-preview.1/Fieldwork-macOS-arm64.dmg).
-2. Open **Downloads** in Finder and double-click **Fieldwork-macOS-arm64.dmg**. Drag **Fieldwork** onto the **Applications** folder in the window that appears.
-3. Open **Applications** in Finder and double-click **Fieldwork**. If the Mac blocks the preview, follow [Allow the preview to open](#allow-the-preview-to-open) below. Fieldwork opens a window and puts a **Fieldwork** menu at the top of your screen.
+1. [Download the Fieldwork preview for Apple silicon](https://github.com/nicolas-found42/Fieldwork/releases/download/v0.1.0-preview.1/Fieldwork-macOS-arm64.dmg).
+2. In Finder, open **Downloads** and double-click **Fieldwork-macOS-arm64.dmg**. In the window that opens, drag **Fieldwork** onto the **Applications** folder.
+3. In Finder, open **Applications** and double-click **Fieldwork**. If your Mac asks you to confirm, click **Open**. If it says Apple can’t check the app or verify its developer, follow [Allow the preview to open](#allow-the-preview-to-open). Fieldwork opens a window and adds a **Fieldwork** menu at the top of your screen.
 4. On **Home**, choose **Open Sales & Market**, then **Start session**. Type a request and choose [**Save as note**](reference.md#session-note). Look for your note in the **Session notebook**.
 
 Choose **Quit Fieldwork** from the Fieldwork menu when you’re done. For model-assisted drafting, follow [Set up the local model](guides.md#use-the-selected-local-model).
 
 ### Allow the preview to open
 
-The preview is awaiting Apple notarization. If macOS says it can’t check the app, close the alert. On macOS 13 or later, choose **Apple menu → System Settings → Privacy & Security**. On macOS 12, choose **Apple menu → System Preferences → Security & Privacy → General**. Select **Open Anyway** for Fieldwork, then confirm. [Apple’s instructions for opening an app](https://support.apple.com/en-us/102445)
+The preview is awaiting Apple notarization. Use these steps for the copy downloaded from the Fieldwork release above.
+
+1. Close the alert after trying to open Fieldwork from **Applications**.
+2. On macOS 13 or later, choose **Apple menu → System Settings → Privacy & Security**. On macOS 12, choose **Apple menu → System Preferences → Security & Privacy → General**.
+3. Find Fieldwork and click **Open Anyway**. Click **Open** when macOS asks you to confirm.
+
+After this, open Fieldwork from **Applications** as usual. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
 
 <a name="laptop"></a>
 <a name="open-the-flight-desk"></a>
